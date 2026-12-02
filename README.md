@@ -43,9 +43,11 @@ Only SSH key authentication is supported. `comet` uses your ssh-agent and
 default identities, or the key given with `--ssh-key` (or `ssh_key` in the
 inventory). The key is passed to OpenSSH with `-i`, so a passphrase-protected
 key works when it is loaded in ssh-agent; `comet` never reads it. Paths may
-start with `~/`. A key or `--ssh-config` file that does not exist stops the run
-before any device is contacted. Password prompts are disabled, so a device
-that does not accept the key fails immediately instead of waiting.
+start with `~/`. A relative key or `--ssh-config` path, including `ssh_key` in
+the inventory, is resolved against the current working directory, not the
+inventory file's directory. A key or `--ssh-config` file that does not exist
+stops the run before any device is contacted. Password prompts are disabled,
+so a device that does not accept the key fails immediately instead of waiting.
 
 Host keys are verified against `~/.ssh/known_hosts`, and a device with no entry
 there fails to connect. Add entries before the first run, for example with
@@ -84,11 +86,17 @@ comet config get -i inventory.yaml -o ./configs -l 'rtr*'
 comet exec -i inventory.yaml -l '*.lab1,tor1a.*' -c "show version"
 ```
 
-Run operational commands:
+Run CLI commands on each device and print their output:
 
 ```sh
 comet exec -i inventory.yaml -c "show version" -c "show interfaces terse"
 ```
+
+`comet` does not check what each `-c` sends. Any command the device account
+may run executes, including ones that change the configuration or reboot the
+device, and a command containing a newline is sent as several lines. The
+device's own authorization (AAA, login class or role) is what limits this, so
+use a read-only account for collection.
 
 Configurations use the platform's native hierarchical format:
 

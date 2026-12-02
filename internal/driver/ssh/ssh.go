@@ -11,6 +11,7 @@ package ssh
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,6 +30,10 @@ import (
 
 // Name is the transport name this package registers.
 const Name = "ssh"
+
+// systemSSHConfig is the OpenSSH client's system-wide configuration. Tests
+// point it elsewhere so they do not depend on the host's files.
+var systemSSHConfig = "/etc/ssh/ssh_config"
 
 // platformSpec maps a comet platform to its scrapligo definition and the CLI
 // command that prints the running configuration. Supporting another network
@@ -132,6 +137,22 @@ func newSession(t driver.Target, extra ...util.Option) (*session, error) {
 		}
 
 		opts = append(opts, options.WithSSHConfigFile(cfg))
+	} else if ok, err := regularFile(systemSSHConfig); err != nil {
+		// Only a missing system config falls back to no config; one that
+		// exists but cannot be inspected would silently drop system policy.
+		return nil, fmt.Errorf("system ssh config: %w; fix access to it, or choose a config with --ssh-config", err)
+	} else if ok {
+		// Without a config file scrapligo passes "-F /dev/null", and any -F
+		// stops OpenSSH reading the system configuration, which is where
+		// system-wide policy such as crypto policies is included. Name it
+		// explicitly; the user's ~/.ssh/config stays opt-in. Options passed
+		// with -o, such as BatchMode and StrictHostKeyChecking, take
+		// precedence over it.
+		if err := checkSystemConfig(systemSSHConfig); err != nil {
+			return nil, err
+		}
+
+		opts = append(opts, options.WithSSHConfigFile(systemSSHConfig))
 	}
 
 	if t.InsecureIgnoreHostKey {
@@ -193,6 +214,22 @@ func localFile(kind, p string) (string, error) {
 	}
 
 	return abs, nil
+}
+
+// regularFile reports whether p names a regular file, following symlinks. A
+// missing file is (false, nil); any other failure to inspect p is an error, so
+// callers cannot mistake an unreadable file for an absent one.
+func regularFile(p string) (bool, error) {
+	fi, err := os.Stat(p) //nolint:gosec // G703: p is the system ssh config or a file it includes, which OpenSSH reads anyway.
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return fi.Mode().IsRegular(), nil
 }
 
 func (s *session) build() (*network.Driver, error) {

@@ -119,6 +119,15 @@ contacted, so an inventory error stops the run without touching the network.
 `--timeout` (default `60s`, minimum `1s`) applies to connecting and to each command. Raise it
 for devices with very large configurations.
 
+`comet` accepts at most 256 MiB of output from a device for each command, and
+the same while connecting. A device that sends more fails with `device output
+exceeded the per-command limit`, and the other devices continue. Running
+configurations are far smaller; the limit stops a misbehaving device from
+growing `comet`'s memory without bound. The limit applies per device, and
+`comet` holds a device's output in more than one buffer, so peak memory per
+device can be several times the limit, multiplied by `--workers`. Reduce
+`--workers` when you run against devices you do not trust.
+
 ## Inventory
 
 See [`examples/inventory.example.yaml`](examples/inventory.example.yaml). `host` and `platform`

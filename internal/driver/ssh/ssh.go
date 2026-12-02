@@ -64,6 +64,9 @@ type session struct {
 	spec   platformSpec
 	opts   []util.Option
 	d      *network.Driver
+	// maxOutput is the byte limit for each command; out enforces it.
+	maxOutput int64
+	out       *limitedTransport
 }
 
 // New validates t and returns an unopened SSH session.
@@ -135,7 +138,12 @@ func newSession(t driver.Target, extra ...util.Option) (*session, error) {
 		opts = append(opts, options.WithAuthNoStrictKey())
 	}
 
-	return &session{target: t, spec: spec, opts: append(opts, extra...)}, nil
+	return &session{
+		target:    t,
+		spec:      spec,
+		opts:      append(opts, extra...),
+		maxOutput: maxOutputBytes,
+	}, nil
 }
 
 // checkArg rejects values that OpenSSH would misread when passed on its
@@ -207,11 +215,14 @@ func (s *session) Open() error {
 		return err
 	}
 
+	out := limitOutput(d.Transport, s.maxOutput)
+
 	if err := d.Open(); err != nil {
 		return fmt.Errorf("connecting to %s: %w", s.target.Host, err)
 	}
 
 	s.d = d
+	s.out = out
 
 	return nil
 }
@@ -223,6 +234,7 @@ func (s *session) Close() error {
 
 	err := s.d.Close()
 	s.d = nil
+	s.out = nil
 
 	return err
 }
@@ -244,6 +256,8 @@ func (s *session) RunCommands(cmds []string) ([]driver.Output, error) {
 	out := make([]driver.Output, 0, len(cmds))
 
 	for _, c := range cmds {
+		s.out.reset()
+
 		r, err := s.d.SendCommand(c)
 		if err != nil {
 			return out, fmt.Errorf("running %q: %w", c, err)

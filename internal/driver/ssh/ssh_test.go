@@ -104,6 +104,25 @@ func TestRunCommandsDeviceError(t *testing.T) {
 	}
 }
 
+// A rejected command's error names the matched failure string but none of the
+// device output, which can hold secrets and terminal escape sequences.
+func TestRunCommandsDeviceErrorOmitsOutput(t *testing.T) {
+	_, err := replay(t, "eos", "eos-invalid-output.txt").RunCommands([]string{"show bogus"})
+	if err == nil {
+		t.Fatal("RunCommands succeeded, want device error")
+	}
+
+	msg := err.Error()
+
+	if want := `running "show bogus": device reported "% Invalid input"`; msg != want {
+		t.Errorf("error = %q, want %q", msg, want)
+	}
+
+	if strings.Contains(msg, "fixture-secret") || strings.ContainsRune(msg, '\x1b') {
+		t.Errorf("error includes device output: %q", msg)
+	}
+}
+
 func TestNewRejectsInvalidTargets(t *testing.T) {
 	cases := map[string]func(*driver.Target){
 		"unknown platform":   func(t *driver.Target) { t.Platform = "ios" },

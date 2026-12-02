@@ -11,10 +11,12 @@ import (
 	"io"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -293,7 +295,9 @@ func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (T
 }
 
 // reportFailures prints each device error to stderr and returns an error
-// summarising how many devices failed.
+// summarising how many devices failed. Device errors can carry text the device
+// or network peer sent, so control characters in them are escaped before they
+// reach the terminal.
 func reportFailures[T any](o *globalOptions, results []result[T]) error {
 	failed := 0
 
@@ -301,7 +305,7 @@ func reportFailures[T any](o *globalOptions, results []result[T]) error {
 		if r.err != nil {
 			failed++
 
-			_, _ = fmt.Fprintf(o.stderr, "%s: error: %v\n", r.target.Name, r.err)
+			_, _ = fmt.Fprintf(o.stderr, "%s: error: %s\n", r.target.Name, escapeControls(r.err.Error()))
 		}
 	}
 
@@ -310,6 +314,32 @@ func reportFailures[T any](o *globalOptions, results []result[T]) error {
 	}
 
 	return nil
+}
+
+// escapeControls replaces each non-printable character in s, and each byte
+// that is not valid UTF-8, with its Go escape (for example "\x1b"), so the
+// text cannot move the cursor, change terminal state or split a line.
+// Printable text, including non-ASCII letters, is left as is.
+func escapeControls(s string) string {
+	var b strings.Builder
+
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+
+		switch {
+		case r == utf8.RuneError && size == 1:
+			_, _ = fmt.Fprintf(&b, `\x%02x`, s[i])
+		case !strconv.IsPrint(r):
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		default:
+			b.WriteString(s[i : i+size])
+		}
+
+		i += size
+	}
+
+	return b.String()
 }
 
 func firstNonEmpty(s ...string) string {

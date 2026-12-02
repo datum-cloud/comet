@@ -253,6 +253,8 @@ func (o *globalOptions) newPlan(targets []driver.Target) (*plan, error) {
 // Results are returned in target order.
 func run[T any](o *globalOptions, p *plan, fn func(driver.Session) (T, error)) []result[T] {
 	targets, sessions := p.targets, p.sessions
+	warnInsecureHostKey(o.stderr, targets)
+
 	results := make([]result[T], len(targets))
 	sem := make(chan struct{}, o.workers)
 
@@ -275,6 +277,27 @@ func run[T any](o *globalOptions, p *plan, fn func(driver.Session) (T, error)) [
 	wg.Wait()
 
 	return results
+}
+
+// warnInsecureHostKey prints one warning naming the targets that skip host key
+// verification. It runs after validation and before any device is contacted,
+// so a run aimed at more devices than intended is visible before configs
+// cross unauthenticated connections.
+func warnInsecureHostKey(w io.Writer, targets []driver.Target) {
+	var names []string
+
+	for _, t := range targets {
+		if t.InsecureIgnoreHostKey {
+			names = append(names, t.Name)
+		}
+	}
+
+	if len(names) == 0 {
+		return
+	}
+
+	_, _ = fmt.Fprintf(w, "warning: host key verification is disabled (--insecure-ignore-host-key) for %d device(s): %s\n",
+		len(names), strings.Join(names, ", "))
 }
 
 func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (T, error) {

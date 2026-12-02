@@ -84,6 +84,23 @@ type harness struct {
 
 	mu      sync.Mutex
 	targets []driver.Target
+	// warnOpens records, for each stderr write containing "warning:", how
+	// many sessions had been opened when it was written.
+	warnOpens []int32
+}
+
+// stderrWriter records when warnings are written relative to session opens.
+type stderrWriter struct{ h *harness }
+
+func (w stderrWriter) Write(p []byte) (int, error) {
+	w.h.mu.Lock()
+	defer w.h.mu.Unlock()
+
+	if bytes.Contains(p, []byte("warning:")) {
+		w.h.warnOpens = append(w.h.warnOpens, w.h.opens.Load())
+	}
+
+	return w.h.stderr.Write(p)
 }
 
 // execute runs comet with args against fake sessions. The "bad" platform is
@@ -102,7 +119,7 @@ func (h *harness) execute(t *testing.T, args ...string) error {
 
 	o := &globalOptions{
 		stdout: &h.stdout,
-		stderr: &h.stderr,
+		stderr: stderrWriter{h},
 		newSession: func(tgt driver.Target) (driver.Session, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -681,5 +698,75 @@ func TestConfigGetUnwritableOutputDir(t *testing.T) {
 
 	if n := h.opens.Load(); n != 0 {
 		t.Errorf("%d devices contacted", n)
+	}
+}
+
+func TestInsecureHostKeyWarnsBeforeConnecting(t *testing.T) {
+	var h harness
+
+	inv := writeInventory(t, `
+devices:
+  - {name: core1, host: 192.0.2.1, platform: junos}
+  - {name: down, host: fail.example, platform: eos}
+`)
+
+	err := h.execute(t, "config", "get", "-i", inv, "-o", t.TempDir(), "--insecure-ignore-host-key")
+	if err == nil || !strings.Contains(err.Error(), "1 of 2 devices failed") {
+		t.Fatalf("error = %v, want partial failure", err)
+	}
+
+	stderr := h.stderr.String()
+	want := "warning: host key verification is disabled (--insecure-ignore-host-key) for 2 device(s): core1, down\n"
+
+	if !strings.HasPrefix(stderr, want) {
+		t.Errorf("stderr = %q, want prefix %q", stderr, want)
+	}
+
+	if strings.Count(stderr, "warning:") != 1 {
+		t.Errorf("stderr has %d warnings, want 1: %q", strings.Count(stderr, "warning:"), stderr)
+	}
+
+	if len(h.warnOpens) != 1 || h.warnOpens[0] != 0 {
+		t.Errorf("sessions opened before the warning = %v, want [0]", h.warnOpens)
+	}
+}
+
+func TestNoInsecureHostKeyWarning(t *testing.T) {
+	inv := writeInventory(t, `
+devices:
+  - {name: good, host: 192.0.2.1, platform: eos}
+  - {name: broken, host: 192.0.2.2, platform: bad}
+`)
+
+	cases := map[string]struct {
+		args    []string
+		wantErr string
+	}{
+		"flag unset":   {[]string{"exec", "-i", writeInventory(t, twoDevices), "-c", "show version"}, ""},
+		"invalid plan": {[]string{"exec", "-i", inv, "-c", "show version", "--insecure-ignore-host-key"}, `device "broken"`},
+		"bad limit":    {[]string{"exec", "-i", inv, "-c", "x", "-l", "nope", "--insecure-ignore-host-key"}, "matches no device"},
+		"bad outdir": {[]string{
+			"config", "get", "-i", writeInventory(t, twoDevices), "--insecure-ignore-host-key",
+			"-o", filepath.Join(writeInventory(t, twoDevices), "sub"),
+		}, "not a directory"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var h harness
+
+			err := h.execute(t, tc.args...)
+
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("error = %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
+			}
+
+			if strings.Contains(h.stderr.String(), "warning:") {
+				t.Errorf("stderr = %q, want no warning", h.stderr.String())
+			}
+		})
 	}
 }

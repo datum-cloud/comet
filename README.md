@@ -52,9 +52,11 @@ so a device that does not accept the key fails immediately instead of waiting.
 Host keys are verified against `~/.ssh/known_hosts`, and a device with no entry
 there fails to connect. Add entries before the first run, for example with
 `ssh-keyscan -H 192.0.2.1 >> ~/.ssh/known_hosts`, after checking the
-fingerprints. Pass `--insecure-ignore-host-key` only for lab devices. Your
-`~/.ssh/config` is not read unless you pass it with `--ssh-config
-~/.ssh/config`; do that to use jump hosts or per-host settings.
+fingerprints. Pass `--insecure-ignore-host-key` only for lab devices; it
+applies to every device in the run, and `comet` prints a warning naming those
+devices to stderr before contacting any of them. Your `~/.ssh/config` is not
+read unless you pass it with `--ssh-config ~/.ssh/config`; do that to use jump
+hosts or per-host settings.
 
 The username comes from `--username`, then `COMET_USERNAME`, then `$USER`.
 

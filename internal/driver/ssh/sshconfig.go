@@ -55,7 +55,12 @@ func checkIncludes(file string, depth int) error {
 			}
 
 			for _, m := range matches {
-				if !isRegularFile(m) {
+				ok, err := regularFile(m)
+				if err != nil {
+					return fmt.Errorf("system ssh config: %s line %d: Include %q: %w", file, n+1, arg, err)
+				}
+
+				if !ok {
 					continue
 				}
 

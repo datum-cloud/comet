@@ -59,7 +59,9 @@ devices to stderr before contacting any of them.
 Without `--ssh-config`, OpenSSH reads the system client configuration,
 `/etc/ssh/ssh_config` (and any files it includes, such as a system crypto
 policy), and no other; if that file does not exist, no configuration file is
-read. Your `~/.ssh/config` is not read unless you pass it with `--ssh-config
+read, and if it exists but cannot be checked, for example because of
+permissions, `comet` stops before contacting any device. Your
+`~/.ssh/config` is not read unless you pass it with `--ssh-config
 ~/.ssh/config`; do that to use jump hosts or per-host settings. A file passed
 with `--ssh-config` replaces the system configuration rather than adding to it.
 Every `Include` in the system configuration, and in the files it includes, must

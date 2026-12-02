@@ -5,6 +5,8 @@
 package ssh
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -175,6 +177,37 @@ func TestSystemConfigWithRelativeIncludeRejected(t *testing.T) {
 
 	if _, err := newSession(tgt); err != nil {
 		t.Fatalf("explicit --ssh-config: %v", err)
+	}
+}
+
+func TestSystemConfigStatErrors(t *testing.T) {
+	saved := systemSSHConfig
+	t.Cleanup(func() { systemSSHConfig = saved })
+
+	// A missing system config falls back to no config file.
+	systemSSHConfig = filepath.Join(t.TempDir(), "absent", "ssh_config")
+	if _, err := newSession(target("eos")); err != nil {
+		t.Fatalf("missing system config: %v", err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses the permission check this case relies on")
+	}
+
+	// A system config that exists but cannot be inspected stops the run.
+	locked := filepath.Join(t.TempDir(), "locked")
+	systemSSHConfig = filepath.Join(locked, "ssh_config")
+	writeConfig(t, systemSSHConfig, "Host *\n")
+
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+	_, err := newSession(target("eos"))
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "--ssh-config") {
+		t.Fatalf("want a permission error pointing at --ssh-config, got %v", err)
 	}
 }
 

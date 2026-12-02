@@ -11,6 +11,7 @@ package ssh
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -136,7 +137,11 @@ func newSession(t driver.Target, extra ...util.Option) (*session, error) {
 		}
 
 		opts = append(opts, options.WithSSHConfigFile(cfg))
-	} else if isRegularFile(systemSSHConfig) {
+	} else if ok, err := regularFile(systemSSHConfig); err != nil {
+		// Only a missing system config falls back to no config; one that
+		// exists but cannot be inspected would silently drop system policy.
+		return nil, fmt.Errorf("system ssh config: %w; fix access to it, or choose a config with --ssh-config", err)
+	} else if ok {
 		// Without a config file scrapligo passes "-F /dev/null", and any -F
 		// stops OpenSSH reading the system configuration, which is where
 		// system-wide policy such as crypto policies is included. Name it
@@ -211,11 +216,20 @@ func localFile(kind, p string) (string, error) {
 	return abs, nil
 }
 
-// isRegularFile reports whether p names a regular file, following symlinks.
-func isRegularFile(p string) bool {
+// regularFile reports whether p names a regular file, following symlinks. A
+// missing file is (false, nil); any other failure to inspect p is an error, so
+// callers cannot mistake an unreadable file for an absent one.
+func regularFile(p string) (bool, error) {
 	fi, err := os.Stat(p) //nolint:gosec // G703: p is the system ssh config or a file it includes, which OpenSSH reads anyway.
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 
-	return err == nil && fi.Mode().IsRegular()
+	if err != nil {
+		return false, err
+	}
+
+	return fi.Mode().IsRegular(), nil
 }
 
 func (s *session) build() (*network.Driver, error) {

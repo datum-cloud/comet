@@ -30,6 +30,10 @@ import (
 // Name is the transport name this package registers.
 const Name = "ssh"
 
+// systemSSHConfig is the OpenSSH client's system-wide configuration. Tests
+// point it elsewhere so they do not depend on the host's files.
+var systemSSHConfig = "/etc/ssh/ssh_config"
+
 // platformSpec maps a comet platform to its scrapligo definition and the CLI
 // command that prints the running configuration. Supporting another network
 // operating system over SSH means adding an entry here.
@@ -132,6 +136,14 @@ func newSession(t driver.Target, extra ...util.Option) (*session, error) {
 		}
 
 		opts = append(opts, options.WithSSHConfigFile(cfg))
+	} else if isRegularFile(systemSSHConfig) {
+		// Without a config file scrapligo passes "-F /dev/null", and any -F
+		// stops OpenSSH reading the system configuration, which is where
+		// system-wide policy such as crypto policies is included. Name it
+		// explicitly; the user's ~/.ssh/config stays opt-in. Options passed
+		// with -o, such as BatchMode and StrictHostKeyChecking, take
+		// precedence over it.
+		opts = append(opts, options.WithSSHConfigFile(systemSSHConfig))
 	}
 
 	if t.InsecureIgnoreHostKey {
@@ -193,6 +205,13 @@ func localFile(kind, p string) (string, error) {
 	}
 
 	return abs, nil
+}
+
+// isRegularFile reports whether p names a regular file, following symlinks.
+func isRegularFile(p string) bool {
+	fi, err := os.Stat(p)
+
+	return err == nil && fi.Mode().IsRegular()
 }
 
 func (s *session) build() (*network.Driver, error) {

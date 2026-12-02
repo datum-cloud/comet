@@ -54,9 +54,16 @@ there fails to connect. Add entries before the first run, for example with
 `ssh-keyscan -H 192.0.2.1 >> ~/.ssh/known_hosts`, after checking the
 fingerprints. Pass `--insecure-ignore-host-key` only for lab devices; it
 applies to every device in the run, and `comet` prints a warning naming those
-devices to stderr before contacting any of them. Your `~/.ssh/config` is not
-read unless you pass it with `--ssh-config ~/.ssh/config`; do that to use jump
-hosts or per-host settings.
+devices to stderr before contacting any of them.
+
+Without `--ssh-config`, OpenSSH reads the system client configuration,
+`/etc/ssh/ssh_config` (and any files it includes, such as a system crypto
+policy), and no other; if that file does not exist, no configuration file is
+read. Your `~/.ssh/config` is not read unless you pass it with `--ssh-config
+~/.ssh/config`; do that to use jump hosts or per-host settings. A file passed
+with `--ssh-config` replaces the system configuration rather than adding to it.
+`BatchMode` and `StrictHostKeyChecking` are set with `-o` on the `ssh` command
+line, which takes precedence over any configuration file.
 
 The username comes from `--username`, then `COMET_USERNAME`, then `$USER`.
 

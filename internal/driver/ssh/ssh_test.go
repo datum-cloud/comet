@@ -238,14 +238,22 @@ func TestOpenArgs(t *testing.T) {
 	sshConfig := filepath.Join(t.TempDir(), "ssh_config")
 	writeFile(t, sshConfig)
 
+	systemConfig := filepath.Join(t.TempDir(), "system_ssh_config")
+	writeFile(t, systemConfig)
+
+	// Each case sets systemSSHConfig, so the host's /etc/ssh never matters.
+	saved := systemSSHConfig
+	t.Cleanup(func() { systemSSHConfig = saved })
+
 	cases := []struct {
 		name    string
 		mutate  func(*driver.Target)
+		system  string // systemSSHConfig for the case; empty means a missing file
 		want    [][]string
 		notWant [][]string
 	}{
 		{
-			name:   "defaults",
+			name:   "defaults without system config",
 			mutate: func(*driver.Target) {},
 			want: [][]string{
 				{"-o", "BatchMode=yes"},
@@ -285,10 +293,43 @@ func TestOpenArgs(t *testing.T) {
 			},
 			notWant: [][]string{{"-F", "/dev/null"}},
 		},
+		{
+			name:   "system config",
+			mutate: func(*driver.Target) {},
+			system: systemConfig,
+			want: [][]string{
+				{"-o", "BatchMode=yes"},
+				{"-o", "StrictHostKeyChecking=yes"},
+				{"-F", systemConfig},
+			},
+			notWant: [][]string{{"-F", "/dev/null"}},
+		},
+		{
+			name:    "system config is a directory",
+			mutate:  func(*driver.Target) {},
+			system:  home,
+			want:    [][]string{{"-F", "/dev/null"}},
+			notWant: [][]string{{"-F", home}},
+		},
+		{
+			name:   "ssh config file overrides system config",
+			mutate: func(t *driver.Target) { t.SSHConfigFile = sshConfig },
+			system: systemConfig,
+			want:   [][]string{{"-F", sshConfig}},
+			notWant: [][]string{
+				{"-F", systemConfig},
+				{"-F", "/dev/null"},
+			},
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			systemSSHConfig = tc.system
+			if systemSSHConfig == "" {
+				systemSSHConfig = filepath.Join(t.TempDir(), "absent")
+			}
+
 			tgt := target("eos")
 			tc.mutate(&tgt)
 

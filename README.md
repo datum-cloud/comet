@@ -62,6 +62,11 @@ policy), and no other; if that file does not exist, no configuration file is
 read. Your `~/.ssh/config` is not read unless you pass it with `--ssh-config
 ~/.ssh/config`; do that to use jump hosts or per-host settings. A file passed
 with `--ssh-config` replaces the system configuration rather than adding to it.
+Every `Include` in the system configuration, and in the files it includes, must
+use an absolute path without tokens or environment variables; otherwise `comet`
+stops before contacting any device, because OpenSSH would resolve that path
+under `~/.ssh` and skip the system policy. Make the path absolute or pass
+`--ssh-config`.
 `BatchMode` and `StrictHostKeyChecking` are set with `-o` on the `ssh` command
 line, which takes precedence over any configuration file.
 

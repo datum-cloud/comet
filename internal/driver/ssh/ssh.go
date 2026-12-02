@@ -143,6 +143,10 @@ func newSession(t driver.Target, extra ...util.Option) (*session, error) {
 		// explicitly; the user's ~/.ssh/config stays opt-in. Options passed
 		// with -o, such as BatchMode and StrictHostKeyChecking, take
 		// precedence over it.
+		if err := checkSystemConfig(systemSSHConfig); err != nil {
+			return nil, err
+		}
+
 		opts = append(opts, options.WithSSHConfigFile(systemSSHConfig))
 	}
 
@@ -209,7 +213,7 @@ func localFile(kind, p string) (string, error) {
 
 // isRegularFile reports whether p names a regular file, following symlinks.
 func isRegularFile(p string) bool {
-	fi, err := os.Stat(p)
+	fi, err := os.Stat(p) //nolint:gosec // G703: p is the system ssh config or a file it includes, which OpenSSH reads anyway.
 
 	return err == nil && fi.Mode().IsRegular()
 }

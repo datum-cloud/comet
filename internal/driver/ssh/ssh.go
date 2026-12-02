@@ -9,6 +9,7 @@
 package ssh
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/scrapli/scrapligo/driver/network"
 	"github.com/scrapli/scrapligo/driver/options"
 	"github.com/scrapli/scrapligo/platform"
+	"github.com/scrapli/scrapligo/response"
 	"github.com/scrapli/scrapligo/util"
 
 	"go.datum.net/comet/internal/driver"
@@ -248,11 +250,24 @@ func (s *session) RunCommands(cmds []string) ([]driver.Output, error) {
 		}
 
 		if r.Failed != nil {
-			return out, fmt.Errorf("running %q: %w", c, r.Failed)
+			return out, fmt.Errorf("running %q: %w", c, commandFailed(r.Failed))
 		}
 
 		out = append(out, driver.Output{Command: c, Result: r.Result})
 	}
 
 	return out, nil
+}
+
+// commandFailed reports a command the device rejected. It names only the
+// failure string that matched, never the command's output: scrapligo's own
+// error message includes the full output, which can hold configuration
+// secrets and terminal escape sequences.
+func commandFailed(err error) error {
+	var oe *response.OperationError
+	if errors.As(err, &oe) {
+		return fmt.Errorf("device reported %q", oe.ErrorString)
+	}
+
+	return errors.New("device reported a failure")
 }

@@ -106,8 +106,12 @@ Configurations use the platform's native hierarchical format:
 | Arista EOS | `eos` | `show running-config` |
 
 Devices run concurrently (`--workers`, default 10). A failure on one device
-does not stop the others. Each failure is printed to stderr, and `comet` exits
-with status 1 if any device failed. Every device is validated before any is
+does not stop the others. Each failure is printed to stderr, with control
+characters escaped (for example `\x1b`), and `comet` exits with status 1 if
+any device failed. When a device rejects a command, the error names the
+command and the device's error message, not the command's output. Command
+output on stdout (`exec`, and `config get` without `-o`) is passed through
+unchanged so it can be piped. Every device is validated before any is
 contacted, so an inventory error stops the run without touching the network.
 
 `--timeout` (default `60s`, minimum `1s`) applies to connecting and to each command. Raise it

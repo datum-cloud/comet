@@ -18,8 +18,13 @@ import (
 	"go.datum.net/comet/internal/driver"
 )
 
+// garbledError is the error RunCommands returns for a target whose host starts
+// with "garbled". It carries terminal control sequences, as device text can.
+const garbledError = "% Invalid input\x1b]52;c;Y29tZXQ=\x07\u009b2J"
+
 // fakeSession returns canned output. A target whose host starts with "fail"
-// fails to connect. Open records the call and how many sessions are open at
+// fails to connect, and one whose host starts with "garbled" fails its
+// commands with garbledError. Open records the call and how many sessions are open at
 // once, and waits for the harness's per-device delay.
 type fakeSession struct {
 	t driver.Target
@@ -55,6 +60,10 @@ func (f *fakeSession) Close() error {
 func (f *fakeSession) GetConfig() (string, error) { return "hostname " + f.t.Name, nil }
 
 func (f *fakeSession) RunCommands(cmds []string) ([]driver.Output, error) {
+	if strings.HasPrefix(f.t.Host, "garbled") {
+		return nil, errors.New(garbledError)
+	}
+
 	out := make([]driver.Output, len(cmds))
 	for i, c := range cmds {
 		out[i] = driver.Output{Command: c, Result: f.t.Name + " " + c}
@@ -206,6 +215,45 @@ devices:
 
 	if !strings.Contains(h.stderr.String(), "down: error: connection refused") {
 		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}
+
+// Control characters in a device error are escaped on stderr, so a device
+// cannot send control sequences to the operator's terminal.
+func TestReportFailuresEscapesControls(t *testing.T) {
+	var h harness
+
+	err := h.execute(t, "exec", "--host", "garbled.example", "--platform", "eos", "-c", "show version")
+	if err == nil {
+		t.Fatal("exec succeeded, want device failure")
+	}
+
+	got := h.stderr.String()
+
+	want := `garbled.example: error: % Invalid input\x1b]52;c;Y29tZXQ=\a\u009b2J` + "\n"
+	if got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+
+	if strings.ContainsAny(got, "\x1b\x07\u009b") {
+		t.Errorf("stderr contains raw control characters: %q", got)
+	}
+}
+
+func TestEscapeControls(t *testing.T) {
+	cases := map[string]string{
+		"connection refused":     "connection refused",
+		`running "show": failed`: `running "show": failed`,
+		"café\tbar\r\nbaz":       `café\tbar\r\nbaz`,
+		"\x1b[2J\x7f":            `\x1b[2J\x7f`,
+		"\u009b2J \u202eabc":     `\u009b2J \u202eabc`,
+		"bad \xff byte":          `bad \xff byte`,
+	}
+
+	for in, want := range cases {
+		if got := escapeControls(in); got != want {
+			t.Errorf("escapeControls(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

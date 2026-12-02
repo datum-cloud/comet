@@ -84,6 +84,29 @@ func TestCheckSystemConfig(t *testing.T) {
 			wantErr: `Include "other.conf"`,
 		},
 		{
+			name: "quoted keyword",
+			files: map[string]string{
+				"ssh_config": "\"Include\" rel.conf\n",
+			},
+			wantErr: `Include "rel.conf"`,
+		},
+		{
+			// After a quoted keyword OpenSSH keeps "=" in the argument, so
+			// this path is relative to it.
+			name: "quoted keyword then equals",
+			files: map[string]string{
+				"ssh_config": "\"include\"={dir}/a.conf\n",
+				"a.conf":     "",
+			},
+			wantErr: `Include "=/`,
+		},
+		{
+			name: "other keyword mentioning include",
+			files: map[string]string{
+				"ssh_config": "SetEnv Include=rel.conf\n\"Includes\" rel.conf\n",
+			},
+		},
+		{
 			name: "tilde",
 			files: map[string]string{
 				"ssh_config": "Include ~/.ssh/extra.conf\n",

@@ -70,21 +70,39 @@ func checkIncludes(file string, depth int) error {
 }
 
 // includeArgs returns the path arguments of line when it is an Include
-// directive, accepting the "keyword value" and "keyword=value" forms and the
-// keyword in any case, as OpenSSH does.
+// directive. It splits the keyword as OpenSSH does: in any case, either
+// double-quoted, with the arguments starting after the closing quote, or
+// unquoted and ending at whitespace, a quote or a single "=" separator.
+// OpenSSH itself rejects any other quoting of the keyword.
 func includeArgs(line string) []string {
 	line = strings.TrimSpace(line)
 	if line == "" || line[0] == '#' {
 		return nil
 	}
 
-	i := strings.IndexAny(line, " \t=")
-	if i < 0 || !strings.EqualFold(line[:i], "include") {
-		return nil
+	var kw, rest string
+
+	if line[0] == '"' {
+		end := strings.IndexByte(line[1:], '"')
+		if end < 0 {
+			return nil
+		}
+
+		kw, rest = line[1:end+1], strings.TrimLeft(line[end+2:], " \t")
+	} else {
+		i := strings.IndexAny(line, " \t=\"")
+		if i < 0 {
+			return nil
+		}
+
+		kw = line[:i]
+		rest = strings.TrimLeft(line[i:], " \t")
+		rest = strings.TrimLeft(strings.TrimPrefix(rest, "="), " \t")
 	}
 
-	rest := strings.TrimLeft(line[i:], " \t")
-	rest = strings.TrimLeft(strings.TrimPrefix(rest, "="), " \t")
+	if !strings.EqualFold(kw, "include") {
+		return nil
+	}
 
 	return splitArgs(rest)
 }

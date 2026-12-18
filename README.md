@@ -162,7 +162,9 @@ Each entry has a `name` and `ssh` settings:
 - `config_command` is the command that prints the running configuration.
 
 Set exactly one of `scrapli_platform` and `scrapli_definition`. Unknown keys and
-duplicate names are rejected. Definitions are read from local files only, never
+duplicate names are rejected. Every definition file the platforms file lists is
+read when it loads, so each one must exist and be readable even when the run
+does not use that platform. Definitions are read from local files only, never
 fetched, and every platform a run uses is checked, including that scrapligo can
 build a network driver from its definition, before any device is contacted. A
 device that `--limit` leaves out does not need a defined platform.

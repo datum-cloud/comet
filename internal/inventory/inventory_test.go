@@ -14,20 +14,20 @@ func TestParse(t *testing.T) {
 devices:
   - name: core1
     host: 192.0.2.1
-    platform: junos
+    platform: router-os
     port: 2222
     username: ops
     ssh_key: ~/.ssh/id_ed25519
   - host: 192.0.2.2
-    platform: eos
+    platform: switch-os
 `))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 
 	want := []Device{
-		{Name: "core1", Host: "192.0.2.1", Platform: "junos", Port: 2222, Username: "ops", SSHKey: "~/.ssh/id_ed25519"},
-		{Name: "192.0.2.2", Host: "192.0.2.2", Platform: "eos"},
+		{Name: "core1", Host: "192.0.2.1", Platform: "router-os", Port: 2222, Username: "ops", SSHKey: "~/.ssh/id_ed25519"},
+		{Name: "192.0.2.2", Host: "192.0.2.2", Platform: "switch-os"},
 	}
 
 	if len(inv.Devices) != len(want) {
@@ -46,13 +46,13 @@ func TestParseErrors(t *testing.T) {
 		"empty":            {"devices: []", "no devices"},
 		"empty file":       {"", "inventory is empty"},
 		"comments only":    {"# nothing here\n", "inventory is empty"},
-		"port too high":    {"devices: [{host: 192.0.2.1, platform: eos, port: 65536}]", "between 1 and 65535"},
-		"negative port":    {"devices: [{host: 192.0.2.1, platform: eos, port: -1}]", "between 1 and 65535"},
-		"two documents":    {"devices: [{host: 192.0.2.1, platform: eos}]\n---\ndevices: []\n", "single YAML document"},
-		"control in name":  {"devices: [{name: \"a\\x1bb\", host: 192.0.2.1, platform: eos}]", "control characters"},
-		"missing host":     {"devices: [{name: a, platform: eos}]", "host is required"},
+		"port too high":    {"devices: [{host: 192.0.2.1, platform: switch-os, port: 65536}]", "between 1 and 65535"},
+		"negative port":    {"devices: [{host: 192.0.2.1, platform: switch-os, port: -1}]", "between 1 and 65535"},
+		"two documents":    {"devices: [{host: 192.0.2.1, platform: switch-os}]\n---\ndevices: []\n", "single YAML document"},
+		"control in name":  {"devices: [{name: \"a\\x1bb\", host: 192.0.2.1, platform: switch-os}]", "control characters"},
+		"missing host":     {"devices: [{name: a, platform: switch-os}]", "host is required"},
 		"missing platform": {"devices: [{host: 192.0.2.1}]", "platform is required"},
-		"unknown field":    {"devices: [{host: 192.0.2.1, platform: eos, pasword: x}]", "pasword"},
+		"unknown field":    {"devices: [{host: 192.0.2.1, platform: switch-os, pasword: x}]", "pasword"},
 	}
 
 	for name, tc := range cases {

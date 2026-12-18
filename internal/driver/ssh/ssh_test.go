@@ -5,38 +5,61 @@
 package ssh
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/scrapli/scrapligo/assets"
 	"github.com/scrapli/scrapligo/driver/options"
 	"github.com/scrapli/scrapligo/transport"
 
 	"go.datum.net/comet/internal/driver"
 )
 
-func target(platform string) driver.Target {
+// exampleDefinition is the repository's example scrapligo definition. The
+// recorded sessions in testdata follow its prompts and on-open commands, so
+// the tests also prove the example works.
+var exampleDefinition = sync.OnceValue(func() []byte {
+	b, err := os.ReadFile("../../../examples/platform-definition.example.yaml")
+	if err != nil {
+		panic(err)
+	}
+
+	return b
+})
+
+// target returns a valid target on a platform defined by the example
+// definition, with "show running-config" as its config command.
+func target() driver.Target {
 	return driver.Target{
-		Name:      "dev",
-		Host:      "192.0.2.1",
-		Platform:  platform,
+		Name: "dev",
+		Host: "192.0.2.1",
+		Platform: driver.Platform{
+			Name: "test-os",
+			SSH: &driver.SSHPlatform{
+				ScrapliDefinition: exampleDefinition(),
+				ConfigCommand:     "show running-config",
+			},
+		},
 		Transport: Name,
 		Username:  "admin",
 		Timeout:   2 * time.Second,
 	}
 }
 
-// replay opens a session whose transport replays a recorded device session
-// from fixture instead of connecting over SSH.
-func replay(t *testing.T, platform, fixture string) *session {
+// replay opens a session for tgt whose transport replays a recorded device
+// session from fixture instead of connecting over SSH.
+func replay(t *testing.T, tgt driver.Target, fixture string) *session {
 	t.Helper()
 
 	s, err := newSession(
-		target(platform),
+		tgt,
 		options.WithTransportType(transport.FileTransport),
 		options.WithFileTransportFile("testdata/"+fixture),
 	)
@@ -55,27 +78,32 @@ func replay(t *testing.T, platform, fixture string) *session {
 
 func TestGetConfig(t *testing.T) {
 	cases := []struct {
-		platform, fixture string
-		want              []string
-		notWant           string
+		name, fixture, configCommand string
+		want                         []string
+		notWant                      string
 	}{
 		{
-			platform: "eos",
-			fixture:  "eos-config.txt",
-			want:     []string{"hostname leaf1", "interface Ethernet1", "end"},
-			notWant:  "leaf1#",
+			name:          "escalates to privileged",
+			fixture:       "config.txt",
+			configCommand: "show running-config",
+			want:          []string{"hostname leaf1", "interface port1", "end"},
+			notWant:       "leaf1#",
 		},
 		{
-			platform: "junos",
-			fixture:  "junos-config.txt",
-			want:     []string{"## Last commit", "host-name r1;"},
-			notWant:  "admin@r1>",
+			name:          "already privileged",
+			fixture:       "privileged.txt",
+			configCommand: "show configuration",
+			want:          []string{"system host-name r1"},
+			notWant:       "r1#",
 		},
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.platform, func(t *testing.T) {
-			cfg, err := replay(t, tc.platform, tc.fixture).GetConfig()
+		t.Run(tc.name, func(t *testing.T) {
+			tgt := target()
+			tgt.Platform.SSH.ConfigCommand = tc.configCommand
+
+			cfg, err := replay(t, tgt, tc.fixture).GetConfig()
 			if err != nil {
 				t.Fatalf("GetConfig: %v", err)
 			}
@@ -94,7 +122,7 @@ func TestGetConfig(t *testing.T) {
 }
 
 func TestRunCommandsDeviceError(t *testing.T) {
-	out, err := replay(t, "eos", "eos-invalid.txt").RunCommands([]string{"show bogus"})
+	out, err := replay(t, target(), "invalid.txt").RunCommands([]string{"show bogus"})
 	if err == nil || !strings.Contains(err.Error(), "Invalid input") {
 		t.Fatalf("RunCommands error = %v, want device error", err)
 	}
@@ -107,7 +135,7 @@ func TestRunCommandsDeviceError(t *testing.T) {
 // A rejected command's error names the matched failure string but none of the
 // device output, which can hold secrets and terminal escape sequences.
 func TestRunCommandsDeviceErrorOmitsOutput(t *testing.T) {
-	_, err := replay(t, "eos", "eos-invalid-output.txt").RunCommands([]string{"show bogus"})
+	_, err := replay(t, target(), "invalid-output.txt").RunCommands([]string{"show bogus"})
 	if err == nil {
 		t.Fatal("RunCommands succeeded, want device error")
 	}
@@ -125,7 +153,6 @@ func TestRunCommandsDeviceErrorOmitsOutput(t *testing.T) {
 
 func TestNewRejectsInvalidTargets(t *testing.T) {
 	cases := map[string]func(*driver.Target){
-		"unknown platform":   func(t *driver.Target) { t.Platform = "ios" },
 		"missing host":       func(t *driver.Target) { t.Host = "" },
 		"missing username":   func(t *driver.Target) { t.Username = "" },
 		"zero timeout":       func(t *driver.Target) { t.Timeout = 0 },
@@ -138,7 +165,7 @@ func TestNewRejectsInvalidTargets(t *testing.T) {
 
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			tgt := target("eos")
+			tgt := target()
 			mutate(&tgt)
 
 			if _, err := New(tgt); err == nil {
@@ -148,14 +175,134 @@ func TestNewRejectsInvalidTargets(t *testing.T) {
 	}
 }
 
+// A platform the transport cannot use is rejected without network I/O, for
+// the reason the error names.
+func TestNewRejectsBadPlatforms(t *testing.T) {
+	cases := map[string]struct {
+		mutate func(*driver.Target)
+		want   string
+	}{
+		"no platform":         {func(t *driver.Target) { t.Platform = driver.Platform{} }, "platform is required"},
+		"no ssh settings":     {func(t *driver.Target) { t.Platform.SSH = nil }, "no ssh settings"},
+		"no config command":   {func(t *driver.Target) { t.Platform.SSH.ConfigCommand = "" }, "config command is required"},
+		"config cmd newline":  {func(t *driver.Target) { t.Platform.SSH.ConfigCommand = "show\nrun" }, "control characters"},
+		"both definitions":    {func(t *driver.Target) { t.Platform.SSH.ScrapliPlatform = "x" }, "not both"},
+		"no definition":       {func(t *driver.Target) { t.Platform.SSH.ScrapliDefinition = nil }, "is required"},
+		"builtin as path":     {builtin("../../go.mod"), "not a scrapligo platform name"},
+		"builtin as URL":      {builtin("https://192.0.2.1/x.yaml"), "not a scrapligo platform name"},
+		"unknown builtin":     {builtin("no_such_platform"), "no built-in platform"},
+		"definition not yaml": {func(t *driver.Target) { t.Platform.SSH.ScrapliDefinition = []byte("{") }, "parsing scrapligo definition"},
+		"definition without default": {
+			func(t *driver.Target) { t.Platform.SSH.ScrapliDefinition = []byte("platform-type: x\n") },
+			"no default platform",
+		},
+		"generic definition": {
+			func(t *driver.Target) { t.Platform.SSH.ScrapliDefinition = []byte("default: {driver-type: generic}\n") },
+			`want "network"`,
+		},
+		"no privilege levels": {definition(""), "no privilege levels"},
+		"bad prompt pattern": {definition(`
+  privilege-levels: {p: {name: p, pattern: "("}}
+  default-desired-privilege-level: p`), "pattern"},
+		"undefined previous level": {definition(`
+  privilege-levels: {p: {name: p, pattern: "#", previous-priv: missing}}
+  default-desired-privilege-level: p`), `previous-priv "missing"`},
+		"undefined default level": {definition(`
+  privilege-levels: {p: {name: p, pattern: "#"}}
+  default-desired-privilege-level: missing`), "default-desired-privilege-level"},
+		"unnamed level": {definition(`
+  privilege-levels: {p: {pattern: "#"}}
+  default-desired-privilege-level: p`), "has no name"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tgt := target()
+			tc.mutate(&tgt)
+
+			_, err := New(tgt)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("New error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A scrapligo panic while building a driver is returned as an error. The
+// definition bypasses checkDefinition, which would reject it first.
+func TestBuildRecoversScrapligoPanic(t *testing.T) {
+	s := &session{
+		target: target(),
+		definition: []byte(`default:
+  driver-type: network
+  privilege-levels: {p: {name: p, pattern: "#", previous-priv: missing}}
+  default-desired-privilege-level: p
+`),
+	}
+
+	if _, err := s.build(); err == nil || !strings.Contains(err.Error(), "scrapligo rejected the definition") {
+		t.Fatalf("build error = %v, want recovered panic", err)
+	}
+}
+
+// definition returns a target mutation whose definition is a network
+// platform with the given extra default-platform YAML.
+func definition(extra string) func(*driver.Target) {
+	return func(t *driver.Target) {
+		t.Platform.SSH.ScrapliDefinition = []byte("default:\n  driver-type: network" + extra + "\n")
+	}
+}
+
+// builtin returns a target mutation that names a scrapligo built-in platform
+// in place of the example definition.
+func builtin(name string) func(*driver.Target) {
+	return func(t *driver.Target) {
+		t.Platform.SSH.ScrapliDefinition = nil
+		t.Platform.SSH.ScrapliPlatform = name
+	}
+}
+
+// Every platform definition embedded in scrapligo can be named as a
+// built-in, by its file name without ".yaml". scrapligo's own "example" file
+// is incomplete (a previous-priv that is not defined) and must be rejected
+// rather than panic.
+func TestBuiltinPlatforms(t *testing.T) {
+	entries, err := fs.ReadDir(assets.Assets, "platforms")
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("reading scrapligo's embedded platforms: %v (%d entries)", err, len(entries))
+	}
+
+	for _, e := range entries {
+		name := strings.TrimSuffix(e.Name(), ".yaml")
+
+		t.Run(name, func(t *testing.T) {
+			tgt := target()
+			builtin(name)(&tgt)
+
+			_, err := newSession(tgt)
+			if name == "example" {
+				if err == nil || !strings.Contains(err.Error(), "previous-priv") {
+					t.Fatalf("newSession error = %v, want previous-priv rejection", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("newSession: %v", err)
+			}
+		})
+	}
+}
+
 func TestRegistered(t *testing.T) {
-	if _, err := driver.New(target("junos")); err != nil {
+	if _, err := driver.New(target()); err != nil {
 		t.Fatalf("driver.New via registry: %v", err)
 	}
 }
 
 func TestRunCommandsRequiresOpen(t *testing.T) {
-	s, err := newSession(target("eos"))
+	s, err := newSession(target())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +477,7 @@ func TestOpenArgs(t *testing.T) {
 				systemSSHConfig = filepath.Join(t.TempDir(), "absent")
 			}
 
-			tgt := target("eos")
+			tgt := target()
 			tc.mutate(&tgt)
 
 			args := openArgs(t, tgt)
@@ -366,7 +513,7 @@ func TestNewRejectsBadLocalFiles(t *testing.T) {
 	for field, set := range fields {
 		for name, path := range paths {
 			t.Run(field+"/"+name, func(t *testing.T) {
-				tgt := target("eos")
+				tgt := target()
 				set(&tgt, path)
 
 				_, err := New(tgt)
@@ -398,7 +545,7 @@ func TestPassphraseProtectedKey(t *testing.T) {
 		t.Fatalf("ssh-keygen: %v\n%s", err, out)
 	}
 
-	tgt := target("junos")
+	tgt := target()
 	tgt.SSHKeyFile = key
 
 	if _, err := New(tgt); err != nil {

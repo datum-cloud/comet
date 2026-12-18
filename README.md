@@ -1,8 +1,9 @@
 # comet
 
 `comet` runs CLI commands against network devices and collects their running
-configurations. It supports Juniper Junos and Arista EOS over SSH, using
-[scrapligo](https://github.com/scrapli/scrapligo).
+configurations over SSH, using [scrapligo](https://github.com/scrapli/scrapligo).
+It has no built-in device platforms: a [platforms file](#platforms) you supply
+defines each network operating system and how to drive its CLI.
 
 ## Install
 
@@ -76,6 +77,13 @@ The username comes from `--username`, then `COMET_USERNAME`, then `$USER`.
 
 ## Usage
 
+Every run needs a [platforms file](#platforms), given with `--platforms` or
+`COMET_PLATFORMS`. The examples below assume it is set:
+
+```sh
+export COMET_PLATFORMS=~/comet/platforms.yaml
+```
+
 Collect configurations from an inventory, one `<name>.cfg` file per device
 (mode `0600`):
 
@@ -86,7 +94,7 @@ comet config get -i inventory.yaml -o ./configs
 Collect one device's configuration to stdout:
 
 ```sh
-comet config get --host 192.0.2.2 --platform eos
+comet config get --host 192.0.2.2 --platform switch-os
 ```
 
 `--platform` and `--name` apply only to `--host`; with `--inventory`, set them
@@ -114,12 +122,8 @@ device, and a command containing a newline is sent as several lines. The
 device's own authorization (AAA, login class or role) is what limits this, so
 use a read-only account for collection.
 
-Configurations use the platform's native hierarchical format:
-
-| Platform | `--platform` | Configuration command |
-| -------- | ------------ | --------------------- |
-| Juniper Junos | `junos` | `show configuration` |
-| Arista EOS | `eos` | `show running-config` |
+Configurations are collected with each platform's `config_command` and kept in
+the device's native format.
 
 Devices run concurrently (`--workers`, default 10). A failure on one device
 does not stop the others. Each failure is printed to stderr, with control
@@ -142,10 +146,32 @@ growing `comet`'s memory without bound. The limit applies per device, and
 device can be several times the limit, multiplied by `--workers`. Reduce
 `--workers` when you run against devices you do not trust.
 
+## Platforms
+
+The platforms file defines every platform an inventory or `--platform` can
+name. See [`examples/platforms.example.yaml`](examples/platforms.example.yaml).
+Each entry has a `name` and `ssh` settings:
+
+- `scrapli_platform` names a platform definition built into scrapligo: a file
+  name under `assets/platforms` in the scrapligo module comet is built with,
+  without `.yaml`.
+- `scrapli_definition` is a path to a scrapligo platform definition file of
+  your own, such as
+  [`examples/platform-definition.example.yaml`](examples/platform-definition.example.yaml).
+  A relative path is resolved against the platforms file's directory.
+- `config_command` is the command that prints the running configuration.
+
+Set exactly one of `scrapli_platform` and `scrapli_definition`. Unknown keys and
+duplicate names are rejected. Definitions are read from local files only, never
+fetched, and every platform a run uses is checked, including that scrapligo can
+build a network driver from its definition, before any device is contacted. A
+device that `--limit` leaves out does not need a defined platform.
+
 ## Inventory
 
 See [`examples/inventory.example.yaml`](examples/inventory.example.yaml). `host` and `platform`
-are required; `name` defaults to `host`. `port` (1-65535), `username`,
+are required, and `platform` must name an entry in the platforms file; `name`
+defaults to `host`. `port` (1-65535), `username`,
 `ssh_key` and `transport` override the matching flags for that device. Unknown
 keys are rejected. With `--output-dir`, every device name must be usable as a
 file name and unique ignoring case, and the directory must be writable, or the
@@ -159,9 +185,8 @@ imports each transport for that side effect. The `--transport` flag and the
 inventory `transport` field select one. NETCONF, eAPI or gNMI support is added
 the same way.
 
-To support another operating system over SSH, add an entry to the `platforms`
-table in `internal/driver/ssh/ssh.go`. The entry maps the comet platform name
-to a scrapligo platform definition and the platform's configuration command.
+Supporting another operating system over SSH needs no code change: define it
+in the platforms file.
 
 ## Development
 
@@ -169,8 +194,8 @@ to a scrapligo platform definition and the platform's configuration command.
 task ci   # gofmt, go vet, golangci-lint, govulncheck, go test -race, build
 ```
 
-The SSH driver tests replay recorded Junos and EOS sessions through
-scrapligo's file transport, so they need no devices.
+The SSH driver tests replay recorded sessions through scrapligo's file
+transport, against the example platform definition, so they need no devices.
 
 ## License
 

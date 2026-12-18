@@ -1,0 +1,18 @@
+# Example comet platforms file. comet has no built-in platforms: each one an
+# inventory or --platform names is defined here, with how the ssh transport
+# drives its CLI. Set exactly one of:
+#   scrapli_platform:   the name of a platform definition built into scrapligo
+#                       (a file name under assets/platforms in
+#                       github.com/scrapli/scrapligo, without ".yaml"), or
+#   scrapli_definition: a scrapligo platform definition file. A relative path
+#                       is resolved against this file's directory.
+# config_command is the command that prints the running configuration.
+platforms:
+  - name: router-os
+    ssh:
+      scrapli_definition: platform-definition.example.yaml
+      config_command: show configuration
+  - name: switch-os
+    ssh:
+      scrapli_definition: platform-definition.example.yaml
+      config_command: show running-config

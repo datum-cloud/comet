@@ -1,0 +1,40 @@
+# Example scrapligo platform definition for a CLI with an unprivileged ">"
+# prompt and a privileged "#" prompt entered with "enable". scrapligo documents
+# the format, and ships its own definitions, under assets/platforms in
+# https://github.com/scrapli/scrapligo. The ssh driver tests replay sessions
+# against this file, so keep them in step when changing it.
+platform-type: example_cli
+default:
+  driver-type: network
+  privilege-levels:
+    exec:
+      name: exec
+      pattern: '(?im)^[\w.\-@()/: ]{1,63}>\s?$'
+      previous-priv: ''
+      deescalate: ''
+      escalate: ''
+      escalate-auth: false
+      escalate-prompt: ''
+    privilege-exec:
+      name: privilege-exec
+      pattern: '(?im)^[\w.\-@()/: ]{1,63}#\s?$'
+      previous-priv: exec
+      deescalate: disable
+      escalate: enable
+      escalate-auth: false
+      escalate-prompt: ''
+  default-desired-privilege-level: privilege-exec
+  # Output containing any of these marks the command as failed.
+  failed-when-contains:
+    - '% Invalid input'
+    - '% Incomplete command'
+    - '% Ambiguous command'
+  network-on-open:
+    - operation: acquire-priv
+    - operation: driver.send-command
+      command: terminal length 0
+  network-on-close:
+    - operation: acquire-priv
+    - operation: channel.write
+      input: exit
+    - operation: channel.return

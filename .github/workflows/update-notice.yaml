@@ -17,6 +17,6 @@ permissions: {}
 
 jobs:
   update-notice:
-    uses: datum-cloud/actions/.github/workflows/update-notice.yaml@4319a8bf0e9ef17478a8d2f7a630f60d0c2097ca # v1.33.1
+    uses: datum-cloud/actions/.github/workflows/update-notice.yaml@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
     permissions:
       contents: write # commit the regenerated NOTICE to the branch

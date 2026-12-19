@@ -16,7 +16,7 @@ import (
 	"github.com/scrapli/scrapligo/transport"
 )
 
-// fakeDevice is a transport that behaves like an EOS CLI in privileged mode:
+// fakeDevice is a transport that behaves like a CLI in privileged mode:
 // it echoes input and, on each newline, sends the reply for that line and a
 // prompt. Unlike the file transport, it sends a command's output only after
 // the command is written, so the bytes each command reads are predictable.
@@ -68,11 +68,11 @@ func (d *fakeDevice) Write(b []byte) error {
 	return nil
 }
 
-// openFake opens an eos session over dev with the given output limit.
+// openFake opens a session over dev with the given output limit.
 func openFake(t *testing.T, dev *fakeDevice, limit int64) *session {
 	t.Helper()
 
-	s, err := newSession(target("eos"), options.WithCustomTransport(dev))
+	s, err := newSession(target(), options.WithCustomTransport(dev))
 	if err != nil {
 		t.Fatalf("newSession: %v", err)
 	}
@@ -101,7 +101,7 @@ func (floodDevice) Read(n int) ([]byte, error) {
 }
 
 func TestOpenOutputLimit(t *testing.T) {
-	s, err := newSession(target("eos"), options.WithCustomTransport(floodDevice{}))
+	s, err := newSession(target(), options.WithCustomTransport(floodDevice{}))
 	if err != nil {
 		t.Fatalf("newSession: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestOutputLimitKeepsSystemTransport(t *testing.T) {
 	writeFile(t, key)
 	writeFile(t, sshConfig)
 
-	tgt := target("junos")
+	tgt := target()
 	tgt.Port = 2222
 	tgt.SSHKeyFile = key
 	tgt.SSHConfigFile = sshConfig

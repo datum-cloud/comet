@@ -33,8 +33,8 @@ func newConfigGetCommand(o *globalOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get",
 		Short: "Collect running configurations",
-		Long: `Collect each device's running configuration in its native text format
-(Junos: "show configuration", EOS: "show running-config").
+		Long: `Collect each device's running configuration in its native text format,
+using the config_command its platform defines in the platforms file.
 
 With --output-dir, each configuration is written to <output-dir>/<name>.cfg
 with mode 0600. Without it, a single device's configuration is printed to

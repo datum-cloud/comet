@@ -14,16 +14,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/scrapli/scrapligo/assets"
 	"github.com/scrapli/scrapligo/driver/network"
 	"github.com/scrapli/scrapligo/driver/options"
 	"github.com/scrapli/scrapligo/platform"
 	"github.com/scrapli/scrapligo/response"
 	"github.com/scrapli/scrapligo/util"
+
+	"gopkg.in/yaml.v3"
 
 	"go.datum.net/comet/internal/driver"
 )
@@ -35,40 +38,22 @@ const Name = "ssh"
 // point it elsewhere so they do not depend on the host's files.
 var systemSSHConfig = "/etc/ssh/ssh_config"
 
-// platformSpec maps a comet platform to its scrapligo definition and the CLI
-// command that prints the running configuration. Supporting another network
-// operating system over SSH means adding an entry here.
-type platformSpec struct {
-	scrapli       string
-	configCommand string
-}
-
-var platforms = map[string]platformSpec{
-	"eos":   {scrapli: "arista_eos", configCommand: "show running-config"},
-	"junos": {scrapli: "juniper_junos", configCommand: "show configuration"},
-}
+// builtinName matches the names of scrapligo's embedded platform definitions.
+var builtinName = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 func init() {
 	driver.Register(Name, New)
 }
 
-// Platforms returns the platform names this transport supports, sorted.
-func Platforms() []string {
-	names := make([]string, 0, len(platforms))
-	for n := range platforms {
-		names = append(names, n)
-	}
-
-	sort.Strings(names)
-
-	return names
-}
-
 type session struct {
 	target driver.Target
-	spec   platformSpec
-	opts   []util.Option
-	d      *network.Driver
+	// definition is the scrapligo platform definition document. The driver
+	// is always built from these bytes, so scrapligo never resolves a name
+	// as a file path or URL.
+	definition    []byte
+	configCommand string
+	opts          []util.Option
+	d             *network.Driver
 	// maxOutput is the byte limit for each command; out enforces it.
 	maxOutput int64
 	out       *limitedTransport
@@ -80,12 +65,9 @@ func New(t driver.Target) (driver.Session, error) {
 }
 
 func newSession(t driver.Target, extra ...util.Option) (*session, error) {
-	spec, ok := platforms[t.Platform]
-	if !ok {
-		return nil, fmt.Errorf(
-			"platform %q is not supported by the ssh transport (supported: %s)",
-			t.Platform, strings.Join(Platforms(), ", "),
-		)
+	definition, configCommand, err := sshPlatform(t.Platform)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := checkArg("host", t.Host); err != nil {
@@ -159,12 +141,246 @@ func newSession(t driver.Target, extra ...util.Option) (*session, error) {
 		opts = append(opts, options.WithAuthNoStrictKey())
 	}
 
-	return &session{
-		target:    t,
-		spec:      spec,
-		opts:      append(opts, extra...),
-		maxOutput: maxOutputBytes,
-	}, nil
+	s := &session{
+		target:        t,
+		definition:    definition,
+		configCommand: configCommand,
+		opts:          append(opts, extra...),
+		maxOutput:     maxOutputBytes,
+	}
+
+	// Building the driver parses the definition without network I/O, so a
+	// bad definition stops the run before any device is contacted.
+	if _, err := s.build(); err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// sshPlatform returns the scrapligo definition document and configuration
+// command for p. A built-in definition is read from scrapligo's embedded
+// assets by name; anything else scrapligo would accept as a name, such as a
+// path or URL, is rejected.
+func sshPlatform(p driver.Platform) ([]byte, string, error) {
+	if p.Name == "" {
+		return nil, "", errors.New("platform is required")
+	}
+
+	ssh := p.SSH
+	if ssh == nil {
+		return nil, "", fmt.Errorf("platform %q has no ssh settings", p.Name)
+	}
+
+	if ssh.ConfigCommand == "" {
+		return nil, "", fmt.Errorf("platform %q: config command is required", p.Name)
+	}
+
+	if strings.IndexFunc(ssh.ConfigCommand, unicode.IsControl) >= 0 {
+		return nil, "", fmt.Errorf("platform %q: config command must not contain control characters", p.Name)
+	}
+
+	switch {
+	case ssh.ScrapliPlatform != "" && ssh.ScrapliDefinition != nil:
+		return nil, "", fmt.Errorf("platform %q: set either a scrapligo platform or a definition, not both", p.Name)
+	case ssh.ScrapliDefinition != nil:
+		if err := checkDefinition(ssh.ScrapliDefinition); err != nil {
+			return nil, "", fmt.Errorf("platform %q: %w", p.Name, err)
+		}
+
+		return ssh.ScrapliDefinition, ssh.ConfigCommand, nil
+	case ssh.ScrapliPlatform == "":
+		return nil, "", fmt.Errorf("platform %q: a scrapligo platform or a definition is required", p.Name)
+	}
+
+	if !builtinName.MatchString(ssh.ScrapliPlatform) {
+		return nil, "", fmt.Errorf("platform %q: %q is not a scrapligo platform name", p.Name, ssh.ScrapliPlatform)
+	}
+
+	def, err := assets.Assets.ReadFile("platforms/" + ssh.ScrapliPlatform + ".yaml")
+	if err != nil {
+		return nil, "", fmt.Errorf("platform %q: scrapligo has no built-in platform %q", p.Name, ssh.ScrapliPlatform)
+	}
+
+	if err := checkDefinition(def); err != nil {
+		return nil, "", fmt.Errorf("platform %q: built-in %q: %w", p.Name, ssh.ScrapliPlatform, err)
+	}
+
+	return def, ssh.ConfigCommand, nil
+}
+
+// checkDefinition rejects a scrapligo definition document that scrapligo
+// would panic on or that cannot drive a network CLI: no default platform, a
+// privilege level with an invalid pattern or a previous level that is not
+// defined, a default privilege level that is not defined, a malformed open or
+// close step, or an option outside definitionOptions.
+func checkDefinition(b []byte) error {
+	var d platform.Definition
+	if err := yaml.Unmarshal(b, &d); err != nil {
+		return fmt.Errorf("parsing scrapligo definition: %w", err)
+	}
+
+	p := d.Default
+	if p == nil {
+		return errors.New("scrapligo definition has no default platform")
+	}
+
+	if p.DriverType != "network" {
+		return fmt.Errorf("scrapligo definition driver-type is %q, want \"network\"", p.DriverType)
+	}
+
+	if len(p.PrivilegeLevels) == 0 {
+		return errors.New("scrapligo definition has no privilege levels")
+	}
+
+	names := make(map[string]bool, len(p.PrivilegeLevels))
+
+	for key, l := range p.PrivilegeLevels {
+		if l == nil || l.Name == "" {
+			return fmt.Errorf("scrapligo definition privilege level %q has no name", key)
+		}
+
+		if _, err := regexp.Compile(l.Pattern); err != nil {
+			return fmt.Errorf("scrapligo definition privilege level %q pattern: %w", l.Name, err)
+		}
+
+		names[l.Name] = true
+	}
+
+	for _, l := range p.PrivilegeLevels {
+		if l.PreviousPriv != "" && !names[l.PreviousPriv] {
+			return fmt.Errorf("scrapligo definition privilege level %q: previous-priv %q is not defined", l.Name, l.PreviousPriv)
+		}
+	}
+
+	if !names[p.DefaultDesiredPrivilegeLevel] {
+		return fmt.Errorf("scrapligo definition default-desired-privilege-level %q is not defined", p.DefaultDesiredPrivilegeLevel)
+	}
+
+	steps := []struct {
+		key     string
+		steps   []map[string]any
+		network bool
+	}{
+		{"on-open", p.OnOpen, false},
+		{"on-close", p.OnClose, false},
+		{"network-on-open", p.NetworkOnOpen, true},
+		{"network-on-close", p.NetworkOnClose, true},
+	}
+
+	for _, s := range steps {
+		for i, step := range s.steps {
+			if err := checkStep(step, s.network, names); err != nil {
+				return fmt.Errorf("scrapligo definition %s step %d: %w", s.key, i, err)
+			}
+		}
+	}
+
+	for i, o := range p.Options {
+		if o == nil {
+			return fmt.Errorf("scrapligo definition option %d is empty", i)
+		}
+
+		if err := checkOption(o.Option, o.Value); err != nil {
+			return fmt.Errorf("scrapligo definition option %q: %w", o.Option, err)
+		}
+	}
+
+	return nil
+}
+
+// checkStep rejects an open or close step that scrapligo would panic on or
+// silently skip: an operation that is missing, not a string or not one
+// scrapligo knows, a write without input, a send-command without a command,
+// or an acquire-priv target that is not a defined privilege level. Network
+// steps run on the connected session, outside build's recover, so they must
+// be checked here.
+func checkStep(step map[string]any, network bool, levels map[string]bool) error {
+	op, ok := step["operation"].(string)
+	if !ok {
+		return errors.New("operation must be a string")
+	}
+
+	switch op {
+	case platform.OpChannelReturn:
+	case platform.OpChannelWrite:
+		if _, ok := step["input"].(string); !ok {
+			return fmt.Errorf("%s needs a string input", op)
+		}
+	case platform.OpAcquirePriv:
+		if !network {
+			return fmt.Errorf("%s is only valid in network steps", op)
+		}
+
+		if t, ok := step["target"]; ok {
+			if name, ok := t.(string); !ok || !levels[name] {
+				return fmt.Errorf("%s target %v is not a defined privilege level", op, t)
+			}
+		}
+	case platform.OpDriverSendCommand:
+		if !network {
+			return fmt.Errorf("%s is only valid in network steps", op)
+		}
+
+		if _, ok := step["command"].(string); !ok {
+			return fmt.Errorf("%s needs a string command", op)
+		}
+	default:
+		return fmt.Errorf("unknown operation %q", op)
+	}
+
+	return nil
+}
+
+// definitionOptions lists the scrapligo definition options comet accepts,
+// each with a check that its value has the type scrapligo asserts (a wrong
+// type panics). Options that change how comet connects or authenticates are
+// left out, so a definition cannot weaken the session comet builds:
+// auth-strict-key turns off host key checking whatever its value,
+// auth-bypass skips in-channel authentication, transport-type can replace
+// OpenSSH, and transport-system-open-args adds arbitrary ssh arguments.
+var definitionOptions = map[string]func(any) error{
+	"port":                 isType[int],
+	"prompt-pattern":       isPattern,
+	"username-pattern":     isPattern,
+	"password-pattern":     isPattern,
+	"passphrase-pattern":   isPattern,
+	"return-char":          isType[string],
+	"read-delay":           isType[float64],
+	"timeout-ops":          isType[float64],
+	"read-size":            isType[int],
+	"transport-pty-height": isType[int],
+	"transport-pty-width":  isType[int],
+}
+
+func checkOption(name string, v any) error {
+	check, ok := definitionOptions[name]
+	if !ok {
+		return errors.New("is not supported in a comet platform definition")
+	}
+
+	return check(v)
+}
+
+func isType[T any](v any) error {
+	if _, ok := v.(T); !ok {
+		return fmt.Errorf("value must be a %T, got %T", *new(T), v)
+	}
+
+	return nil
+}
+
+func isPattern(v any) error {
+	s, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("value must be a string, got %T", v)
+	}
+
+	if _, err := regexp.Compile(s); err != nil {
+		return fmt.Errorf("value: %w", err)
+	}
+
+	return nil
 }
 
 // checkArg rejects values that OpenSSH would misread when passed on its
@@ -232,27 +448,48 @@ func regularFile(p string) (bool, error) {
 	return fi.Mode().IsRegular(), nil
 }
 
-func (s *session) build() (*network.Driver, error) {
-	p, err := platform.NewPlatform(s.spec.scrapli, s.target.Host, s.opts...)
+// build constructs the scrapligo driver without network I/O. A panic in
+// scrapligo while building from a definition checkDefinition accepted is
+// returned as an error, so a bad definition fails the run instead of
+// crashing it.
+func (s *session) build() (d *network.Driver, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			d, err = nil, fmt.Errorf("platform %q: building driver: scrapligo rejected the definition: %v", s.target.Platform.Name, r)
+		}
+	}()
+
+	p, err := platform.NewPlatform(s.definition, s.target.Host, s.opts...)
 	if err != nil {
-		return nil, fmt.Errorf("building %s driver: %w", s.target.Platform, err)
+		return nil, fmt.Errorf("platform %q: building driver: %w", s.target.Platform.Name, err)
 	}
 
-	d, err := p.GetNetworkDriver()
+	d, err = p.GetNetworkDriver()
 	if err != nil {
-		return nil, fmt.Errorf("building %s driver: %w", s.target.Platform, err)
+		return nil, fmt.Errorf("platform %q: building driver: %w", s.target.Platform.Name, err)
 	}
 
 	return d, nil
 }
 
-func (s *session) Open() error {
+func (s *session) Open() (err error) {
 	d, err := s.build()
 	if err != nil {
 		return err
 	}
 
 	out := limitOutput(d.Transport, s.maxOutput)
+
+	// scrapligo runs the definition's open steps on the connected session
+	// and panics on some malformed ones. checkDefinition rejects those it
+	// knows; anything else is this device's error, and the connection is
+	// closed rather than left to the process exit.
+	defer func() {
+		if r := recover(); r != nil {
+			_ = d.Channel.Close()
+			err = fmt.Errorf("connecting to %s: platform %q: scrapligo failed running the definition: %v", s.target.Host, s.target.Platform.Name, r)
+		}
+	}()
 
 	if err := d.Open(); err != nil {
 		return fmt.Errorf("connecting to %s: %w", s.target.Host, err)
@@ -277,7 +514,7 @@ func (s *session) Close() error {
 }
 
 func (s *session) GetConfig() (string, error) {
-	out, err := s.RunCommands([]string{s.spec.configCommand})
+	out, err := s.RunCommands([]string{s.configCommand})
 	if err != nil {
 		return "", err
 	}

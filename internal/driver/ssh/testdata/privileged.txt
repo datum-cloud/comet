@@ -1,0 +1,5 @@
+r1#
+r1#terminal length 0
+r1#show configuration
+system host-name r1
+r1#

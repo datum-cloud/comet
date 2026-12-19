@@ -22,12 +22,14 @@ import (
 
 	"go.datum.net/comet/internal/driver"
 	"go.datum.net/comet/internal/inventory"
+	"go.datum.net/comet/internal/platforms"
 )
 
 // globalOptions are the flags shared by every subcommand. Connection flags act
 // as defaults for inventory devices that leave the field unset.
 type globalOptions struct {
 	inventory    string
+	platforms    string
 	host         string
 	platform     string
 	name         string
@@ -65,7 +67,8 @@ func newRootCommand(o *globalOptions) *cobra.Command {
 	f := cmd.PersistentFlags()
 	f.StringVarP(&o.inventory, "inventory", "i", "", "path to a YAML device inventory")
 	f.StringVar(&o.host, "host", "", "single device address (instead of --inventory)")
-	f.StringVar(&o.platform, "platform", "", "platform for --host: junos or eos")
+	f.StringVar(&o.platforms, "platforms", "", "path to the YAML platforms file (default: $COMET_PLATFORMS)")
+	f.StringVar(&o.platform, "platform", "", "platform name for --host, as defined in the platforms file")
 	f.StringVar(&o.name, "name", "", "device name for --host (default: the host)")
 	f.IntVar(&o.port, "port", 0, "port (default: the transport default)")
 	f.StringVar(&o.transport, "transport", "ssh", "transport to use")
@@ -99,7 +102,9 @@ func Execute(version string) int {
 
 // targets resolves the device list from --inventory or --host and applies the
 // connection flags as defaults. The username falls back to $COMET_USERNAME,
-// then $USER, when neither the device nor --username sets it.
+// then $USER, when neither the device nor --username sets it. Each target's
+// platform is resolved from the platforms file after --limit, so a device the
+// run leaves out does not need a defined platform.
 func (o *globalOptions) targets() ([]driver.Target, error) {
 	var devs []inventory.Device
 
@@ -164,7 +169,7 @@ func (o *globalOptions) targets() ([]driver.Target, error) {
 			Name:                  d.Name,
 			Host:                  d.Host,
 			Port:                  port,
-			Platform:              d.Platform,
+			Platform:              driver.Platform{Name: d.Platform},
 			Transport:             firstNonEmpty(d.Transport, o.transport),
 			Username:              firstNonEmpty(d.Username, username),
 			SSHKeyFile:            firstNonEmpty(d.SSHKey, o.sshKey),
@@ -174,7 +179,37 @@ func (o *globalOptions) targets() ([]driver.Target, error) {
 		})
 	}
 
-	return limitTargets(targets, o.limit)
+	targets, err := limitTargets(targets, o.limit)
+	if err != nil {
+		return nil, err
+	}
+
+	return o.resolvePlatforms(targets)
+}
+
+// resolvePlatforms replaces each target's platform name with its definition
+// from --platforms, or $COMET_PLATFORMS when the flag is unset.
+func (o *globalOptions) resolvePlatforms(targets []driver.Target) ([]driver.Target, error) {
+	file := firstNonEmpty(o.platforms, os.Getenv("COMET_PLATFORMS"))
+	if file == "" {
+		return nil, errors.New("no platforms file: pass --platforms or set COMET_PLATFORMS")
+	}
+
+	defined, err := platforms.Load(file)
+	if err != nil {
+		return nil, fmt.Errorf("platforms file %s: %w", file, err)
+	}
+
+	for i, t := range targets {
+		p, ok := defined[t.Platform.Name]
+		if !ok {
+			return nil, fmt.Errorf("device %q: platform %q is not defined in %s", t.Name, t.Platform.Name, file)
+		}
+
+		targets[i].Platform = p
+	}
+
+	return targets, nil
 }
 
 // limitTargets keeps the targets whose name matches any of patterns, using
@@ -300,8 +335,20 @@ func warnInsecureHostKey(w io.Writer, targets []driver.Target) {
 		len(names), strings.Join(names, ", "))
 }
 
-func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (T, error) {
+// withSession opens s, runs fn and closes s. A panic in the transport, such
+// as a scrapligo panic on a malformed platform definition, becomes this
+// device's error: it runs in a worker goroutine, where it would otherwise end
+// the process and lose every other device's result.
+func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (v T, err error) {
 	var zero T
+
+	defer func() {
+		if r := recover(); r != nil {
+			closeAfterPanic(s)
+
+			v, err = zero, fmt.Errorf("session failed: %v", r)
+		}
+	}()
 
 	if err := s.Open(); err != nil {
 		_ = s.Close()
@@ -309,12 +356,21 @@ func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (T
 		return zero, err
 	}
 
-	v, err := fn(s)
+	v, err = fn(s)
 	if cerr := s.Close(); err == nil && cerr != nil {
 		return v, fmt.Errorf("closing session: %w", cerr)
 	}
 
 	return v, err
+}
+
+// closeAfterPanic closes a session whose Open or command panicked. Close may
+// panic on the same broken state; that is ignored, since the device already
+// has its error.
+func closeAfterPanic(s driver.Session) {
+	defer func() { _ = recover() }()
+
+	_ = s.Close()
 }
 
 // reportFailures prints each device error to stderr and returns an error

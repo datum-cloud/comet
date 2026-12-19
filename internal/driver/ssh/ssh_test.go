@@ -213,6 +213,51 @@ func TestNewRejectsBadPlatforms(t *testing.T) {
 		"unnamed level": {definition(`
   privilege-levels: {p: {pattern: "#"}}
   default-desired-privilege-level: p`), "has no name"},
+		"step without operation": {
+			definition(levels + "\n  network-on-open: [{op: acquire-priv}]"),
+			"network-on-open step 0: operation must be a string",
+		},
+		"step with non-string operation": {
+			definition(levels + "\n  network-on-close: [{operation: 1}]"),
+			"network-on-close step 0: operation must be a string",
+		},
+		"unknown operation": {
+			definition(levels + "\n  network-on-open: [{operation: channel.return}, {operation: reboot}]"),
+			`step 1: unknown operation "reboot"`,
+		},
+		"write without input": {
+			definition(levels + "\n  network-on-close: [{operation: channel.write}]"),
+			"needs a string input",
+		},
+		"send-command without command": {
+			definition(levels + "\n  network-on-open: [{operation: driver.send-command, input: x}]"),
+			"needs a string command",
+		},
+		"acquire-priv undefined target": {
+			definition(levels + "\n  network-on-open: [{operation: acquire-priv, target: missing}]"),
+			"is not a defined privilege level",
+		},
+		"network step in generic on-open": {
+			definition(levels + "\n  on-open: [{operation: acquire-priv}]"),
+			"on-open step 0: acquire-priv is only valid in network steps",
+		},
+		"generic step without operation": {
+			definition(levels + "\n  on-close: [{}]"),
+			"on-close step 0: operation must be a string",
+		},
+		"auth-strict-key true":  {option("auth-strict-key", "true"), `option "auth-strict-key": is not supported`},
+		"auth-strict-key false": {option("auth-strict-key", "false"), `option "auth-strict-key": is not supported`},
+		"auth-bypass":           {option("auth-bypass", "true"), `option "auth-bypass": is not supported`},
+		"transport-type":        {option("transport-type", "telnet"), `option "transport-type": is not supported`},
+		"transport open args": {
+			option("transport-system-open-args", "[-o, ProxyCommand=x]"),
+			`option "transport-system-open-args": is not supported`,
+		},
+		"unknown option":       {option("no-such-option", "1"), `option "no-such-option": is not supported`},
+		"port not an int":      {option("port", "abc"), `option "port": value must be a int`},
+		"read-delay as int":    {option("read-delay", "1"), `option "read-delay": value must be a float64`},
+		"bad option pattern":   {option("prompt-pattern", `"("`), `option "prompt-pattern": value`},
+		"option without value": {definition(levels + "\n  options: [{option: return-char}]"), "value must be a string"},
 	}
 
 	for name, tc := range cases {
@@ -242,6 +287,76 @@ func TestBuildRecoversScrapligoPanic(t *testing.T) {
 
 	if _, err := s.build(); err == nil || !strings.Contains(err.Error(), "scrapligo rejected the definition") {
 		t.Fatalf("build error = %v, want recovered panic", err)
+	}
+}
+
+// levels is default-platform YAML for one valid privilege level, for
+// definitions that test other keys.
+const levels = `
+  privilege-levels: {p: {name: p, pattern: "#"}}
+  default-desired-privilege-level: p`
+
+// option returns a target mutation whose definition sets one scrapligo option
+// to value, given as YAML.
+func option(name, value string) func(*driver.Target) {
+	return definition(levels + "\n  options: [{option: " + name + ", value: " + value + "}]")
+}
+
+// Options that only tune how comet reads the device are accepted.
+func TestNewAcceptsDefinitionOptions(t *testing.T) {
+	tgt := target()
+	definition(levels + `
+  options:
+    - {option: port, value: 2222}
+    - {option: prompt-pattern, value: '#\s?$'}
+    - {option: return-char, value: "\n"}
+    - {option: read-delay, value: 0.5}
+    - {option: timeout-ops, value: 30.0}
+    - {option: transport-pty-width, value: 511}`)(&tgt)
+
+	if _, err := New(tgt); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+}
+
+// New builds the driver, so a definition that scrapligo cannot build from
+// fails validation even when checkDefinition accepts it.
+func TestNewBuildsDriver(t *testing.T) {
+	panicking := func(any) error { panic("option rejected") }
+
+	_, err := newSession(target(), panicking)
+	if err == nil || !strings.Contains(err.Error(), "scrapligo rejected the definition: option rejected") {
+		t.Fatalf("newSession error = %v, want the build failure", err)
+	}
+}
+
+// A scrapligo panic while running the definition's open steps on a
+// connected session is returned as Open's error. The definition bypasses
+// checkDefinition, which would reject it first.
+func TestOpenRecoversScrapligoPanic(t *testing.T) {
+	s, err := newSession(
+		target(),
+		options.WithTransportType(transport.FileTransport),
+		options.WithFileTransportFile("testdata/privileged.txt"),
+	)
+	if err != nil {
+		t.Fatalf("newSession: %v", err)
+	}
+
+	s.definition = []byte(`default:
+  driver-type: network
+  privilege-levels: {p: {name: p, pattern: "#"}}
+  default-desired-privilege-level: p
+  network-on-open: [{op: acquire-priv}]
+`)
+
+	err = s.Open()
+	if err == nil || !strings.Contains(err.Error(), "scrapligo failed running the definition") {
+		t.Fatalf("Open error = %v, want recovered panic", err)
+	}
+
+	if s.d != nil {
+		t.Error("session is marked open after a failed Open")
 	}
 }
 

@@ -23,8 +23,8 @@ import (
 const garbledError = "% Invalid input\x1b]52;c;Y29tZXQ=\x07\u009b2J"
 
 // fakeSession returns canned output. A target whose host starts with "fail"
-// fails to connect, and one whose host starts with "garbled" fails its
-// commands with garbledError. Open records the call and how many sessions are open at
+// fails to connect, one whose host starts with "panic" panics in Open, and
+// one whose host starts with "garbled" fails its commands with garbledError. Open records the call and how many sessions are open at
 // once, and waits for the harness's per-device delay.
 type fakeSession struct {
 	t driver.Target
@@ -46,6 +46,10 @@ func (f *fakeSession) Open() error {
 
 	if strings.HasPrefix(f.t.Host, "fail") {
 		return errors.New("connection refused")
+	}
+
+	if strings.HasPrefix(f.t.Host, "panic") {
+		panic("operation is invalid type, must be string!")
 	}
 
 	return nil
@@ -242,6 +246,39 @@ devices:
 
 	if !strings.Contains(h.stderr.String(), "down: error: connection refused") {
 		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}
+
+// A transport panic fails only its own device: the run still writes the
+// other devices' configurations and exits with an error.
+func TestConfigGetSessionPanic(t *testing.T) {
+	var h harness
+
+	inv := writeInventory(t, `
+devices:
+  - {name: ok, host: 192.0.2.1, platform: switch-os}
+  - {name: broken, host: panic.example, platform: switch-os}
+  - {name: ok2, host: 192.0.2.2, platform: switch-os}
+`)
+	out := t.TempDir()
+
+	err := h.execute(t, "config", "get", "-i", inv, "-o", out, "--workers", "1")
+	if err == nil || !strings.Contains(err.Error(), "1 of 3 devices failed") {
+		t.Fatalf("error = %v, want partial failure", err)
+	}
+
+	for _, name := range []string{"ok.cfg", "ok2.cfg"} {
+		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
+			t.Errorf("healthy device config not written: %v", err)
+		}
+	}
+
+	if !strings.Contains(h.stderr.String(), "broken: error: session failed: operation is invalid type") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+
+	if n := h.active.Load(); n != 0 {
+		t.Errorf("%d sessions left open", n)
 	}
 }
 

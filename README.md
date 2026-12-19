@@ -169,6 +169,17 @@ fetched, and every platform a run uses is checked, including that scrapligo can
 build a network driver from its definition, before any device is contacted. A
 device that `--limit` leaves out does not need a defined platform.
 
+A definition file must be a regular file of at most 1 MiB. Each step in its
+`on-open`, `on-close`, `network-on-open` and `network-on-close` lists must
+have a string `operation` that scrapligo knows, with the arguments that
+operation needs. A definition can only set options that tune how `comet`
+reads the device: `port`, `prompt-pattern`, `username-pattern`,
+`password-pattern`, `passphrase-pattern`, `return-char`, `read-delay`,
+`timeout-ops`, `read-size`, `transport-pty-height` and `transport-pty-width`.
+Any other option is rejected, including `auth-strict-key`, `auth-bypass`,
+`transport-type` and `transport-system-open-args`, so a definition cannot turn
+off host key checking or replace OpenSSH.
+
 ## Inventory
 
 See [`examples/inventory.example.yaml`](examples/inventory.example.yaml). `host` and `platform`

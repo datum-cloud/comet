@@ -95,6 +95,34 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+// A definition path that is not a regular file, or is too large, fails the
+// load without hanging or reading it whole.
+func TestParseRejectsUnusableDefinitionFiles(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := os.Mkdir(filepath.Join(dir, "subdir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(dir, "big.yaml"), strings.Repeat("#", maxDefinitionBytes+1))
+
+	cases := map[string]string{
+		"subdir":   "is not a regular file",
+		"big.yaml": "is larger than",
+	}
+
+	for def, want := range cases {
+		t.Run(def, func(t *testing.T) {
+			doc := "platforms: [{name: a, ssh: {scrapli_definition: " + def + ", config_command: c}}]"
+
+			_, err := Parse([]byte(doc), dir)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %v, want containing %q", err, want)
+			}
+		})
+	}
+}
+
 // The example platforms file loads, and defines every platform the example
 // inventory uses.
 func TestExamples(t *testing.T) {

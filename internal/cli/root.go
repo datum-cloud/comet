@@ -335,8 +335,20 @@ func warnInsecureHostKey(w io.Writer, targets []driver.Target) {
 		len(names), strings.Join(names, ", "))
 }
 
-func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (T, error) {
+// withSession opens s, runs fn and closes s. A panic in the transport, such
+// as a scrapligo panic on a malformed platform definition, becomes this
+// device's error: it runs in a worker goroutine, where it would otherwise end
+// the process and lose every other device's result.
+func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (v T, err error) {
 	var zero T
+
+	defer func() {
+		if r := recover(); r != nil {
+			closeAfterPanic(s)
+
+			v, err = zero, fmt.Errorf("session failed: %v", r)
+		}
+	}()
 
 	if err := s.Open(); err != nil {
 		_ = s.Close()
@@ -344,12 +356,21 @@ func withSession[T any](s driver.Session, fn func(driver.Session) (T, error)) (T
 		return zero, err
 	}
 
-	v, err := fn(s)
+	v, err = fn(s)
 	if cerr := s.Close(); err == nil && cerr != nil {
 		return v, fmt.Errorf("closing session: %w", cerr)
 	}
 
 	return v, err
+}
+
+// closeAfterPanic closes a session whose Open or command panicked. Close may
+// panic on the same broken state; that is ignored, since the device already
+// has its error.
+func closeAfterPanic(s driver.Session) {
+	defer func() { _ = recover() }()
+
+	_ = s.Close()
 }
 
 // reportFailures prints each device error to stderr and returns an error

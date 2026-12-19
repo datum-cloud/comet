@@ -131,7 +131,7 @@ func (e entry) platform(dir string) (driver.Platform, error) {
 			def = filepath.Join(dir, def)
 		}
 
-		b, err := os.ReadFile(def) //nolint:gosec // G304: a definition file the operator's platforms file names.
+		b, err := readDefinition(def)
 		if err != nil {
 			return driver.Platform{}, fmt.Errorf("ssh.scrapli_definition: %w", err)
 		}
@@ -140,4 +140,41 @@ func (e entry) platform(dir string) (driver.Platform, error) {
 	}
 
 	return p, nil
+}
+
+// maxDefinitionBytes caps a scrapligo definition file. scrapligo's own
+// definitions are a few kilobytes.
+const maxDefinitionBytes = 1 << 20
+
+// readDefinition reads a definition file, which must be a regular file of at
+// most maxDefinitionBytes, so a FIFO or device named by mistake fails the
+// load instead of hanging it.
+func readDefinition(p string) ([]byte, error) {
+	// Checked before opening: opening a FIFO for reading blocks until a
+	// writer appears.
+	fi, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
+
+	f, err := os.Open(p) //nolint:gosec // G304: a definition file the operator's platforms file names.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	b, err := io.ReadAll(io.LimitReader(f, maxDefinitionBytes+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(b) > maxDefinitionBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", p, maxDefinitionBytes)
+	}
+
+	return b, nil
 }

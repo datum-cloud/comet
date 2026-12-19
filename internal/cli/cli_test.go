@@ -103,14 +103,24 @@ func (w stderrWriter) Write(p []byte) (int, error) {
 	return w.h.stderr.Write(p)
 }
 
-// execute runs comet with args against fake sessions. The "bad" platform is
-// rejected at validation, as a real transport rejects unknown platforms.
+// execute runs comet with args against fake sessions. Platforms come from
+// testdata/platforms.yaml unless env sets COMET_PLATFORMS. The "bad" platform
+// is rejected at validation, as a real transport rejects an unusable one.
 func (h *harness) execute(t *testing.T, args ...string) error {
 	t.Helper()
 
 	env := h.env
 	if env == nil {
 		env = map[string]string{"COMET_USERNAME": "ops"}
+	}
+
+	if _, ok := env["COMET_PLATFORMS"]; !ok {
+		abs, err := filepath.Abs("testdata/platforms.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("COMET_PLATFORMS", abs)
 	}
 
 	for k, v := range env {
@@ -124,7 +134,7 @@ func (h *harness) execute(t *testing.T, args ...string) error {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 
-			if tgt.Platform == "bad" {
+			if tgt.Platform.Name == "bad" {
 				return nil, errors.New("unsupported platform")
 			}
 
@@ -153,8 +163,8 @@ func writeInventory(t *testing.T, doc string) string {
 
 const twoDevices = `
 devices:
-  - {name: core1, host: 192.0.2.1, platform: junos, username: admin, port: 830}
-  - {name: leaf1, host: 192.0.2.2, platform: eos}
+  - {name: core1, host: 192.0.2.1, platform: router-os, username: admin, port: 830}
+  - {name: leaf1, host: 192.0.2.2, platform: switch-os}
 `
 
 func TestConfigGetWritesFilePerDevice(t *testing.T) {
@@ -202,7 +212,7 @@ func TestConfigGetWritesFilePerDevice(t *testing.T) {
 func TestConfigGetSingleHostToStdout(t *testing.T) {
 	var h harness
 
-	if err := h.execute(t, "config", "get", "--host", "192.0.2.9", "--platform", "eos"); err != nil {
+	if err := h.execute(t, "config", "get", "--host", "192.0.2.9", "--platform", "switch-os"); err != nil {
 		t.Fatalf("config get: %v", err)
 	}
 
@@ -216,8 +226,8 @@ func TestConfigGetPartialFailure(t *testing.T) {
 
 	inv := writeInventory(t, `
 devices:
-  - {name: ok, host: 192.0.2.1, platform: eos}
-  - {name: down, host: fail.example, platform: eos}
+  - {name: ok, host: 192.0.2.1, platform: switch-os}
+  - {name: down, host: fail.example, platform: switch-os}
 `)
 	out := t.TempDir()
 
@@ -240,7 +250,7 @@ devices:
 func TestReportFailuresEscapesControls(t *testing.T) {
 	var h harness
 
-	err := h.execute(t, "exec", "--host", "garbled.example", "--platform", "eos", "-c", "show version")
+	err := h.execute(t, "exec", "--host", "garbled.example", "--platform", "switch-os", "-c", "show version")
 	if err == nil {
 		t.Fatal("exec succeeded, want device failure")
 	}
@@ -284,18 +294,18 @@ func TestValidationErrors(t *testing.T) {
 		"no devices":         {[]string{"config", "get"}, "--inventory or --host"},
 		"both sources":       {[]string{"config", "get", "-i", inv, "--host", "x"}, "not both"},
 		"host needs platfrm": {[]string{"config", "get", "--host", "x"}, "--platform is required"},
-		"name with control":  {[]string{"exec", "--host", "x", "--platform", "eos", "--name", "a\x1bb", "-c", "x"}, "control characters"},
+		"name with control":  {[]string{"exec", "--host", "x", "--platform", "switch-os", "--name", "a\x1bb", "-c", "x"}, "control characters"},
 		"multi needs outdir": {[]string{"config", "get", "-i", inv}, "--output-dir is required"},
-		"exec needs command": {[]string{"exec", "--host", "x", "--platform", "eos"}, "--command"},
+		"exec needs command": {[]string{"exec", "--host", "x", "--platform", "switch-os"}, "--command"},
 		"bad workers":        {[]string{"exec", "-i", inv, "-c", "x", "-w", "0"}, "--workers"},
 		"inventory and name": {[]string{"exec", "-i", inv, "-c", "x", "--name", "r1"}, "apply only to --host"},
-		"inventory platform": {[]string{"exec", "-i", inv, "-c", "x", "--platform", "eos"}, "apply only to --host"},
+		"inventory platform": {[]string{"exec", "-i", inv, "-c", "x", "--platform", "switch-os"}, "apply only to --host"},
 		"port too high":      {[]string{"exec", "-i", inv, "-c", "x", "--port", "65536"}, "--port 65536 is out of range"},
-		"negative port":      {[]string{"exec", "--host", "x", "--platform", "eos", "-c", "x", "--port", "-1"}, "out of range"},
+		"negative port":      {[]string{"exec", "--host", "x", "--platform", "switch-os", "-c", "x", "--port", "-1"}, "out of range"},
 		"duplicate names": {[]string{"exec", "-c", "x", "-i", writeInventory(t, `
 devices:
-  - {name: a, host: 192.0.2.1, platform: eos}
-  - {name: a, host: 192.0.2.2, platform: eos}
+  - {name: a, host: 192.0.2.1, platform: switch-os}
+  - {name: a, host: 192.0.2.2, platform: switch-os}
 `)}, "duplicate device name"},
 	}
 
@@ -311,13 +321,93 @@ devices:
 	}
 }
 
+func TestPlatformsFile(t *testing.T) {
+	other := filepath.Join(t.TempDir(), "platforms.yaml")
+	if err := os.WriteFile(other, []byte(`
+platforms:
+  - name: other-os
+    ssh: {scrapli_platform: any_name, config_command: show config}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	malformed := filepath.Join(t.TempDir(), "platforms.yaml")
+	if err := os.WriteFile(malformed, []byte("platforms: [{name: x}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := map[string]struct {
+		env  map[string]string
+		args []string
+		want string
+	}{
+		"no platforms file": {
+			env:  map[string]string{"COMET_USERNAME": "ops", "COMET_PLATFORMS": ""},
+			args: []string{"exec", "--host", "192.0.2.1", "--platform", "switch-os", "-c", "x"},
+			want: "no platforms file",
+		},
+		"undefined platform": {
+			args: []string{"exec", "--host", "192.0.2.1", "--platform", "other-os", "-c", "x"},
+			want: `platform "other-os" is not defined in`,
+		},
+		"malformed file": {
+			args: []string{"exec", "--host", "192.0.2.1", "--platform", "x", "-c", "x", "--platforms", malformed},
+			want: "ssh settings are required",
+		},
+		"flag overrides env": {
+			args: []string{"exec", "--host", "192.0.2.1", "--platform", "switch-os", "-c", "x", "--platforms", other},
+			want: `platform "switch-os" is not defined in ` + other,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := harness{env: tc.env}
+
+			err := h.execute(t, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want containing %q", err, tc.want)
+			}
+
+			if len(h.targets) != 0 {
+				t.Fatalf("sessions created despite error: %v", h.targets)
+			}
+		})
+	}
+}
+
+// Each target carries its platform's definition from the platforms file, and
+// a device --limit leaves out does not need a defined platform.
+func TestPlatformsResolvedAfterLimit(t *testing.T) {
+	var h harness
+
+	inv := writeInventory(t, `
+devices:
+  - {name: tor1, host: 192.0.2.1, platform: switch-os}
+  - {name: other, host: 192.0.2.2, platform: undefined-os}
+`)
+
+	if err := h.execute(t, "exec", "-i", inv, "-c", "x", "-l", "tor1"); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+
+	if len(h.targets) != 1 {
+		t.Fatalf("targets = %+v, want one", h.targets)
+	}
+
+	p := h.targets[0].Platform
+	if p.Name != "switch-os" || p.SSH == nil || p.SSH.ConfigCommand != "show running-config" || len(p.SSH.ScrapliDefinition) == 0 {
+		t.Errorf("platform = %+v", p)
+	}
+}
+
 // An invalid device must stop the run before any device is contacted.
 func TestInvalidTargetStopsBeforeConnecting(t *testing.T) {
 	var h harness
 
 	inv := writeInventory(t, `
 devices:
-  - {name: good, host: 192.0.2.1, platform: eos}
+  - {name: good, host: 192.0.2.1, platform: switch-os}
   - {name: broken, host: 192.0.2.2, platform: bad}
 `)
 
@@ -365,9 +455,9 @@ func TestWriteConfigRejectsUnsafeNames(t *testing.T) {
 func TestLimit(t *testing.T) {
 	inv := writeInventory(t, `
 devices:
-  - {name: rtr1.lab1, host: 192.0.2.1, platform: junos}
-  - {name: rtr1.lab2, host: 192.0.2.2, platform: junos}
-  - {name: tor1a.lab1, host: 192.0.2.3, platform: eos}
+  - {name: rtr1.lab1, host: 192.0.2.1, platform: router-os}
+  - {name: rtr1.lab2, host: 192.0.2.2, platform: router-os}
+  - {name: tor1a.lab1, host: 192.0.2.3, platform: switch-os}
 `)
 
 	cases := map[string]struct {
@@ -437,8 +527,8 @@ func TestConfigGetUnsafeNameStopsBeforeConnecting(t *testing.T) {
 
 	inv := writeInventory(t, `
 devices:
-  - {name: good, host: 192.0.2.1, platform: eos}
-  - {name: ../x, host: 192.0.2.2, platform: eos}
+  - {name: good, host: 192.0.2.1, platform: switch-os}
+  - {name: ../x, host: 192.0.2.2, platform: switch-os}
 `)
 	out := filepath.Join(t.TempDir(), "configs")
 
@@ -577,8 +667,8 @@ func TestHelpDoesNotShowEnvUsername(t *testing.T) {
 func TestUsernameFallback(t *testing.T) {
 	inv := writeInventory(t, `
 devices:
-  - {name: a, host: 192.0.2.1, platform: eos, username: admin}
-  - {name: b, host: 192.0.2.2, platform: eos}
+  - {name: a, host: 192.0.2.1, platform: switch-os, username: admin}
+  - {name: b, host: 192.0.2.2, platform: switch-os}
 `)
 
 	cases := map[string]struct {
@@ -623,10 +713,10 @@ func TestWorkersBoundConcurrencyAndKeepOrder(t *testing.T) {
 
 	inv := writeInventory(t, `
 devices:
-  - {name: d1, host: 192.0.2.1, platform: eos}
-  - {name: d2, host: 192.0.2.2, platform: eos}
-  - {name: d3, host: 192.0.2.3, platform: eos}
-  - {name: d4, host: 192.0.2.4, platform: eos}
+  - {name: d1, host: 192.0.2.1, platform: switch-os}
+  - {name: d2, host: 192.0.2.2, platform: switch-os}
+  - {name: d3, host: 192.0.2.3, platform: switch-os}
+  - {name: d4, host: 192.0.2.4, platform: switch-os}
 `)
 
 	if err := h.execute(t, "exec", "-i", inv, "-c", "x", "-w", "2"); err != nil {
@@ -653,10 +743,10 @@ func TestConfigGetRejectsCollidingAndLongNames(t *testing.T) {
 	cases := map[string]struct{ doc, want string }{
 		"case collision": {`
 devices:
-  - {name: R1, host: 192.0.2.1, platform: eos}
-  - {name: r1, host: 192.0.2.2, platform: eos}
+  - {name: R1, host: 192.0.2.1, platform: switch-os}
+  - {name: r1, host: 192.0.2.2, platform: switch-os}
 `, "differ only in case"},
-		"too long": {"devices: [{name: " + strings.Repeat("a", 252) + ", host: 192.0.2.1, platform: eos}]", "cannot be used as a file name"},
+		"too long": {"devices: [{name: " + strings.Repeat("a", 252) + ", host: 192.0.2.1, platform: switch-os}]", "cannot be used as a file name"},
 	}
 
 	for name, tc := range cases {
@@ -706,8 +796,8 @@ func TestInsecureHostKeyWarnsBeforeConnecting(t *testing.T) {
 
 	inv := writeInventory(t, `
 devices:
-  - {name: core1, host: 192.0.2.1, platform: junos}
-  - {name: down, host: fail.example, platform: eos}
+  - {name: core1, host: 192.0.2.1, platform: router-os}
+  - {name: down, host: fail.example, platform: switch-os}
 `)
 
 	err := h.execute(t, "config", "get", "-i", inv, "-o", t.TempDir(), "--insecure-ignore-host-key")
@@ -734,7 +824,7 @@ devices:
 func TestNoInsecureHostKeyWarning(t *testing.T) {
 	inv := writeInventory(t, `
 devices:
-  - {name: good, host: 192.0.2.1, platform: eos}
+  - {name: good, host: 192.0.2.1, platform: switch-os}
   - {name: broken, host: 192.0.2.2, platform: bad}
 `)
 

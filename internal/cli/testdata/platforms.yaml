@@ -1,0 +1,15 @@
+# Platforms for the CLI tests, whose sessions are fakes: the definition is
+# never used to connect. The fake transport rejects "bad".
+platforms:
+  - name: router-os
+    ssh:
+      scrapli_definition: definition.yaml
+      config_command: show configuration
+  - name: switch-os
+    ssh:
+      scrapli_definition: definition.yaml
+      config_command: show running-config
+  - name: bad
+    ssh:
+      scrapli_definition: definition.yaml
+      config_command: show running-config

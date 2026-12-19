@@ -166,12 +166,12 @@ func TestSystemConfigWithRelativeIncludeRejected(t *testing.T) {
 	systemSSHConfig = filepath.Join(t.TempDir(), "ssh_config")
 	writeConfig(t, systemSSHConfig, "Include ssh_config.d/*.conf\n")
 
-	if _, err := newSession(target("eos")); err == nil || !strings.Contains(err.Error(), "--ssh-config") {
+	if _, err := newSession(target()); err == nil || !strings.Contains(err.Error(), "--ssh-config") {
 		t.Fatalf("want an error pointing at --ssh-config, got %v", err)
 	}
 
 	// An explicit --ssh-config is the operator's choice and is not checked.
-	tgt := target("eos")
+	tgt := target()
 	tgt.SSHConfigFile = filepath.Join(t.TempDir(), "mine")
 	writeConfig(t, tgt.SSHConfigFile, "Include relative.conf\n")
 
@@ -186,7 +186,7 @@ func TestSystemConfigStatErrors(t *testing.T) {
 
 	// A missing system config falls back to no config file.
 	systemSSHConfig = filepath.Join(t.TempDir(), "absent", "ssh_config")
-	if _, err := newSession(target("eos")); err != nil {
+	if _, err := newSession(target()); err != nil {
 		t.Fatalf("missing system config: %v", err)
 	}
 
@@ -205,7 +205,7 @@ func TestSystemConfigStatErrors(t *testing.T) {
 
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
-	_, err := newSession(target("eos"))
+	_, err := newSession(target())
 	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "--ssh-config") {
 		t.Fatalf("want a permission error pointing at --ssh-config, got %v", err)
 	}

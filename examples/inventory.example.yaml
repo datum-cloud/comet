@@ -1,12 +1,13 @@
 # Example comet inventory. Only host and platform are required; name defaults
-# to host. port, username and ssh_key override the matching command-line flags
-# for that device. transport defaults to ssh.
+# to host. platform names an entry in the platforms file (see
+# platforms.example.yaml). port, username and ssh_key override the matching
+# command-line flags for that device. transport defaults to ssh.
 devices:
   - name: core1
     host: 192.0.2.1
-    platform: junos
+    platform: router-os
   - name: leaf1
     host: 192.0.2.2
-    platform: eos
+    platform: switch-os
     username: netops
     ssh_key: ~/.ssh/id_ed25519

@@ -26,8 +26,9 @@ type Target struct {
 	Host string
 	// Port is the transport port; zero selects the transport default.
 	Port int
-	// Platform is the network operating system, for example "junos" or "eos".
-	Platform string
+	// Platform is the device's network operating system, as defined in the
+	// operator's platforms file.
+	Platform Platform
 	// Transport selects the registered transport, for example "ssh".
 	Transport string
 	// Username is the login user.
@@ -42,6 +43,27 @@ type Target struct {
 	InsecureIgnoreHostKey bool
 	// Timeout bounds connection setup and each individual operation.
 	Timeout time.Duration
+}
+
+// Platform describes how to talk to one network operating system. comet has
+// no built-in platforms: each comes from the operator's platforms file.
+type Platform struct {
+	// Name is the name inventories and --platform use for it.
+	Name string
+	// SSH holds the ssh transport's settings, or nil when the platform does
+	// not define them.
+	SSH *SSHPlatform
+}
+
+// SSHPlatform is how the ssh transport drives a platform's CLI. Exactly one
+// of ScrapliPlatform and ScrapliDefinition is set.
+type SSHPlatform struct {
+	// ScrapliPlatform names a platform definition built into scrapligo.
+	ScrapliPlatform string
+	// ScrapliDefinition is a scrapligo platform definition document.
+	ScrapliDefinition []byte
+	// ConfigCommand prints the running configuration.
+	ConfigCommand string
 }
 
 // Output is the result of one command.

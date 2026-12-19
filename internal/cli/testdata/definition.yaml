@@ -1,0 +1,8 @@
+platform-type: comet_cli_test
+default:
+  driver-type: network
+  privilege-levels:
+    privilege-exec:
+      name: privilege-exec
+      pattern: '(?im)^[\w.\-]{1,63}#\s?$'
+  default-desired-privilege-level: privilege-exec

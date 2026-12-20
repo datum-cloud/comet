@@ -556,7 +556,7 @@ BGP is therefore modeled twice. The kind names differ (`BGPPeer` and `BGPNeighbo
 - **Audit.** Every promotion, apply, recovery and drift restore is an event tied to its authorization and epoch.
 - **Who can release.** `ReleaseAuthorization` and `RolloutPolicy` reach the cluster only through the deployment repo's reviewed Git path.
 
-Certificate issuance and rotation, and CLI credentials, are not designed yet (gaps G1 and G2).
+Certificate issuance and rotation, and CLI credentials, are not designed yet.
 
 ## Deployment
 
@@ -599,16 +599,3 @@ One installation per cluster that can reach a site's element management network.
 - **One element:** promote the previous revision, or let the agent's recovery target do it.
 - **comet itself:** scale the controller and agent to zero. Elements keep their committed config, and their baseline config can still be loaded by hand.
 - **Revisions** are never edited, so going back is always a promotion of an existing digest.
-
-## Open design gaps
-
-These are parts of the design that are not worked out yet.
-
-| # | Gap |
-|---|---|
-| G1 | **Certificate lifecycle.** No issuing CA, lifetime or rotation procedure is designed for agent or element certificates, nor how the trust anchor and server certificate get onto an element |
-| G2 | **CLI credentials.** The CLI's gNMI commands need a client certificate on an operator's workstation, with its own issuance and scope |
-| G10 | **Port and cable data.** Checking `Interface` names against Fleet's port components belongs in the Fleet sync. Generating intent from `Cable` records (descriptions, LAG membership) is not designed. Fleet records no LLDP neighbours yet, so cabling cannot be verified against the live network |
-| G12 | **How the central Fleet sync delivers to site clusters.** Two candidates. It writes to each site cluster's API with a credential limited to `NetworkElement` in `comet-system`, which follows Fleet changes as events but needs central reach and one narrow credential per site. Or it commits rendered elements to the deployment repo and Flux delivers them, which reuses the reviewed path but turns every lifecycle change into a commit. The first is preferred if central can reach site API servers |
-
-One dependency sits outside comet: Fleet's owners agreeing to hold the element facts listed under [Inventory](#inventory), and to point their proposal's `NetworkDevice` slot at comet's `NetworkElement`.

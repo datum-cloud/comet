@@ -33,8 +33,9 @@ only the binary's name. `comet-ssh` keeps:
 More changed between v0.1.0 and the move than the name:
 
 - v0.1.0 had platforms built in. `comet-ssh` has none: every run needs a
-  platforms file, given with `--platforms` or `COMET_PLATFORMS`. The
-  inventory's `platform` field and `--platform` name entries in that file. See
+  platforms file, given with `--platforms` or `COMET_PLATFORMS`. Each value of
+  the inventory's `platform` field and of `--platform` must match an entry in
+  that file. See
   [Platforms](../README.md#platforms) in the README.
 - Failure output escapes control characters, a rejected command reports the
   device's error message rather than the command's output, and each device may

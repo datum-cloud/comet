@@ -34,7 +34,8 @@ const (
 	category = "comet"
 )
 
-// designShortNames is the kind and short name table in docs/design.md#api.
+// designShortNames is the kind and short name table in docs/design.md#api,
+// which is the source of truth; TestDesignTableMatches fails if they differ.
 // A CRD whose kind is missing here, or whose short names differ, fails
 // TestCRDNames.
 var designShortNames = map[string][]string{
@@ -419,6 +420,89 @@ func TestLoadCRDsMissingDir(t *testing.T) {
 	crds, err := loadCRDs(filepath.Join(t.TempDir(), "missing"))
 	if err != nil || len(crds) != 0 {
 		t.Errorf("loadCRDs(missing) = %d CRDs, %v; want 0, nil", len(crds), err)
+	}
+}
+
+// TestDesignTableMatches keeps designShortNames and reservedDesignNames in
+// step with the kind table in docs/design.md, which is the source of truth.
+func TestDesignTableMatches(t *testing.T) {
+	data, err := os.ReadFile("../../docs/design.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A table row: | `Kind` | `short` | OpenConfig term | Group | Written by |
+	row := regexp.MustCompile("^\\| `([A-Za-z]+)` \\| `([a-z]+)` \\|[^|]*\\| ([^|]*?) \\|")
+	kinds := map[string][]string{}
+	reserved := map[string][]string{}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		m := row.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if strings.HasPrefix(m[3], "Reserved") {
+			reserved[m[1]] = []string{m[2]}
+		} else {
+			kinds[m[1]] = []string{m[2]}
+		}
+	}
+	if len(kinds) == 0 {
+		t.Fatal("found no kind table rows in docs/design.md")
+	}
+	if !mapsEqual(kinds, designShortNames) {
+		t.Errorf("docs/design.md kinds %v, designShortNames %v", kinds, designShortNames)
+	}
+	if !mapsEqual(reserved, reservedDesignNames) {
+		t.Errorf("docs/design.md reserved names %v, reservedDesignNames %v", reserved, reservedDesignNames)
+	}
+}
+
+func mapsEqual(a, b map[string][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if !slices.Equal(v, b[k]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// TestLoadCRDsMultiDocument checks that every CRD in a multi-document file
+// loads and is checked, and that other kinds are skipped.
+func TestLoadCRDsMultiDocument(t *testing.T) {
+	_, reserved := loadReservedNames(t)
+
+	good := fixtureCRD()
+	bad := fixtureCRD()
+	bad.Spec.Scope = apiextensionsv1.ClusterScoped
+	var buf bytes.Buffer
+	for _, doc := range []any{good, map[string]string{"apiVersion": "v1", "kind": "ConfigMap"}, bad} {
+		data, err := yaml.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf.WriteString("---\n")
+		buf.Write(data)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "crds.yaml"), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	crds, err := loadCRDs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(crds) != 2 {
+		t.Fatalf("loaded %d CRDs, want 2", len(crds))
+	}
+	if errs := checkCRD(&crds[0], reserved); len(errs) != 0 {
+		t.Errorf("first CRD: unexpected errors %v", errs)
+	}
+	if errs := checkCRD(&crds[1], reserved); len(errs) != 1 || !strings.Contains(errs[0].Error(), `scope is "Cluster"`) {
+		t.Errorf("second CRD: got %v, want one scope error", errs)
 	}
 }
 

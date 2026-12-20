@@ -165,6 +165,8 @@ func moduleRoot() (string, error) {
 }
 
 // hasManifests reports whether dir exists and holds at least one YAML file.
+// envtest reads only the webhook configurations among them and skips other
+// kinds, such as a kustomization.yaml.
 func hasManifests(dir string) (bool, error) {
 	for _, pattern := range []string{"*.yaml", "*.yml"} {
 		matches, err := filepath.Glob(filepath.Join(dir, pattern))

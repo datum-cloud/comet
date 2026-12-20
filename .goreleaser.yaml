@@ -3,14 +3,15 @@ version: 2
 
 project_name: comet
 
+# Windows is excluded: comet-ssh's transport needs a pseudo-terminal, which
+# github.com/creack/pty does not provide there. comet builds for the same
+# platforms, so every release covers one platform set.
 builds:
   - id: comet
     main: ./cmd/comet
     binary: comet
     env:
       - CGO_ENABLED=0
-    # Windows is excluded: the SSH transport needs a pseudo-terminal, which
-    # github.com/creack/pty does not provide there.
     goos: [linux, darwin]
     goarch: [amd64, arm64]
     flags: [-trimpath]
@@ -19,9 +20,34 @@ builds:
     # Fixed file times make the archives reproducible from the same commit.
     mod_timestamp: "{{ .CommitTimestamp }}"
 
+  - id: comet-ssh
+    main: ./cmd/comet-ssh
+    binary: comet-ssh
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+# One archive per binary, named after it: comet_<version>_<os>_<arch>.tar.gz
+# and comet-ssh_<version>_<os>_<arch>.tar.gz.
 archives:
-  - formats: [tar.gz]
-    name_template: "{{ tolower (print .ProjectName \"_\" .Version \"_\" .Os \"_\" .Arch) }}"
+  - id: comet
+    ids: [comet]
+    formats: [tar.gz]
+    name_template: "{{ tolower (print .Binary \"_\" .Version \"_\" .Os \"_\" .Arch) }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+
+  - id: comet-ssh
+    ids: [comet-ssh]
+    formats: [tar.gz]
+    name_template: "{{ tolower (print .Binary \"_\" .Version \"_\" .Os \"_\" .Arch) }}"
     files:
       - LICENSE
       - NOTICE

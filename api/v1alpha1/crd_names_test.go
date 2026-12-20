@@ -281,12 +281,12 @@ type probeKind struct {
 func (p *probeKind) DeepCopyObject() runtime.Object { c := *p; return &c }
 
 // TestPackageKindsCountsOwnKinds checks that a kind from this package is
-// counted next to the meta/v1 types, so checkCRDsLoaded sees it.
+// counted next to the meta/v1 types, so checkCRDsLoaded sees it. The scheme
+// holds only the meta/v1 types and the probe, whatever kinds the package
+// registers.
 func TestPackageKindsCountsOwnKinds(t *testing.T) {
 	s := runtime.NewScheme()
-	if err := AddToScheme(s); err != nil {
-		t.Fatal(err)
-	}
+	metav1.AddToGroupVersion(s, GroupVersion)
 	s.AddKnownTypes(GroupVersion, &probeKind{})
 	if got, want := packageKinds(s), []string{"probeKind"}; !slices.Equal(got, want) {
 		t.Errorf("packageKinds() = %v, want %v", got, want)
@@ -328,14 +328,17 @@ func TestCheckCRDsLoaded(t *testing.T) {
 }
 
 // TestRegisteredKindsSkipsMetaTypes checks that the meta/v1 types
-// AddToGroupVersion adds do not count as kinds; the group has none yet.
+// AddToGroupVersion adds do not count as kinds: every registered kind, less
+// its List suffix, must be in the design's kind table.
 func TestRegisteredKindsSkipsMetaTypes(t *testing.T) {
 	kinds, err := registeredKinds()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(kinds) != 0 {
-		t.Errorf("registeredKinds() = %v, want none before the first kind lands", kinds)
+	for _, kind := range kinds {
+		if _, ok := designShortNames[strings.TrimSuffix(kind, "List")]; !ok {
+			t.Errorf("registeredKinds() includes %s, which is not in the design's kind table", kind)
+		}
 	}
 }
 

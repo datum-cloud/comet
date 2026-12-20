@@ -2,15 +2,15 @@
 
 This repository ships two command-line tools:
 
-- [`comet`](#comet-1) is the operator's CLI for network element configuration.
+- [`comet`](#comet-cli) is the operator's CLI for network element configuration.
   It is at an early stage: the commands it will have are described in the
   [design](docs/design.md).
 - [`comet-ssh`](#comet-ssh) runs CLI commands against network devices and
   collects their running configurations over SSH, using
   [scrapligo](https://github.com/scrapli/scrapligo).
 
-`comet-ssh exec` and `comet-ssh config get` were `comet exec` and `comet config
-get` before. See the [migration note](docs/migration-comet-ssh.md).
+Coming from `comet exec` or `comet config get`? See the
+[migration note](docs/migration-comet-ssh.md).
 
 The repository also holds the comet operator, a set of Kubernetes controllers
 that are not implemented yet. See [Development](#development).
@@ -19,7 +19,8 @@ that are not implemented yet. See [Development](#development).
 
 Download an archive for your platform (Linux or macOS, amd64 or arm64) from the
 [releases page](https://github.com/datum-cloud/comet/releases) and put the
-binary on your `PATH`. Each tool has its own archive:
+binary on your `PATH`. Each tool has its own archive, starting with the first
+release after v0.1.0:
 
 - `comet_<version>_<os>_<arch>.tar.gz` holds `comet`.
 - `comet-ssh_<version>_<os>_<arch>.tar.gz` holds `comet-ssh`.
@@ -59,12 +60,12 @@ Or check an archive's build provenance with the GitHub CLI:
 gh attestation verify comet-ssh_<version>_linux_amd64.tar.gz --repo datum-cloud/comet
 ```
 
-## comet
+## comet CLI
 
 `comet` prints its version with `--version`. It has no other commands yet; the
 [design](docs/design.md) describes the import, diff, drift and export commands
-it will have. Run with `comet exec` or `comet config`, it exits with status 1
-and an error naming the `comet-ssh` command to use instead.
+it will have. If you run `comet exec` or `comet config`, it exits with status
+1 and an error naming the `comet-ssh` command to use instead.
 
 ## comet-ssh
 

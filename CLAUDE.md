@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This repository holds two command-line tools and the comet operator:
 
-- `comet` is the operator's CLI. It has no commands yet beyond `--version`, and it answers the old `comet exec` and `comet config` with an error naming `comet-ssh`.
+- `comet` is the operator's CLI. It has no commands yet beyond `--version`, and `comet exec` and `comet config` exit with an error naming `comet-ssh`.
 - `comet-ssh` runs operational commands against network devices and collects their running configurations over SSH, via scrapligo. It has no built-in device platforms: an operator-supplied platforms file defines each one.
 - The operator binaries (`comet-controller`, `comet-agent`, `comet-galactic`, `comet-inventory-fleet`) start a controller-runtime manager with no reconcilers yet.
 
@@ -28,7 +28,6 @@ go test -race ./internal/sshtool/cli -run TestLimit   # a single test
 Tests need no devices or network access. Running `comet-ssh` against real devices needs the system `ssh` on `PATH`.
 
 The module is `go.datum.net/comet` and `go.mod` pins `toolchain go1.27.5`. `task lint` and `task vuln` run their tools with `go run` at the versions in `Taskfile.yml`, so they build with the module's toolchain; bump a tool by editing its version var there. gosec is off for `_test.go` files; a production `//nolint:gosec` needs the rule ID and a reason.
-
 
 ## CI and releases
 
@@ -71,7 +70,7 @@ depguard rules in `.golangci.yaml` keep comet's parts apart. Each rule is `lax`:
 - `galactic`: Galactic modules and `internal/galactic` are imported only under `cmd/comet-galactic` and `internal/galactic`.
 - `fleet`: Fleet modules and `internal/inventoryfleet` are imported only under `cmd/comet-inventory-fleet` and `internal/inventoryfleet`.
 
-depguard checks direct imports only, which is why `ssh-tool`, `galactic` and `fleet` also deny the internal package that wraps their dependency. The fixtures under `internal/lintfixture` and `internal/sshtool/lintfixture` break the rules on purpose behind the `lintfixture` build tag, so `task lint` skips them; `task lint-fixtures` runs depguard on them with that tag and fails unless each fixture is reported under its rule. When you add or change a rule, add a fixture that breaks it and list the fixture and rule name in the `lint-fixtures` task in `Taskfile.yml`.
+depguard checks direct imports only, which is why `ssh-tool`, `galactic` and `fleet` also deny the internal package that wraps their dependency. The fixtures under `internal/lintfixture` and `internal/sshtool/lintfixture` break the rules on purpose behind the `lintfixture` build tag, so `task lint` skips them; `task lint-fixtures` runs depguard on them with that tag and fails unless each fixture is reported under its rule. Fixtures exist for `ssh-tool` and `ssh-tool-inward` only; `galactic` and `fleet` have none, because those modules are not in `go.mod` yet. When you add or change a rule, add a fixture that breaks it and list the fixture and rule name in the `lint-fixtures` task in `Taskfile.yml`.
 
 ### comet-ssh
 

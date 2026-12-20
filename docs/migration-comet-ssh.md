@@ -20,7 +20,8 @@ Error: "comet exec" has moved to "comet-ssh exec"
 
 ## What stays the same
 
-The move changes only the binary's name. `comet-ssh` keeps:
+Compared with `comet` in the build just before the move, the move changes
+only the binary's name. `comet-ssh` keeps:
 
 - every flag, its default and its short form;
 - the `COMET_PLATFORMS` and `COMET_USERNAME` environment variables;
@@ -29,11 +30,20 @@ The move changes only the binary's name. `comet-ssh` keeps:
 
 ## Coming from v0.1.0
 
-v0.1.0 had platforms built in. `comet-ssh` has none: every run needs a
-platforms file, given with `--platforms` or `COMET_PLATFORMS`, that defines
-each platform your inventory and `--platform` name. See
-[Platforms](../README.md#platforms) in the README. The release notes list the
-other changes since v0.1.0.
+More changed between v0.1.0 and the move than the name:
+
+- v0.1.0 had platforms built in. `comet-ssh` has none: every run needs a
+  platforms file, given with `--platforms` or `COMET_PLATFORMS`. The
+  inventory's `platform` field and `--platform` name entries in that file. See
+  [Platforms](../README.md#platforms) in the README.
+- Failure output escapes control characters, a rejected command reports the
+  device's error message rather than the command's output, and each device may
+  send at most 256 MiB per command. See [Usage](../README.md#usage).
+- Without `--ssh-config`, OpenSSH reads the system client configuration. See
+  [Authentication](../README.md#authentication).
+
+The [releases page](https://github.com/datum-cloud/comet/releases) lists every
+change.
 
 ## What to do
 

@@ -1,10 +1,13 @@
 version: "3"
 
 vars:
+  BUF_VERSION: v1.76.0
   CONTROLLER_TOOLS_VERSION: v0.23.0
   GO_LICENSES_VERSION: v1.6.0
   GOLANGCI_LINT_VERSION: v2.15.0
   GOVULNCHECK_VERSION: v1.10.0
+  PROTOC_GEN_GO_VERSION: v1.36.12
+  PROTOC_GEN_GO_GRPC_VERSION: v1.6.2
 
 tasks:
   default:
@@ -43,7 +46,7 @@ tasks:
         set +e
         out=$(go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}} run \
           --build-tags lintfixture --enable-only depguard \
-          ./internal/lintfixture/... ./internal/sshtool/lintfixture/... 2>&1)
+          ./internal/lintfixture/... ./internal/sshtool/lintfixture/... ./pkg/internal/lintfixture/... 2>&1)
         status=$?
         set -e
         echo "$out"
@@ -55,7 +58,8 @@ tasks:
         for fixture in \
           internal/lintfixture/sshtoolimport/fixture.go:ssh-tool \
           internal/lintfixture/scrapligoimport/fixture.go:ssh-tool \
-          internal/sshtool/lintfixture/coreimport/fixture.go:ssh-tool-inward; do
+          internal/sshtool/lintfixture/coreimport/fixture.go:ssh-tool-inward \
+          pkg/internal/lintfixture/internalimport/fixture.go:public; do
           file=${fixture%%:*}
           rule=${fixture#*:}
           if echo "$out" | grep -q "^$file:[0-9]*:[0-9]*: .* is not allowed from list '$rule'.*(depguard)$"; then
@@ -68,8 +72,9 @@ tasks:
         exit $failed
 
   generate:
-    desc: Generate deepcopy code, CRDs, RBAC and webhook manifests with controller-gen
+    desc: Generate deepcopy code, CRDs, RBAC and webhook manifests with controller-gen, and Go from the provider protos
     cmds:
+      - task: generate-proto
       - >-
         go run sigs.k8s.io/controller-tools/cmd/controller-gen@{{.CONTROLLER_TOOLS_VERSION}}
         object:headerFile=hack/boilerplate.go.txt
@@ -78,6 +83,30 @@ tasks:
         output:crd:artifacts:config=config/crd/bases
         output:rbac:artifacts:config=config/rbac
         output:webhook:artifacts:config=config/webhook
+
+  generate-proto:
+    desc: Generate Go from the protos under pkg/ with buf, protoc-gen-go and protoc-gen-go-grpc
+    cmds:
+      - |
+        set -eu
+        # buf, its plugins and the gNMI protos are taken at pinned versions:
+        # the tools from the version vars above, the gNMI protos from the
+        # module version in go.mod, so the generated code changes only when
+        # one of those does.
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        GOBIN="$tmp/bin" go install github.com/bufbuild/buf/cmd/buf@{{.BUF_VERSION}}
+        GOBIN="$tmp/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@{{.PROTOC_GEN_GO_VERSION}}
+        GOBIN="$tmp/bin" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@{{.PROTOC_GEN_GO_GRPC_VERSION}}
+        go mod download github.com/openconfig/gnmi
+        gnmi="$(go env GOMODCACHE)/$(go list -m github.com/openconfig/gnmi | tr ' ' '@')"
+        mkdir -p "$tmp/src/github.com/openconfig/gnmi/proto"
+        cp -R "$gnmi/proto/gnmi" "$gnmi/proto/gnmi_ext" "$tmp/src/github.com/openconfig/gnmi/proto/"
+        mkdir -p "$tmp/src/pkg"
+        cp -R pkg/. "$tmp/src/pkg/"
+        chmod -R u+w "$tmp/src"
+        find "$tmp/src/pkg" -type f ! -name '*.proto' -delete
+        PATH="$tmp/bin:$PATH" "$tmp/bin/buf" generate "$tmp/src" --path "$tmp/src/pkg" --template buf.gen.yaml
 
   vuln:
     desc: Report known vulnerabilities reachable from the code

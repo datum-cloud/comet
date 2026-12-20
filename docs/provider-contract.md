@@ -1,0 +1,65 @@
+# Provider contract
+
+A platform provider is the gRPC service that renders comet's typed config for one family of network OS, as described in [the design](design.md#platform-providers). The contract between comet and a provider is the Go package `go.datum.net/comet/pkg/provider/v1alpha1`:
+
+- `provider.proto` defines the `Provider` service (`Describe`, `Compile`, `Import`, `Normalize`) and its messages. Its proto package is `comet.provider.v1alpha1`.
+- `provider.pb.go` and `provider_grpc.pb.go` are generated from it by `task generate`. Never edit them by hand.
+- The rest of the package is the helpers both sides use. `Serve` runs a provider on a Unix socket, or on TCP with mTLS. `Dial` and `NewClient` return a client that refuses any payload whose transport it does not know. `CanonicalJSON` encodes typed config.
+
+The package imports nothing under comet's `internal/`, so a provider in another repository can import it. A depguard rule (`public` in `.golangci.yaml`) enforces this for everything under `pkg/`.
+
+Two versions identify what a provider speaks:
+
+| Version | Where | Changes when |
+|---|---|---|
+| Contract version | The package path and proto package, such as `v1alpha1` | The contract changes in a way that breaks either side |
+| Semantics version | `Declaration.semantics_version`, per platform | The provider's output changes for the same input |
+
+## Contract version
+
+The contract version follows Kubernetes API versioning: `v1alpha1`, then `v1alpha2` and so on, then `v1beta1`, then `v1`.
+
+A breaking change is never made in place, not even in an alpha version. It goes into a new package next to the old one, such as `pkg/provider/v1alpha2`. A comet release that calls the new version says so in its release notes. It also says which older versions it still calls.
+
+A provider serves every contract version that the comet release it runs with calls. One provider binary can register several versions on one server.
+
+### Breaking changes
+
+Each of these needs a new contract version:
+
+- Removing or renaming a service, RPC, message, field, enum or enum value.
+- Changing a field's number, type or cardinality, such as from singular to `repeated`, or moving it into or out of a `oneof`.
+- Changing what a field or value means, including the units, format or matching rules of a string. Examples: the `<Kind>.<json path>` form of a coverage entry, or what `*` matches in a path pattern.
+- Requiring a field that was optional, or refusing a value that was accepted.
+- Changing the bytes `CanonicalJSON` or `Canonicalize` produce for any input. Revision digests cover canonical JSON, so this would change every digest.
+- Removing an exported Go identifier from the package, or changing its signature or behavior incompatibly.
+
+### Non-breaking changes
+
+These can go into the current contract version:
+
+- Adding an RPC, a message, or a field with a new number.
+- Adding an enum value. A receiver treats a value it does not know as unspecified.
+- Adding a transport. It needs a new tag value and a new `Payload` body field. A client that does not know the transport refuses its payloads with an error naming it. A provider declares the transport in `Declaration.transports` and uses it only for platforms that declare it.
+- Adding an exported Go helper.
+- Rewording comments without changing what they mean.
+
+The number and name of a removed field are kept in a `reserved` statement, so a later version can never reuse them by mistake.
+
+## Semantics version
+
+Each platform's declaration carries a semantics version, an opaque string the provider picks. comet compares it for equality only. A version such as `1.4.0` reads well in a `Platform`, but comet orders nothing by it.
+
+A provider changes a platform's semantics version whenever, for the same input, it returns different output. That covers:
+
+- different `Compile`, `Import` or `Normalize` output;
+- a different declaration: coverage, ownable paths, change classes, health rules, unused-port config, supported models, OS trains or transports.
+
+A change that leaves every output byte the same, such as a refactor or a dependency bump, keeps the version.
+
+A `Platform` pins one semantics version. The agent refuses a provider that reports a different one, so a new semantics version means a new `Platform` object and new revisions for its elements. Those revisions are staged and released like any other change, and stage as `NoChange` when only the provider's internals changed.
+
+The two versions are independent:
+
+- A new semantics version needs no contract change.
+- A new contract version changes no provider's semantics version unless the provider's output changes with it.

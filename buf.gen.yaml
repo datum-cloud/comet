@@ -1,0 +1,10 @@
+# Used by task generate-proto, which installs these plugins at the versions
+# pinned in Taskfile.yml and puts them first on PATH.
+version: v2
+plugins:
+  - local: protoc-gen-go
+    out: .
+    opt: paths=source_relative
+  - local: protoc-gen-go-grpc
+    out: .
+    opt: paths=source_relative

@@ -19,7 +19,7 @@ task lint-fixtures  # golangci-lint must report each lintfixture-tagged import-b
 task vuln           # govulncheck (pinned in Taskfile.yml)
 task test           # go test -race ./...
 task build          # writes bin/<name> for every ./cmd/* (comet, comet-ssh, comet-controller, comet-agent, comet-galactic, comet-inventory-fleet)
-task generate       # controller-gen (pinned in Taskfile.yml): deepcopy for api/..., CRDs, RBAC and webhooks under config/
+task generate       # controller-gen (pinned in Taskfile.yml): deepcopy for api/..., CRDs, RBAC and webhooks under config/; buf, protoc-gen-go and protoc-gen-go-grpc (pinned too): Go from pkg/**/*.proto
 task notice         # regenerate NOTICE from the module graph (go-licenses, template .notice.tmpl)
 
 go test -race ./internal/sshtool/cli -run TestLimit   # a single test
@@ -32,7 +32,7 @@ The module is `go.datum.net/comet` and `go.mod` pins `toolchain go1.27.5`. `task
 ## CI and releases
 
 - `.github/workflows/ci.yaml` runs lint, govulncheck, tests, a build for linux and darwin on amd64 and arm64, a NOTICE drift check (`task notice` must leave `NOTICE` unchanged; rerun it after any dependency change and commit the result), `goreleaser check`, and an unsigned snapshot release that builds the `comet` and `comet-ssh` archives, `checksums.txt` and an SBOM per archive, then lists `dist/`.
-- `ci.yaml` also runs `task lint-fixtures` (job `Lint fixtures`) and a generated-code drift check (job `Generated code`: `task generate` must leave the tree unchanged, untracked files included; rerun it after changing `api/` or kubebuilder markers and commit the result).
+- `ci.yaml` also runs `task lint-fixtures` (job `Lint fixtures`) and a generated-code drift check (job `Generated code`: `task generate` must leave the tree unchanged, untracked files included; rerun it after changing `api/`, kubebuilder markers or a `.proto` file and commit the result).
 - `.github/workflows/update-notice.yaml` regenerates `NOTICE` and commits it to non-`main` branches whose push changes `go.mod` or `go.sum` (for example Renovate's). That commit is made with `GITHUB_TOKEN`, so it does not trigger CI itself; push again or re-run CI on the branch.
 - `.github/workflows/required-ci.yaml` reports `ci / Build and test`, the status check the datum-cloud organization ruleset requires on `main`. Don't rename its `ci` job.
 - `.github/workflows/release.yaml` runs on `vX.Y.Z` tags that point at a commit on `main`. It reruns CI, then GoReleaser (`.goreleaser.yaml`) publishes lowercase-named archives, `checksums.txt` signed with cosign, per-archive SBOMs and build provenance attestations.
@@ -57,7 +57,8 @@ comet is AGPL-3.0-or-later. Every `.go` file starts with this header, followed b
 - `api/v1alpha1`: the operator's API group, `comet.datumapis.com/v1alpha1`. It registers no kinds yet.
 - `internal/manager`: `manager.Run`, shared by the four operator binaries. It parses the manager flags (`--metrics-bind-address`, `--health-probe-bind-address`, `--leader-elect`, `--version` and the zap logging flags) and runs a controller-runtime manager with health and readiness probes.
 - `internal/buildinfo`: version resolution for every binary.
-- `internal/agent`, `internal/controller`, `internal/gnmi`, `internal/provider`, `internal/galactic`, `internal/inventoryfleet`: package docs only, placeholders for the components in `docs/design.md`.
+- `pkg/provider/v1alpha1`: the platform provider contract, imported by providers in other repositories. `provider.proto` and the Go `task generate-proto` generates from it (buf, with the gNMI protos at the `go.mod` version and `buf.gen.yaml`), plus `CanonicalJSON`, `Serve` (Unix socket, or TCP with mTLS only), and `Dial`/`NewClient`, whose `Client` refuses any response payload whose transport is not `gnmi`. `docs/provider-contract.md` holds its versioning and breaking-change rules; follow them when changing the proto or the helpers.
+- `internal/agent`, `internal/controller`, `internal/gnmi`, `internal/galactic`, `internal/inventoryfleet`: package docs only, placeholders for the components in `docs/design.md`.
 - `internal/sshtool`: everything `comet-ssh` runs (see [comet-ssh](#comet-ssh) below).
 - `config/`: Kustomize manifests; `config/base` lists no resources yet. `task generate` writes deepcopy code next to the API types and the CRD, RBAC and webhook manifests under `config/` (output paths in `Taskfile.yml`); CI fails if it leaves the tree changed.
 
@@ -69,8 +70,9 @@ depguard rules in `.golangci.yaml` keep comet's parts apart. Each rule is `lax`:
 - `ssh-tool-inward`: `internal/sshtool` imports no comet package outside itself.
 - `galactic`: Galactic modules and `internal/galactic` are imported only under `cmd/comet-galactic` and `internal/galactic`.
 - `fleet`: Fleet modules and `internal/inventoryfleet` are imported only under `cmd/comet-inventory-fleet` and `internal/inventoryfleet`.
+- `public`: nothing under `pkg/` imports `internal/`, so other modules can import it.
 
-depguard checks direct imports only, which is why `ssh-tool`, `galactic` and `fleet` also deny the internal package that wraps their dependency. The fixtures under `internal/lintfixture` and `internal/sshtool/lintfixture` break the rules on purpose behind the `lintfixture` build tag, so `task lint` skips them; `task lint-fixtures` runs depguard on them with that tag and fails unless each fixture is reported under its rule. Fixtures exist for `ssh-tool` and `ssh-tool-inward` only; `galactic` and `fleet` have none, because those modules are not in `go.mod` yet. When you add or change a rule, add a fixture that breaks it and list the fixture and rule name in the `lint-fixtures` task in `Taskfile.yml`.
+depguard checks direct imports only, which is why `ssh-tool`, `galactic` and `fleet` also deny the internal package that wraps their dependency. The fixtures under `internal/lintfixture`, `internal/sshtool/lintfixture` and `pkg/internal/lintfixture` break the rules on purpose behind the `lintfixture` build tag, so `task lint` skips them; `task lint-fixtures` runs depguard on them with that tag and fails unless each fixture is reported under its rule. Fixtures exist for `ssh-tool`, `ssh-tool-inward` and `public` only; `galactic` and `fleet` have none, because those modules are not in `go.mod` yet. When you add or change a rule, add a fixture that breaks it and list the fixture and rule name in the `lint-fixtures` task in `Taskfile.yml`.
 
 ### comet-ssh
 

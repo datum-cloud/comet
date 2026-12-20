@@ -68,6 +68,16 @@ linters:
               desc: Fleet modules are imported only under cmd/comet-inventory-fleet and internal/inventoryfleet
             - pkg: go.datum.net/comet/internal/inventoryfleet
               desc: internal/inventoryfleet is imported only by cmd/comet-inventory-fleet, so only it links Fleet
+        # The packages under pkg/ are imported by other modules, such as a
+        # provider's repository, which cannot import comet's internal
+        # packages.
+        public:
+          list-mode: lax
+          files:
+            - "**/pkg/**"
+          deny:
+            - pkg: go.datum.net/comet/internal
+              desc: packages under pkg/ are imported by other modules, so they import nothing under internal/
   exclusions:
     rules:
       # Tests read and write temp files and run ssh-keygen by design.

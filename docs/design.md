@@ -281,7 +281,7 @@ Everything vendor-specific lives in a **platform provider**: a separate process,
 
 The provider is a pure function service. It has no element access, no credentials, no clock and no state, and the same input always gives the same bytes.
 
-It has four calls. Everything else a provider knows is declared as data in `Describe`, so it can be reviewed and tested as tables and evaluated by comet's core.
+It has four calls. Everything else a provider knows is declared as data in `Describe`, so it can be reviewed and tested as tables and evaluated by comet's core. The contract is published as the Go package `pkg/provider/v1alpha1`, and [provider-contract.md](provider-contract.md) states how it is versioned.
 
 | RPC | In, out |
 |---|---|

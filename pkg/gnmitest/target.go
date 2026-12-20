@@ -36,7 +36,9 @@ type Config struct {
 	// Models are the models Capabilities reports.
 	Models []*gpb.ModelData
 	// Encodings are the encodings Capabilities reports and Get and Subscribe
-	// accept. Only JSON and JSON_IETF are supported. Default: both.
+	// accept. Only JSON and JSON_IETF are supported. Default: both. A request
+	// that leaves its encoding unset asks for JSON, so with JSON_IETF alone it
+	// is refused.
 	Encodings []gpb.Encoding
 	// GNMIVersion is the gNMI version Capabilities reports. Default: 0.10.0.
 	GNMIVersion string
@@ -254,7 +256,8 @@ func (t *Target) ReportSerial(serial string) {
 // ChangeOutOfBand applies req's operations as a change made on the element by
 // something other than a gNMI client: it is not recorded in SetRequests,
 // ignores faults and pending commits, and is applied all or nothing.
-// Subscribers see the change.
+// Subscribers see the change. A commit-confirmed rollback restores the tree
+// as it was before the commit, discarding any change made here meanwhile.
 func (t *Target) ChangeOutOfBand(req *gpb.SetRequest) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

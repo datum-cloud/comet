@@ -84,8 +84,13 @@ message GNMICapabilities {
   bool commit_confirmed = 4;
 }
 
-// ChangeClass is how disruptive a change is, from least to most.
+// ChangeClass is how disruptive a change is, from NO_CHANGE (least) to
+// DISRUPTIVE (most). The numbers are not an ordering: a receiver treats
+// CHANGE_CLASS_UNSPECIFIED, and any value it does not know, as
+// CHANGE_CLASS_DISRUPTIVE (see ChangeClass.FailSafe in the Go package), so a
+// class a later version adds never reads as harmless.
 enum ChangeClass {
+  // Not set. Treated as CHANGE_CLASS_DISRUPTIVE.
   CHANGE_CLASS_UNSPECIFIED = 0;
   // The change leaves the element's config as it is.
   CHANGE_CLASS_NO_CHANGE = 1;
@@ -105,8 +110,12 @@ message ChangeClassRule {
   ChangeClass class = 2;
 }
 
-// HealthSubject is what a health rule judges.
+// HealthSubject is what a health rule judges. A receiver cannot judge a rule
+// whose subject is HEALTH_SUBJECT_UNSPECIFIED or a value it does not know, so
+// it treats the element as not healthy rather than skipping the rule (see
+// HealthSubject.Known in the Go package).
 enum HealthSubject {
+  // Not set. The element counts as not healthy.
   HEALTH_SUBJECT_UNSPECIFIED = 0;
   HEALTH_SUBJECT_PEER = 1;
   HEALTH_SUBJECT_INTERFACE = 2;

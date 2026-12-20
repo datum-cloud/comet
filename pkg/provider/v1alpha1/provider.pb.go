@@ -30,10 +30,15 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// ChangeClass is how disruptive a change is, from least to most.
+// ChangeClass is how disruptive a change is, from NO_CHANGE (least) to
+// DISRUPTIVE (most). The numbers are not an ordering: a receiver treats
+// CHANGE_CLASS_UNSPECIFIED, and any value it does not know, as
+// CHANGE_CLASS_DISRUPTIVE (see ChangeClass.FailSafe in the Go package), so a
+// class a later version adds never reads as harmless.
 type ChangeClass int32
 
 const (
+	// Not set. Treated as CHANGE_CLASS_DISRUPTIVE.
 	ChangeClass_CHANGE_CLASS_UNSPECIFIED ChangeClass = 0
 	// The change leaves the element's config as it is.
 	ChangeClass_CHANGE_CLASS_NO_CHANGE ChangeClass = 1
@@ -94,10 +99,14 @@ func (ChangeClass) EnumDescriptor() ([]byte, []int) {
 	return file_pkg_provider_v1alpha1_provider_proto_rawDescGZIP(), []int{0}
 }
 
-// HealthSubject is what a health rule judges.
+// HealthSubject is what a health rule judges. A receiver cannot judge a rule
+// whose subject is HEALTH_SUBJECT_UNSPECIFIED or a value it does not know, so
+// it treats the element as not healthy rather than skipping the rule (see
+// HealthSubject.Known in the Go package).
 type HealthSubject int32
 
 const (
+	// Not set. The element counts as not healthy.
 	HealthSubject_HEALTH_SUBJECT_UNSPECIFIED HealthSubject = 0
 	HealthSubject_HEALTH_SUBJECT_PEER        HealthSubject = 1
 	HealthSubject_HEALTH_SUBJECT_INTERFACE   HealthSubject = 2

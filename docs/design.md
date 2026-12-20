@@ -508,6 +508,7 @@ The way back is to set `source: Baseline` with a `sourceHandoff` naming the base
 - **`ConfigDeployment`** has one spec writer, the controller. It creates the deployment only when an `Enrollment` exists, copies `source`, `sourceHandoff`, `paused` and `rebind` into it, and writes every promotion field itself. The agent writes its status.
 - **Moving to `Managed`.** The controller moves the deployment from `Shadow` to `Managed` only once the agent has staged a `NoChange` revision. Until then the `Enrollment` reports `Accepted=False` with reason `AwaitingNoChange`. The schemas of both kinds refuse a jump from `Baseline` to `Managed`, and a move out of `Managed` to anything but `Baseline` with `sourceHandoff`.
 - **Deleting an `Enrollment`** pauses the deployment. The controller never deletes a deployment, since the agent's journal is bound to its UID.
+- **Recreating an `Enrollment`.** A new `Enrollment` starts on `Baseline` or `Shadow`. If the deployment cannot move to that source, for example because it is `Managed`, the controller keeps it paused and reports `Accepted=False` with reason `SourceConflict` until the `Enrollment` reaches the deployment's source through the usual steps.
 
 Every enrollment step and every pause is therefore a reviewed change in the deployment repo, like a release. None of them pushes config on its own: `Managed` only allows a release to promote, and `Baseline` and `paused` stop writes. A pause takes effect after Flux applies it, so an operator commits it before starting hands-on work.
 

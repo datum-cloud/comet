@@ -57,7 +57,7 @@ type RolloutPolicySpec struct {
 	// +kubebuilder:default=60
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3600
-	StabilizationSeconds int32 `json:"stabilizationSeconds,omitempty"`
+	StabilizationSeconds *int32 `json:"stabilizationSeconds,omitempty"`
 
 	// ApplyTimeoutSeconds bounds one Set.
 	// +kubebuilder:default=60
@@ -86,7 +86,7 @@ type RolloutPolicySpec struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=name
-	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:MaxItems=64
 	OptionalPeers []RolloutObjectReference `json:"optionalPeers,omitempty"`
 
 	// MaintenancePeers names BGPNeighbors, in the policy's namespace, that
@@ -94,7 +94,7 @@ type RolloutPolicySpec struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=name
-	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:MaxItems=64
 	MaintenancePeers []RolloutObjectReference `json:"maintenancePeers,omitempty"`
 
 	// ExplicitFailureDomainsFrom is the least disruptive change class for

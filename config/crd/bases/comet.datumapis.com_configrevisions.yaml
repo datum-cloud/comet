@@ -185,7 +185,6 @@ spec:
             required:
             - activationDependencyDigest
             - configuration
-            - inputs
             - platform
             - semanticsDigest
             - target

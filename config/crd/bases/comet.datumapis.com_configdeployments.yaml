@@ -354,9 +354,11 @@ spec:
               rule: '!has(self.recovery) || !has(self.recovery.targetRevisionRef)
                 || !has(self.activeRevisionRef) || self.recovery.targetRevisionRef.name
                 != self.activeRevisionRef.name'
-            - message: a deployment is created at epoch zero
+            - message: a deployment is created at epoch zero and not on the Managed
+                source
               optionalOldSelf: true
-              rule: oldSelf.hasValue() || self.activationEpoch == 0
+              rule: oldSelf.hasValue() || (self.activationEpoch == 0 && self.source
+                != 'Managed')
             - message: networkElementRef is immutable
               rule: self.networkElementRef == oldSelf.networkElementRef
             - message: activationEpoch rises by one per promotion

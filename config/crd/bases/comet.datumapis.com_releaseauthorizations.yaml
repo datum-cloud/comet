@@ -129,6 +129,10 @@ spec:
                 x-kubernetes-validations:
                 - message: select deployments by names or by labelSelector, not both
                   rule: has(self.names) != has(self.labelSelector)
+                - message: a labelSelector selects by at least one label
+                  rule: '!has(self.labelSelector) || (has(self.labelSelector.matchLabels)
+                    && size(self.labelSelector.matchLabels) > 0) || (has(self.labelSelector.matchExpressions)
+                    && size(self.labelSelector.matchExpressions) > 0)'
               deployments:
                 description: |-
                   Deployments lists each deployment, revision and digest a Release or
@@ -419,11 +423,13 @@ spec:
                 (has(self.recoveryVerified) && self.recoveryVerified)'
             - message: 'a release moves only forward: Pending to Started or Cancelled,
                 Started to Completed, Failed or Unknown, Unknown to a known phase'
-              rule: '!has(oldSelf.phase) ? (!has(self.phase) || self.phase in [''Pending'',
-                ''Started'']) : (has(self.phase) && (self.phase == oldSelf.phase ||
-                (oldSelf.phase == ''Pending'' && self.phase in [''Started'', ''Cancelled''])
-                || (oldSelf.phase == ''Started'' && self.phase in [''Completed'',
-                ''Failed'', ''Unknown'']) || (oldSelf.phase == ''Unknown'' && self.phase
+              optionalOldSelf: true
+              rule: 'oldSelf.?phase.orValue(''None'') == ''None'' ? (!has(self.phase)
+                || self.phase in [''Pending'', ''Started'']) : (has(self.phase) &&
+                (self.phase == oldSelf.?phase.orValue(''None'') || (oldSelf.?phase.orValue(''None'')
+                == ''Pending'' && self.phase in [''Started'', ''Cancelled'']) || (oldSelf.?phase.orValue(''None'')
+                == ''Started'' && self.phase in [''Completed'', ''Failed'', ''Unknown''])
+                || (oldSelf.?phase.orValue(''None'') == ''Unknown'' && self.phase
                 in [''Started'', ''Completed'', ''Failed''])))'
         required:
         - spec

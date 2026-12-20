@@ -180,8 +180,10 @@ type ReleaseTarget struct {
 }
 
 // DeploymentSelector selects deployments by name or by label, not both.
+// An empty label selector, which would match every deployment, is refused.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.names) != has(self.labelSelector)",message="select deployments by names or by labelSelector, not both"
+// +kubebuilder:validation:XValidation:rule="!has(self.labelSelector) || (has(self.labelSelector.matchLabels) && size(self.labelSelector.matchLabels) > 0) || (has(self.labelSelector.matchExpressions) && size(self.labelSelector.matchExpressions) > 0)",message="a labelSelector selects by at least one label"
 type DeploymentSelector struct {
 	// Names are ConfigDeployment names.
 	// +optional
@@ -202,7 +204,7 @@ type DeploymentSelector struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.phase) || !(self.phase in ['Started', 'Completed', 'Failed']) || has(self.startedAt)",message="a started release records when it started"
 // +kubebuilder:validation:XValidation:rule="!has(self.recoveryVerified) || !self.recoveryVerified || (has(self.phase) && self.phase == 'Failed')",message="only a failed release verifies recovery"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.recoveryVerified) || !oldSelf.recoveryVerified || (has(self.recoveryVerified) && self.recoveryVerified)",message="verified recovery stays verified"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.phase) ? (!has(self.phase) || self.phase in ['Pending', 'Started']) : (has(self.phase) && (self.phase == oldSelf.phase || (oldSelf.phase == 'Pending' && self.phase in ['Started', 'Cancelled']) || (oldSelf.phase == 'Started' && self.phase in ['Completed', 'Failed', 'Unknown']) || (oldSelf.phase == 'Unknown' && self.phase in ['Started', 'Completed', 'Failed'])))",message="a release moves only forward: Pending to Started or Cancelled, Started to Completed, Failed or Unknown, Unknown to a known phase"
+// +kubebuilder:validation:XValidation:rule="oldSelf.?phase.orValue('None') == 'None' ? (!has(self.phase) || self.phase in ['Pending', 'Started']) : (has(self.phase) && (self.phase == oldSelf.?phase.orValue('None') || (oldSelf.?phase.orValue('None') == 'Pending' && self.phase in ['Started', 'Cancelled']) || (oldSelf.?phase.orValue('None') == 'Started' && self.phase in ['Completed', 'Failed', 'Unknown']) || (oldSelf.?phase.orValue('None') == 'Unknown' && self.phase in ['Started', 'Completed', 'Failed'])))",message="a release moves only forward: Pending to Started or Cancelled, Started to Completed, Failed or Unknown, Unknown to a known phase",optionalOldSelf=true
 type ReleaseAuthorizationStatus struct {
 	// Phase is the release's progress. A release is outstanding while
 	// Pending, Started or Unknown.
@@ -245,14 +247,17 @@ type DomainStatus struct {
 	Phase DomainPhase `json:"phase"`
 }
 
-// Outstanding reports whether the release still blocks another Release or
-// EmergencyWithdrawal.
-func (s ReleaseAuthorizationStatus) Outstanding() bool {
-	switch s.Phase {
+// Outstanding reports whether the authorization still blocks another
+// Release or EmergencyWithdrawal. A DriftRestore never does.
+func (r *ReleaseAuthorization) Outstanding() bool {
+	if r.Spec.Type == ReleaseTypeDriftRestore {
+		return false
+	}
+	switch r.Status.Phase {
 	case ReleasePhaseCompleted, ReleasePhaseCancelled:
 		return false
 	case ReleasePhaseFailed:
-		return !s.RecoveryVerified
+		return !r.Status.RecoveryVerified
 	default:
 		return true
 	}

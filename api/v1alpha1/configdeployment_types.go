@@ -89,7 +89,7 @@ type ConfigDeployment struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.sourceHandoff) || self.source == 'Baseline'",message="sourceHandoff applies only to the Baseline source"
 // +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.targetRevisionRef) || !has(self.activeRevisionRef) || self.recovery.targetRevisionRef.name != self.activeRevisionRef.name",message="the recovery target is not the revision it recovers from"
 // Transition rules:
-// +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || self.activationEpoch == 0",message="a deployment is created at epoch zero",optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || (self.activationEpoch == 0 && self.source != 'Managed')",message="a deployment is created at epoch zero and not on the Managed source",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="self.networkElementRef == oldSelf.networkElementRef",message="networkElementRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || self.activationEpoch == oldSelf.activationEpoch + 1",message="activationEpoch rises by one per promotion"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.activeRevisionRef) ? (has(oldSelf.activeRevisionRef) && self.activeRevisionRef == oldSelf.activeRevisionRef && self.activationDependencyDigest == oldSelf.activationDependencyDigest && self.renderedDigest == oldSelf.renderedDigest) : !has(oldSelf.activeRevisionRef))",message="the active revision and its digests change only with a new epoch"

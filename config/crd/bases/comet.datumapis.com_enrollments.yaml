@@ -145,6 +145,10 @@ spec:
             x-kubernetes-validations:
             - message: sourceHandoff applies only to the Baseline source
               rule: '!has(self.sourceHandoff) || self.source == ''Baseline'''
+            - message: an enrollment is created on Baseline or Shadow; an element
+                reaches Managed only through Shadow
+              optionalOldSelf: true
+              rule: oldSelf.hasValue() || self.source != 'Managed'
             - message: an element reaches Managed only through Shadow
               rule: oldSelf.source != 'Baseline' || self.source != 'Managed'
             - message: an element leaves Managed only for Baseline, naming the baseline

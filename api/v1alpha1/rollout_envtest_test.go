@@ -306,6 +306,112 @@ func TestRolloutKinds(t *testing.T) {
 		wantInvalid(t, c.Update(ctx, en), "reaches Managed only through Shadow")
 	})
 
+	t.Run("ConfigDeployment is not created on Managed", func(t *testing.T) {
+		dep := deployment("el-create-managed")
+		dep.Spec.Source = v1alpha1.ConfigSourceManaged
+		wantInvalid(t, c.Create(ctx, dep), "not on the Managed source")
+	})
+
+	t.Run("ConfigDeployment epoch rises by one", func(t *testing.T) {
+		dep := deployment("el-epoch-two")
+		dep.Spec.Source = v1alpha1.ConfigSourceShadow
+		mustCreate(ctx, t, c, dep)
+		dep.Spec.Source = v1alpha1.ConfigSourceManaged
+		mustUpdate(ctx, t, c, dep)
+		promote(dep)
+		dep.Spec.ActivationEpoch = 2
+		wantInvalid(t, c.Update(ctx, dep), "rises by one per promotion")
+	})
+
+	t.Run("ConfigDeployment drift diff is bounded", func(t *testing.T) {
+		dep := deployment("el-drift")
+		mustCreate(ctx, t, c, dep)
+		dep.Status.Drift = &v1alpha1.DriftReport{
+			DetectedAt: metav1.Now(),
+			Diff:       strings.Repeat("d", v1alpha1.StagedDiffMaxLength+1),
+		}
+		wantInvalid(t, c.Status().Update(ctx, dep), "status.drift.diff")
+	})
+
+	t.Run("Enrollment source rules", func(t *testing.T) {
+		managed := &v1alpha1.Enrollment{
+			ObjectMeta: metav1.ObjectMeta{Name: "el-enroll-managed", Namespace: namespace},
+			Spec: v1alpha1.EnrollmentSpec{
+				Source:           v1alpha1.ConfigSourceManaged,
+				RolloutPolicyRef: v1alpha1.RolloutObjectReference{Name: "default"},
+			},
+		}
+		wantInvalid(t, c.Create(ctx, managed), "an enrollment is created on Baseline or Shadow")
+
+		en := &v1alpha1.Enrollment{
+			ObjectMeta: metav1.ObjectMeta{Name: "el-enroll-walk", Namespace: namespace},
+			Spec: v1alpha1.EnrollmentSpec{
+				Source:           v1alpha1.ConfigSourceShadow,
+				RolloutPolicyRef: v1alpha1.RolloutObjectReference{Name: "default"},
+			},
+		}
+		mustCreate(ctx, t, c, en)
+		en.Spec.Source = v1alpha1.ConfigSourceManaged
+		mustUpdate(ctx, t, c, en)
+		en.Spec.Source = v1alpha1.ConfigSourceBaseline
+		wantInvalid(t, c.Update(ctx, en), "leaves Managed only for Baseline")
+		en.Spec.SourceHandoff = &v1alpha1.SourceHandoff{BaselineTag: "baseline-1"}
+		mustUpdate(ctx, t, c, en)
+		en.Spec.Source = v1alpha1.ConfigSourceShadow
+		wantInvalid(t, c.Update(ctx, en), "sourceHandoff applies only to the Baseline source")
+	})
+
+	t.Run("ReleaseAuthorization status rules", func(t *testing.T) {
+		ra := &v1alpha1.ReleaseAuthorization{
+			ObjectMeta: metav1.ObjectMeta{Name: "relauth-status", Namespace: namespace},
+			Spec: v1alpha1.ReleaseAuthorizationSpec{
+				Type: v1alpha1.ReleaseTypeDriftRestore, ReleaseID: "r1", Sequence: 1,
+				DeploymentSelector: &v1alpha1.DeploymentSelector{Names: []string{"el-1"}},
+			},
+		}
+		mustCreate(ctx, t, c, ra)
+		ra.Status.Phase = v1alpha1.ReleasePhaseCancelled
+		wantInvalid(t, c.Status().Update(ctx, ra), "a release moves only forward")
+
+		ra.Status.Phase = v1alpha1.ReleasePhaseStarted
+		now := metav1.Now()
+		ra.Status.StartedAt = &now
+		if err := c.Status().Update(ctx, ra); err != nil {
+			t.Fatalf("first status write as Started: %v", err)
+		}
+		ra.Status.Phase = v1alpha1.ReleasePhaseCompleted
+		wantInvalid(t, c.Status().Update(ctx, ra), "a DriftRestore authorization never completes")
+	})
+
+	t.Run("ReleaseAuthorization refuses an empty label selector", func(t *testing.T) {
+		ra := &v1alpha1.ReleaseAuthorization{
+			ObjectMeta: metav1.ObjectMeta{Name: "relauth-empty-selector", Namespace: namespace},
+			Spec: v1alpha1.ReleaseAuthorizationSpec{
+				Type: v1alpha1.ReleaseTypeDriftRestore, ReleaseID: "r1", Sequence: 1,
+				DeploymentSelector: &v1alpha1.DeploymentSelector{LabelSelector: &metav1.LabelSelector{}},
+			},
+		}
+		wantInvalid(t, c.Create(ctx, ra), "a labelSelector selects by at least one label")
+	})
+
+	t.Run("ConfigRevision with no inputs", func(t *testing.T) {
+		rev := revision("el-noinputs")
+		rev.Spec.Inputs = nil
+		mustCreate(ctx, t, c, rev)
+	})
+
+	t.Run("RolloutPolicy keeps a zero stabilization window", func(t *testing.T) {
+		zero := int32(0)
+		p := &v1alpha1.RolloutPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "rpol-zero", Namespace: namespace},
+			Spec:       v1alpha1.RolloutPolicySpec{StabilizationSeconds: &zero},
+		}
+		mustCreate(ctx, t, c, p)
+		if p.Spec.StabilizationSeconds == nil || *p.Spec.StabilizationSeconds != 0 {
+			t.Errorf("stabilizationSeconds = %v, want 0", p.Spec.StabilizationSeconds)
+		}
+	})
+
 	t.Run("ActivationJournal high-water mark never falls", func(t *testing.T) {
 		j := &v1alpha1.ActivationJournal{
 			ObjectMeta: metav1.ObjectMeta{Name: "el-journal", Namespace: namespace},

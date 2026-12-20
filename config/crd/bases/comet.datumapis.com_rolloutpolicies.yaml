@@ -123,7 +123,7 @@ spec:
                   required:
                   - name
                   type: object
-                maxItems: 256
+                maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:
                 - name
@@ -152,7 +152,7 @@ spec:
                   required:
                   - name
                   type: object
-                maxItems: 256
+                maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:
                 - name

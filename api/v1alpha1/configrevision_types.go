@@ -56,9 +56,10 @@ type ConfigRevisionSpec struct {
 	Configuration runtime.RawExtension `json:"configuration"`
 
 	// Inputs lists every object the configuration was resolved from.
+	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=4096
-	Inputs []RevisionInput `json:"inputs"`
+	Inputs []RevisionInput `json:"inputs,omitempty"`
 
 	// SemanticsDigest is the SHA-256, in hex, of the configuration in
 	// canonical JSON.

@@ -22,6 +22,12 @@ const (
 	// until its staged revision is NoChange.
 	EnrollmentReasonAwaitingNoChange = "AwaitingNoChange"
 
+	// EnrollmentReasonSourceConflict means the enrollment asks for a source
+	// the element's deployment cannot move to from its current one, such
+	// as a recreated enrollment on Baseline for a Managed deployment. The
+	// deployment stays paused until the enrollment walks to its source.
+	EnrollmentReasonSourceConflict = "SourceConflict"
+
 	// EnrollmentReasonElementNotFound means no NetworkElement has the
 	// enrollment's name.
 	EnrollmentReasonElementNotFound = "ElementNotFound"
@@ -57,6 +63,7 @@ type Enrollment struct {
 // EnrollmentSpec is the operator's intent for one element.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.sourceHandoff) || self.source == 'Baseline'",message="sourceHandoff applies only to the Baseline source"
+// +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || self.source != 'Managed'",message="an enrollment is created on Baseline or Shadow; an element reaches Managed only through Shadow",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Baseline' || self.source != 'Managed'",message="an element reaches Managed only through Shadow"
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Managed' || self.source == 'Managed' || (self.source == 'Baseline' && has(self.sourceHandoff))",message="an element leaves Managed only for Baseline, naming the baseline in sourceHandoff"
 type EnrollmentSpec struct {

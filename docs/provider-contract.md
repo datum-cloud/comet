@@ -8,6 +8,20 @@ A platform provider is the gRPC service that renders comet's typed config for on
 
 The package imports nothing under comet's `internal/`, so a provider in another repository can import it. A depguard rule (`public` in `.golangci.yaml`) enforces this for everything under `pkg/`.
 
+## Third-party providers
+
+Third-party providers are expected and welcome. comet is licensed AGPL-3.0-or-later, and a provider that links `pkg/provider` or any other comet package must comply with AGPL-3.0-or-later.
+
+## Trust
+
+Over TCP, a provider accepts any client whose certificate chains to the CAs it is given, and a client accepts any provider whose certificate chains to its CAs and names the server it dialed. Trust is CA-wide: nothing in the contract pins a single client or provider identity.
+
+So issue provider and agent certificates from a dedicated CA that issues nothing else. If a provider trusted a shared issuer, any workload holding a certificate from that issuer could call it.
+
+`Serve`, `ServerTLSConfig`, `Dial` and `ClientTLSConfig` refuse a config with no CAs, because Go would then fall back to the system roots and accept certificates from any public CA. `Dial` also refuses a config that skips server verification. On a Unix socket, the socket file's permissions are the access control.
+
+## Versions
+
 Two versions identify what a provider speaks:
 
 | Version | Where | Changes when |
@@ -39,7 +53,9 @@ Each of these needs a new contract version:
 These can go into the current contract version:
 
 - Adding an RPC, a message, or a field with a new number.
-- Adding an enum value. A receiver treats a value it does not know as unspecified.
+- Adding an enum value. A receiver treats a value it does not know as unspecified, and each enum says what unspecified means. Those meanings fail safe:
+  - An unspecified or unknown `ChangeClass` counts as `Disruptive`, the most disruptive class, so a class a later version adds can never skip a rollout gate. `ChangeClass.FailSafe` applies this rule.
+  - A health rule with an unspecified or unknown `HealthSubject` makes its element count as not healthy, so a check never passes by skipping a rule it cannot judge. `HealthSubject.Known` reports whether a subject is defined.
 - Adding a transport. It needs a new tag value and a new `Payload` body field. A client that does not know the transport refuses its payloads with an error naming it. A provider declares the transport in `Declaration.transports` and uses it only for platforms that declare it.
 - Adding an exported Go helper.
 - Rewording comments without changing what they mean.

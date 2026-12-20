@@ -2,7 +2,13 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-`comet` is a Go CLI that runs operational commands against network devices and collects their running configurations over SSH, via scrapligo. It has no built-in device platforms: an operator-supplied platforms file defines each one. `README.md` is the user-facing reference for flags, inventory format and authentication.
+This repository holds two command-line tools and the comet operator:
+
+- `comet` is the operator's CLI. It has no commands yet beyond `--version`, and it answers the old `comet exec` and `comet config` with an error naming `comet-ssh`.
+- `comet-ssh` runs operational commands against network devices and collects their running configurations over SSH, via scrapligo. It has no built-in device platforms: an operator-supplied platforms file defines each one.
+- The operator binaries (`comet-controller`, `comet-agent`, `comet-galactic`, `comet-inventory-fleet`) start a controller-runtime manager with no reconcilers yet.
+
+`README.md` is the user-facing reference for both tools' flags, inventory format and authentication. `docs/design.md` is the operator's design (status: proposed). `docs/migration-comet-ssh.md` maps the old command names to the new ones.
 
 ## Commands
 
@@ -19,11 +25,10 @@ task notice         # regenerate NOTICE from the module graph (go-licenses, temp
 go test -race ./internal/sshtool/cli -run TestLimit   # a single test
 ```
 
-Tests need no devices or network access. Running the binary against real devices needs the system `ssh` on `PATH`.
+Tests need no devices or network access. Running `comet-ssh` against real devices needs the system `ssh` on `PATH`.
 
-The module is `go.datum.net/comet` and `go.mod` pins `toolchain go1.27.4`. `task lint` and `task vuln` run their tools with `go run` at the versions in `Taskfile.yml`, so they build with the module's toolchain; bump a tool by editing its version var there. gosec is off for `_test.go` files; a production `//nolint:gosec` needs the rule ID and a reason.
+The module is `go.datum.net/comet` and `go.mod` pins `toolchain go1.27.5`. `task lint` and `task vuln` run their tools with `go run` at the versions in `Taskfile.yml`, so they build with the module's toolchain; bump a tool by editing its version var there. gosec is off for `_test.go` files; a production `//nolint:gosec` needs the rule ID and a reason.
 
-depguard rules in `.golangci.yaml` keep comet's parts apart: scrapligo and `internal/sshtool` only under `cmd/comet-ssh` and `internal/sshtool`, which imports no other comet package; Galactic modules and `internal/galactic` only under `cmd/comet-galactic`; Fleet modules and `internal/inventoryfleet` only under `cmd/comet-inventory-fleet`. The operator binaries (`comet-controller`, `comet-agent`, `comet-galactic`, `comet-inventory-fleet`) run a controller-runtime manager from `internal/manager` with no reconcilers yet, and every binary resolves its version through `internal/buildinfo`. `cmd/version_test.go` builds all six and checks `--version`; add a new binary to its list.
 
 ## CI and releases
 
@@ -33,7 +38,7 @@ depguard rules in `.golangci.yaml` keep comet's parts apart: scrapligo and `inte
 - `.github/workflows/required-ci.yaml` reports `ci / Build and test`, the status check the datum-cloud organization ruleset requires on `main`. Don't rename its `ci` job.
 - `.github/workflows/release.yaml` runs on `vX.Y.Z` tags that point at a commit on `main`. It reruns CI, then GoReleaser (`.goreleaser.yaml`) publishes lowercase-named archives, `checksums.txt` signed with cosign, per-archive SBOMs and build provenance attestations.
 - Windows is not a supported platform: `github.com/creack/pty` has no Windows support, so the SSH transport cannot open a session there. It compiles, but keep it out of the build matrix and release config.
-- Release builds set `main.version` at link time; `--version` falls back to the module version for `go install` builds and `dev` otherwise.
+- Each `cmd/*/main.go` declares `var version`, which release builds set at link time (`-X main.version` in `.goreleaser.yaml`), and passes it to `buildinfo.Version`. That returns the link-time value, else the module version for `go install` builds, else `dev`.
 
 ## Licensing
 
@@ -47,7 +52,30 @@ comet is AGPL-3.0-or-later. Every `.go` file starts with this header, followed b
 
 ## Architecture
 
-Three layers, wired together in `cmd/comet-ssh/main.go` (which also resolves the version passed to `cli.Execute`):
+### Layout
+
+- `cmd/`: one `main.go` per binary: `comet`, `comet-ssh`, `comet-controller`, `comet-agent`, `comet-galactic`, `comet-inventory-fleet`. `cmd/version_test.go` builds all six and checks `--version`; add a new binary to its list.
+- `api/v1alpha1`: the operator's API group, `comet.datumapis.com/v1alpha1`. It registers no kinds yet.
+- `internal/manager`: `manager.Run`, shared by the four operator binaries. It parses the manager flags (`--metrics-bind-address`, `--health-probe-bind-address`, `--leader-elect`, `--version` and the zap logging flags) and runs a controller-runtime manager with health and readiness probes.
+- `internal/buildinfo`: version resolution for every binary.
+- `internal/agent`, `internal/controller`, `internal/gnmi`, `internal/provider`, `internal/galactic`, `internal/inventoryfleet`: package docs only, placeholders for the components in `docs/design.md`.
+- `internal/sshtool`: everything `comet-ssh` runs (see [comet-ssh](#comet-ssh) below).
+- `config/`: Kustomize manifests; `config/base` lists no resources yet. `task generate` writes deepcopy code next to the API types and the CRD, RBAC and webhook manifests under `config/` (output paths in `Taskfile.yml`); CI fails if it leaves the tree changed.
+
+### Import rules
+
+depguard rules in `.golangci.yaml` keep comet's parts apart. Each rule is `lax`: it denies only its deny list.
+
+- `ssh-tool`: scrapligo and `internal/sshtool` are imported only under `cmd/comet-ssh` and `internal/sshtool`.
+- `ssh-tool-inward`: `internal/sshtool` imports no comet package outside itself.
+- `galactic`: Galactic modules and `internal/galactic` are imported only under `cmd/comet-galactic` and `internal/galactic`.
+- `fleet`: Fleet modules and `internal/inventoryfleet` are imported only under `cmd/comet-inventory-fleet` and `internal/inventoryfleet`.
+
+depguard checks direct imports only, which is why `ssh-tool`, `galactic` and `fleet` also deny the internal package that wraps their dependency. The fixtures under `internal/lintfixture` and `internal/sshtool/lintfixture` break the rules on purpose behind the `lintfixture` build tag, so `task lint` skips them; `task lint-fixtures` runs depguard on them with that tag and fails unless each fixture is reported under its rule. When you add or change a rule, add a fixture that breaks it and list the fixture and rule name in the `lint-fixtures` task in `Taskfile.yml`.
+
+### comet-ssh
+
+Its packages are wired together in `cmd/comet-ssh/main.go` (which also resolves the version passed to `cli.Execute`):
 
 - **`internal/sshtool/driver`**: the transport-neutral contract. `Target` describes one device and how to reach it, including its resolved `Platform` (name plus per-transport settings; `SSHPlatform` holds a scrapligo built-in name or definition bytes and the config command); `Session` (`Open`, `Close`, `GetConfig`, `RunCommands`) is the connection. Transports register a `Factory` by name in a global registry from their package `init`, and `cmd/comet-ssh/main.go` blank-imports each transport package for that side effect. A `Factory` must validate the target and do **no network I/O**; this is what lets the CLI reject a bad inventory before contacting any device.
 - **`internal/sshtool/driver/ssh`**: the only transport. `sshPlatform` turns the target's platform into scrapligo definition bytes: a built-in name must match `^[a-z0-9_]+$` and is read from scrapligo's embedded `assets` by comet, and the driver is always built from bytes, so scrapligo never resolves a string as a path or URL (its fallback would do an HTTP GET). `checkDefinition` rejects definitions scrapligo would panic on (undefined `previous-priv` or default level, invalid prompt pattern, missing default, a malformed open or close step) and any option outside the `definitionOptions` allowlist (so a definition cannot set `auth-strict-key`, which disables host key checking whatever its value, or `transport-type`), and `build` recovers any remaining scrapligo panic as an error; `Open` recovers a panic in the definition's open steps, and the CLI's `withSession` recovers any transport panic as that device's error; `newSession` builds the driver once so a bad definition fails validation. Sessions force `BatchMode=yes` (key/agent auth only, never a password prompt). The key file goes to OpenSSH as `-i` (never through scrapligo's key option, which reads and parses the key and rejects passphrase-protected ones); `newSession` only expands `~` and stats the key and `--ssh-config` files. Without `--ssh-config` it passes `-F /etc/ssh/ssh_config` when that is a regular file (`systemSSHConfig`; tests override it), falls back to no config only when it is missing, and fails the run on any other stat error (`regularFile`), because scrapligo's default `-F /dev/null` would skip the system config and the policy it includes; `~/.ssh/config` stays opt-in. With `-F` OpenSSH reads that file as a user config, so relative `Include` paths would resolve under `~/.ssh`; `checkSystemConfig` (`sshconfig.go`) walks every `Include` and rejects the run unless each path is absolute and literal. scrapligo passes the host as the first `ssh` argument, so `checkArg` rejects a host or username that starts with `-` or contains whitespace or control characters, and the timeout must be at least 1s because scrapligo truncates it to whole seconds. `TestOpenArgs` pins the argv passed to `ssh`, including strict host key checking by default. `RunCommands` reports a command the device rejected by the matched failure string only (`commandFailed`), never scrapligo's `OperationError`, whose message embeds the full output.

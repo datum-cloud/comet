@@ -1,0 +1,240 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: activationjournals.comet.datumapis.com
+spec:
+  group: comet.datumapis.com
+  names:
+    categories:
+    - comet
+    kind: ActivationJournal
+    listKind: ActivationJournalList
+    plural: activationjournals
+    shortNames:
+    - ajournal
+    singular: activationjournal
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.networkElementRef.name
+      name: ELEMENT
+      type: string
+    - jsonPath: .spec.highWater
+      name: HIGH-WATER
+      type: integer
+    - jsonPath: .spec.committed.revision
+      name: COMMITTED
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ActivationJournal is the agent's record of one element's activations,
+          bound to a deployment UID and a cluster. It records accepted, applied,
+          committed and recovered epochs, so a restarted or failed-over agent never
+          re-applies a spent epoch and can finish a pending recovery.
+
+          Only the agent writes it. The agent records the Accepted stage with an
+          optimistic-concurrency update before it sends a Set, so two agent
+          replicas can never both act on one epoch. It is named after the element.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ActivationJournalSpec is the journal's content.
+            properties:
+              clusterID:
+                description: ClusterID is the cluster the journal is bound to.
+                maxLength: 36
+                minLength: 1
+                type: string
+              committed:
+                description: |-
+                  Committed is the last epoch committed on the element: the revision
+                  the agent compares the element with after a restart or a drift.
+                properties:
+                  activationDependencyDigest:
+                    description: ActivationDependencyDigest is the revision's digest.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  committedAt:
+                    description: CommittedAt is when the epoch was committed.
+                    format: date-time
+                    type: string
+                  epoch:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  renderedDigest:
+                    description: RenderedDigest is the digest of the SetRequest that
+                      was applied.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  revision:
+                    description: Revision is the committed ConfigRevision.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - activationDependencyDigest
+                - committedAt
+                - epoch
+                - renderedDigest
+                - revision
+                type: object
+              deploymentUID:
+                description: |-
+                  DeploymentUID is the ConfigDeployment UID the journal is bound to. It
+                  changes only when the deployment's spec.rebind names this UID.
+                maxLength: 36
+                minLength: 1
+                type: string
+              epochs:
+                description: Epochs are the most recent epochs and their last stage.
+                items:
+                  description: JournalEpoch is one epoch's journal entry.
+                  properties:
+                    activationDependencyDigest:
+                      description: ActivationDependencyDigest is the revision's digest.
+                      pattern: ^[0-9a-f]{64}$
+                      type: string
+                    authorizationRef:
+                      description: AuthorizationRef is the ReleaseAuthorization the
+                        epoch ran under.
+                      properties:
+                        name:
+                          description: Name is the object's name.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        uid:
+                          description: UID is the object's UID.
+                          maxLength: 36
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      - uid
+                      type: object
+                    detail:
+                      description: Detail explains a failure.
+                      maxLength: 1024
+                      type: string
+                    epoch:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    recoveryTarget:
+                      description: RecoveryTarget is the revision the epoch may recover
+                        to.
+                      maxLength: 253
+                      type: string
+                    renderedDigest:
+                      description: RenderedDigest is the digest of the SetRequest
+                        the agent rendered.
+                      pattern: ^([0-9a-f]{64})?$
+                      type: string
+                    revision:
+                      description: Revision is the epoch's ConfigRevision.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    stage:
+                      description: Stage is the epoch's last journaled stage.
+                      enum:
+                      - Accepted
+                      - Applied
+                      - ApplyFailed
+                      - Committed
+                      - Recovered
+                      - Degraded
+                      type: string
+                    updatedAt:
+                      description: UpdatedAt is when the stage was recorded.
+                      format: date-time
+                      type: string
+                  required:
+                  - activationDependencyDigest
+                  - epoch
+                  - revision
+                  - stage
+                  - updatedAt
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - epoch
+                x-kubernetes-list-type: map
+              highWater:
+                description: HighWater is the highest epoch the journal accepted.
+                  It never falls.
+                format: int64
+                maximum: 9007199254740991
+                minimum: 0
+                type: integer
+              networkElementRef:
+                description: |-
+                  NetworkElementRef is the element this journal records, by name and
+                  UID.
+                properties:
+                  name:
+                    description: Name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID is the object's UID.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+            required:
+            - clusterID
+            - deploymentUID
+            - highWater
+            - networkElementRef
+            type: object
+            x-kubernetes-validations:
+            - message: no journaled epoch is above the high-water mark
+              rule: '!has(self.epochs) || self.epochs.all(e, e.epoch <= self.highWater)'
+            - message: the committed epoch is not above the high-water mark
+              rule: '!has(self.committed) || self.committed.epoch <= self.highWater'
+            - message: networkElementRef is immutable
+              rule: self.networkElementRef == oldSelf.networkElementRef
+            - message: clusterID is immutable
+              rule: self.clusterID == oldSelf.clusterID
+            - message: the high-water mark never falls
+              rule: self.highWater >= oldSelf.highWater
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: a journal is named after its network element
+          rule: self.metadata.name == self.spec.networkElementRef.name
+    served: true
+    storage: true
+    subresources: {}

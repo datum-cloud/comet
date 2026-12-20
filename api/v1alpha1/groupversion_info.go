@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package v1alpha1 holds the v1alpha1 version of the comet.datumapis.com API
-// group. It has no kinds yet.
+// group. Each kind's file registers it with SchemeBuilder from its own init.
 //
 // +kubebuilder:object:generate=true
 // +groupName=comet.datumapis.com

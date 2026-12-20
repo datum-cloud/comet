@@ -1,0 +1,680 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: configdeployments.comet.datumapis.com
+spec:
+  group: comet.datumapis.com
+  names:
+    categories:
+    - comet
+    kind: ConfigDeployment
+    listKind: ConfigDeploymentList
+    plural: configdeployments
+    shortNames:
+    - cdep
+    singular: configdeployment
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.networkElementRef.name
+      name: ELEMENT
+      type: string
+    - jsonPath: .spec.source
+      name: SOURCE
+      type: string
+    - jsonPath: .spec.paused
+      name: PAUSED
+      type: boolean
+    - jsonPath: .spec.activeRevisionRef.name
+      name: ACTIVE
+      type: string
+    - jsonPath: .spec.activationEpoch
+      name: EPOCH
+      type: integer
+    - jsonPath: .status.appliedRevision
+      name: APPLIED
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ConfigDeployment is the single activation point of one network element:
+          the revision the agent stages and the revision it applies.
+
+          The controller creates a deployment only for an element that has an
+          Enrollment, and is the only writer of its spec. It copies source,
+          sourceHandoff, paused and rebind from the element's Enrollment, and
+          promotes a revision by raising the activation epoch together with the
+          active revision, its digests, the release it is promoted under, the
+          activation settings and the recovery target, in one update. The agent
+          writes its status. It is named after the element and created at epoch
+          zero.
+
+          Admission checks the shape of a promotion, not that its authorization
+          exists and covers this deployment, revision and digest: the rollout
+          manager checks that before writing, and the agent again before applying.
+
+          The agent binds its journal to the deployment's UID. Deleting and
+          recreating a deployment does not reset its epochs: the agent refuses the
+          new UID with RecoveryConflict until spec.rebind names the old one.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ConfigDeploymentSpec is what the controller asks of the agent for one
+              element.
+
+              Rules that hold on every write:
+              Transition rules:
+            properties:
+              activation:
+                description: |-
+                  Activation holds the settings the agent applies the active epoch
+                  with, copied from the element's rollout policy at promotion so the
+                  agent needs nothing else.
+                properties:
+                  applyTimeoutSeconds:
+                    description: ApplyTimeoutSeconds bounds one Set.
+                    format: int32
+                    maximum: 900
+                    minimum: 5
+                    type: integer
+                  requiredInterfaces:
+                    description: |-
+                      RequiredInterfaces are the interface names that must be oper-up for
+                      the activation to count as healthy.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: set
+                  requiredPeers:
+                    description: |-
+                      RequiredPeers are the peer addresses that must reach Established for
+                      the activation to count as healthy.
+                    items:
+                      maxLength: 45
+                      type: string
+                    maxItems: 128
+                    type: array
+                    x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: required peers are IP addresses
+                      rule: self.all(a, isIP(a))
+                  stabilizationSeconds:
+                    description: |-
+                      StabilizationSeconds is how long an applied revision must stay
+                      healthy before the agent commits it.
+                    format: int32
+                    maximum: 3600
+                    minimum: 0
+                    type: integer
+                required:
+                - applyTimeoutSeconds
+                - stabilizationSeconds
+                type: object
+              activationDependencyDigest:
+                description: |-
+                  ActivationDependencyDigest is the active revision's digest, so the
+                  agent never applies a revision that differs from the one promoted.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              activationEpoch:
+                description: |-
+                  ActivationEpoch numbers promotions. It rises by one with each new
+                  active revision, and a retry of the same revision is a new epoch.
+                format: int64
+                maximum: 9007199254740991
+                minimum: 0
+                type: integer
+              activeRevisionRef:
+                description: |-
+                  ActiveRevisionRef is the revision the agent applies at
+                  activationEpoch.
+                properties:
+                  name:
+                    description: Name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              authorizationRef:
+                description: |-
+                  AuthorizationRef is the ReleaseAuthorization the active epoch was
+                  promoted under.
+                properties:
+                  name:
+                    description: Name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID is the object's UID.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+              candidateRevisionRef:
+                description: |-
+                  CandidateRevisionRef is the revision the agent stages and diffs
+                  without applying.
+                properties:
+                  name:
+                    description: Name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              networkElementRef:
+                description: |-
+                  NetworkElementRef is the NetworkElement this deployment activates,
+                  by name and UID.
+                properties:
+                  name:
+                    description: Name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID is the object's UID.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+              paused:
+                description: |-
+                  Paused stops staging, activation and drift restore for this element,
+                  copied from the element's Enrollment. The agent keeps running what it
+                  has.
+                type: boolean
+              rebind:
+                description: |-
+                  Rebind lets the agent accept this deployment although its journal is
+                  bound to another deployment UID, copied from the element's
+                  Enrollment.
+                properties:
+                  approvedAt:
+                    description: ApprovedAt is when.
+                    format: date-time
+                    type: string
+                  approvedBy:
+                    description: ApprovedBy is who confirmed the old deployment is
+                      gone for good.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  fromDeploymentUID:
+                    description: |-
+                      FromDeploymentUID is the deployment UID the agent's journal is bound
+                      to. The agent rebinds only when it matches.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - approvedAt
+                - approvedBy
+                - fromDeploymentUID
+                type: object
+              recovery:
+                description: |-
+                  Recovery is what the agent may restore, and what it must never
+                  restore, if this activation fails. It changes only with the epoch.
+                properties:
+                  retired:
+                    description: |-
+                      Retired means the element is decommissioned; no revision may be
+                      restored. It is set with the element's last promotion and cannot be
+                      cleared.
+                    type: boolean
+                  revokedPrefixes:
+                    description: |-
+                      RevokedPrefixes are prefixes no recovery target may originate. They
+                      can be added, never removed.
+                    items:
+                      maxLength: 43
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: revoked prefixes are prefixes
+                      rule: self.all(p, isCIDR(p))
+                  targetDependencyDigest:
+                    description: TargetDependencyDigest is the recovery target's digest.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  targetRevisionRef:
+                    description: |-
+                      TargetRevisionRef is the revision the agent restores on a confirmed
+                      failure of this activation. Unset means no rollback: the agent
+                      reports NoEligibleRecovery.
+                    properties:
+                      name:
+                        description: Name is the object's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: a recovery target names its digest
+                  rule: has(self.targetRevisionRef) == has(self.targetDependencyDigest)
+                - message: the recovery target's name carries its digest
+                  rule: '!has(self.targetRevisionRef) || !has(self.targetDependencyDigest)
+                    || self.targetRevisionRef.name.endsWith(''-'' + self.targetDependencyDigest.substring(0,
+                    10))'
+              renderedDigest:
+                description: |-
+                  RenderedDigest is the SHA-256, in hex, of the canonical gNMI
+                  SetRequest the agent rendered at staging. The agent recomputes it
+                  before applying and refuses a mismatch.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              source:
+                default: Baseline
+                description: |-
+                  Source is the writer of the element's owned paths, copied from the
+                  element's Enrollment. An element moves from Baseline through Shadow
+                  to Managed, and leaves Managed only for Baseline with sourceHandoff.
+                enum:
+                - Baseline
+                - Shadow
+                - Managed
+                type: string
+              sourceHandoff:
+                description: |-
+                  SourceHandoff names the baseline the element returns to when it
+                  leaves Managed, copied from the element's Enrollment.
+                properties:
+                  baselineTag:
+                    description: |-
+                      BaselineTag names the baseline config that becomes the source again
+                      the next time it is loaded.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - baselineTag
+                type: object
+            required:
+            - activationEpoch
+            - networkElementRef
+            type: object
+            x-kubernetes-validations:
+            - message: the active revision and its digests are set together
+              rule: has(self.activeRevisionRef) == has(self.activationDependencyDigest)
+                && has(self.activeRevisionRef) == has(self.renderedDigest)
+            - message: an epoch above zero names the active revision, its authorization
+                and its activation settings; epoch zero has no active revision
+              rule: 'self.activationEpoch == 0 ? !has(self.activeRevisionRef) : (has(self.activeRevisionRef)
+                && has(self.authorizationRef) && has(self.activation))'
+            - message: the active revision's name carries its digest
+              rule: '!has(self.activeRevisionRef) || !has(self.activationDependencyDigest)
+                || self.activeRevisionRef.name.endsWith(''-'' + self.activationDependencyDigest.substring(0,
+                10))'
+            - message: sourceHandoff applies only to the Baseline source
+              rule: '!has(self.sourceHandoff) || self.source == ''Baseline'''
+            - message: the recovery target is not the revision it recovers from
+              rule: '!has(self.recovery) || !has(self.recovery.targetRevisionRef)
+                || !has(self.activeRevisionRef) || self.recovery.targetRevisionRef.name
+                != self.activeRevisionRef.name'
+            - message: a deployment is created at epoch zero
+              optionalOldSelf: true
+              rule: oldSelf.hasValue() || self.activationEpoch == 0
+            - message: networkElementRef is immutable
+              rule: self.networkElementRef == oldSelf.networkElementRef
+            - message: activationEpoch rises by one per promotion
+              rule: self.activationEpoch == oldSelf.activationEpoch || self.activationEpoch
+                == oldSelf.activationEpoch + 1
+            - message: the active revision and its digests change only with a new
+                epoch
+              rule: 'self.activationEpoch != oldSelf.activationEpoch || (has(self.activeRevisionRef)
+                ? (has(oldSelf.activeRevisionRef) && self.activeRevisionRef == oldSelf.activeRevisionRef
+                && self.activationDependencyDigest == oldSelf.activationDependencyDigest
+                && self.renderedDigest == oldSelf.renderedDigest) : !has(oldSelf.activeRevisionRef))'
+            - message: authorizationRef changes only with a new epoch
+              rule: 'self.activationEpoch != oldSelf.activationEpoch || (has(self.authorizationRef)
+                ? (has(oldSelf.authorizationRef) && self.authorizationRef == oldSelf.authorizationRef)
+                : !has(oldSelf.authorizationRef))'
+            - message: activation changes only with a new epoch
+              rule: 'self.activationEpoch != oldSelf.activationEpoch || (has(self.activation)
+                ? (has(oldSelf.activation) && self.activation == oldSelf.activation)
+                : !has(oldSelf.activation))'
+            - message: recovery changes only with a new epoch
+              rule: 'self.activationEpoch != oldSelf.activationEpoch || (has(self.recovery)
+                ? (has(oldSelf.recovery) && self.recovery == oldSelf.recovery) : !has(oldSelf.recovery))'
+            - message: a promotion needs a deployment already on the Managed source
+                and not paused
+              rule: self.activationEpoch == oldSelf.activationEpoch || (oldSelf.source
+                == 'Managed' && self.source == 'Managed' && !(has(self.paused) &&
+                self.paused))
+            - message: a retired element is not promoted after its retiring epoch
+              rule: self.activationEpoch == oldSelf.activationEpoch || !has(oldSelf.recovery)
+                || !has(oldSelf.recovery.retired) || !oldSelf.recovery.retired
+            - message: an element reaches Managed only through Shadow
+              rule: oldSelf.source != 'Baseline' || self.source != 'Managed'
+            - message: an element leaves Managed only for Baseline, naming the baseline
+                in sourceHandoff
+              rule: oldSelf.source != 'Managed' || self.source == 'Managed' || (self.source
+                == 'Baseline' && has(self.sourceHandoff))
+            - message: revoked prefixes stay revoked
+              rule: '!has(oldSelf.recovery) || !has(oldSelf.recovery.revokedPrefixes)
+                || (has(self.recovery) && has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p,
+                p in self.recovery.revokedPrefixes))'
+          status:
+            description: ConfigDeploymentStatus is what the agent observed.
+            properties:
+              agentVersion:
+                description: AgentVersion is the reporting agent's build.
+                maxLength: 64
+                type: string
+              appliedDigest:
+                description: AppliedDigest is that revision's activation dependency
+                  digest.
+                pattern: ^([0-9a-f]{64})?$
+                type: string
+              appliedEpoch:
+                description: AppliedEpoch is the last epoch the agent committed.
+                format: int64
+                type: integer
+              appliedRenderedDigest:
+                description: AppliedRenderedDigest is the rendered digest the agent
+                  applied.
+                pattern: ^([0-9a-f]{64})?$
+                type: string
+              appliedRevision:
+                description: AppliedRevision is the revision of the last committed
+                  epoch.
+                maxLength: 253
+                type: string
+              boundDeploymentUID:
+                description: |-
+                  BoundDeploymentUID is the deployment UID the agent's journal is bound
+                  to; a UID here other than the object's own is a RecoveryConflict.
+                maxLength: 36
+                type: string
+              clusterID:
+                description: ClusterID is the cluster the agent's journal is bound
+                  to.
+                maxLength: 36
+                type: string
+              conditions:
+                description: |-
+                  Conditions are Accepted, Staged, Programmed, Ready, Degraded,
+                  Drifted, RecoveryConflict and RequiresAgentRecovery.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              drift:
+                description: Drift reports a change on an owned path the agent did
+                  not make.
+                properties:
+                  detectedAt:
+                    description: DetectedAt is when the agent first saw the drift.
+                    format: date-time
+                    type: string
+                  diff:
+                    description: |-
+                      Diff is the redacted diff against the committed revision, truncated
+                      at 64 KiB.
+                    maxLength: 65536
+                    type: string
+                  diffTruncated:
+                    description: DiffTruncated is true when Diff was cut short.
+                    type: boolean
+                  paths:
+                    description: Paths are the owned paths that differ from the committed
+                      revision.
+                    items:
+                      maxLength: 1024
+                      type: string
+                    maxItems: 512
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - detectedAt
+                type: object
+              effectiveSource:
+                description: EffectiveSource is the source the agent is actually honoring.
+                enum:
+                - Baseline
+                - Shadow
+                - Managed
+                type: string
+              epochs:
+                description: |-
+                  Epochs reports the journal's last stage for the most recent epochs,
+                  newest first, so the rollout manager knows a failed epoch is spent.
+                items:
+                  description: EpochStatus is one epoch's journaled outcome.
+                  properties:
+                    detail:
+                      description: Detail explains a failure.
+                      maxLength: 1024
+                      type: string
+                    epoch:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    recoveryTarget:
+                      description: RecoveryTarget is the recovery target journaled
+                        with the epoch.
+                      maxLength: 253
+                      type: string
+                    revision:
+                      maxLength: 253
+                      type: string
+                    stage:
+                      description: ActivationStage is the last journaled stage of
+                        an epoch.
+                      enum:
+                      - Accepted
+                      - Applied
+                      - ApplyFailed
+                      - Committed
+                      - Recovered
+                      - Degraded
+                      type: string
+                  required:
+                  - epoch
+                  - revision
+                  - stage
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - epoch
+                x-kubernetes-list-type: map
+              heartbeatTime:
+                description: HeartbeatTime is the agent's last report.
+                format: date-time
+                type: string
+              journalHighWater:
+                description: |-
+                  JournalHighWater is the highest epoch the agent's journal accepted
+                  for this deployment UID.
+                format: int64
+                type: integer
+              observedGeneration:
+                description: ObservedGeneration is the spec generation the agent acted
+                  on.
+                format: int64
+                type: integer
+              staged:
+                description: |-
+                  Staged reports the candidate the agent rendered and diffed without
+                  applying.
+                properties:
+                  class:
+                    description: Class classifies what applying it would disturb.
+                    enum:
+                    - NoChange
+                    - NonDisruptive
+                    - SessionReset
+                    - InterfaceFlap
+                    - Disruptive
+                    type: string
+                  diff:
+                    description: Diff is the redacted diff, truncated at 64 KiB.
+                    maxLength: 65536
+                    type: string
+                  diffTruncated:
+                    description: DiffTruncated is true when Diff was cut short.
+                    type: boolean
+                  digest:
+                    description: Digest is its activation dependency digest.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  paths:
+                    description: Paths summarizes the change per owned path.
+                    items:
+                      description: StagedPath is the change to one owned path.
+                      properties:
+                        class:
+                          description: Class classifies the change at this path.
+                          enum:
+                          - NoChange
+                          - NonDisruptive
+                          - SessionReset
+                          - InterfaceFlap
+                          - Disruptive
+                          type: string
+                        path:
+                          description: Path is the owned path, in gNMI path string
+                            form.
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                      required:
+                      - class
+                      - path
+                      type: object
+                    maxItems: 512
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - path
+                    x-kubernetes-list-type: map
+                  renderedDigest:
+                    description: |-
+                      RenderedDigest is the SHA-256, in hex, of the canonical gNMI
+                      SetRequest the agent rendered.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  revision:
+                    description: Revision is the candidate's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  validatedAt:
+                    description: ValidatedAt is when the agent staged it.
+                    format: date-time
+                    type: string
+                required:
+                - class
+                - digest
+                - renderedDigest
+                - revision
+                - validatedAt
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: a deployment is named after its network element
+          rule: self.metadata.name == self.spec.networkElementRef.name
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -65,6 +65,7 @@ flowchart LR
     rev["ConfigRevision<br/>(immutable)"]
     dep["ConfigDeployment<br/>(one per element)"]
     auth["ReleaseAuthorization"]
+    enr["Enrollment"]
     agent["comet-agent<br/>sole holder of element credentials"]
     prov["comet-provider-name<br/>private image · no egress · no Secrets"]
     inv["comet-inventory-fleet<br/>(optional)"]
@@ -72,6 +73,7 @@ flowchart LR
     inv --> ne --> ctrl
     intent --> ctrl --> rev
     auth --> ctrl --> dep
+    enr --> ctrl
     dep <--> agent
     rev --> agent
     agent -- "gRPC: compile · import · normalize" --> prov
@@ -81,6 +83,7 @@ flowchart LR
   fabric["Galactic FabricTopology<br/>(unchanged)"] -- "read only" --> module
   flux["Flux · per-cluster bundle"] --> intent
   flux --> auth
+  flux --> enr
   agent == "gNMI over mTLS<br/>Get · Set · Subscribe" ==> dev["Site network elements"]
 ```
 
@@ -126,13 +129,14 @@ A **network element** is anything that forwards traffic and speaks gNMI with a p
 | `BGPNetwork` | `bgpnet` | locally originated prefixes | Intent | deployment repo |
 | `StaticRoute` | `sroute` | `protocols/static-routes` | Intent | deployment repo |
 | `ConfigRevision` | `crev` | | Rollout | Controller |
-| `ConfigDeployment` | `cdep` | | Rollout | Controller (spec), agent (status) |
+| `ConfigDeployment` | `cdep` | | Rollout | Controller (spec, partly copied from the element's `Enrollment`), agent (status) |
 | `ActivationJournal` | `ajournal` | | Rollout | Agent |
 | `RolloutPolicy` | `rpol` | | Rollout | deployment repo |
-| `ReleaseAuthorization` | `relauth` | | Rollout | deployment repo |
+| `ReleaseAuthorization` | `relauth` | | Rollout | deployment repo (spec), controller (status) |
+| `Enrollment` | `enroll` | | Rollout | deployment repo (spec), controller (status) |
 | `ConfigFragment` | `cfrag` | | Reserved (see [Intent](#intent)) | deployment repo |
 
-There are 18 kinds and one reserved name. None of their names or short names is used by Galactic, network-services-operator or Fleet.
+There are 19 kinds and one reserved name. None of their names or short names is used by Galactic, network-services-operator or Fleet. `ConfigFragment` is reserved only: comet defines no CRD for it, and the name check keeps its kind and short name free.
 
 **Writers.** Every object records its writer in `metadata.labels["comet.datumapis.com/managed-by"]`. The label protects an object only because admission ties each value to one identity:
 
@@ -261,8 +265,9 @@ These follow the fabric kinds field for field wherever the semantics match.
 | Kind | Modeled on | Differences |
 |---|---|---|
 | `ConfigRevision` | `FabricRouterRevision` | The target is a `NetworkElement` (name, UID, serial). `configuration` holds the resolved typed specs of every intent object for the element, which contain no secret fields. It has no rendered digest, because the controller cannot render |
-| `ConfigDeployment` | `FabricRouterDeployment` | `source` is `Baseline`, `Shadow` or `Managed`. No `fence`, since an element does not move. Adds `activation.requiredInterfaces` next to `requiredPeers`, and `paused` |
+| `ConfigDeployment` | `FabricRouterDeployment` | `source` is `Baseline`, `Shadow` or `Managed`. No `fence`, since an element does not move. Adds `activation.requiredInterfaces` next to `requiredPeers`, and `paused`, which replaces `suspended`. `source`, `sourceHandoff`, `paused` and `rebind` are copied from the element's `Enrollment` |
 | `RolloutPolicy` | `FabricRolloutPolicy` | Adds `driftAction` (`Report` or `Restore`, default `Report`) and `requiredInterfaces` |
+| `Enrollment` | (none) | The operator's intent for one element: `source`, `sourceHandoff`, `paused`, `rebind` and `rolloutPolicyRef`. See [Enrolling an element](#enrolling-an-element) |
 | `ReleaseAuthorization` | `FabricReleaseAuthorization` | `Release`, `EmergencyWithdrawal` or `DriftRestore`, a release ID and sequence, and deployment, revision and digest targets. At most one `Release` or `EmergencyWithdrawal` is outstanding per installation. A `DriftRestore` is standing and is described under [Drift](#drift) |
 
 **Naming and digests.**
@@ -456,7 +461,7 @@ sequenceDiagram
 - **Change class.** The core classifies the staged diff from the provider's declared table, as `NoChange`, `NonDisruptive` (descriptions, policy edits that soft-reconfigure), `SessionReset` (peer ASN, address, auth), `InterfaceFlap` (MTU, LAG membership, IP) or `Disruptive`. Authors see the class before a release is cut. A rollout policy can require releases containing `InterfaceFlap` or worse to name each failure domain explicitly.
 - **Health.** Every required peer `ESTABLISHED`, every required interface oper-up, and no change on an owned path other than the one the agent made, all held for `stabilizationSeconds`. A newly added peer is not required until it has been `ESTABLISHED` once, so adding one end of a session does not fail while the other end does not exist yet. These signals come from `Subscribe` streams. The only timers are the stabilization window and the apply timeout.
 - **Recovery** restores a named revision, not a snapshot. Every revision of an element owns the same subtrees, including every interface, and each is replaced wholesale, so applying the recovery revision restores them exactly: a port the failed revision configured returns to the unused-port config, and a logical interface it added is removed. Where a commit-confirmed commit is still pending, the element refuses any other `Set` with `FAILED_PRECONDITION`, so the agent first sends the extension's cancel action, which restores the previous config itself. In every case the agent then reads the owned paths, sends `Set rev-a` only if they differ, and records `Recovered` only once a read matches `rev-a`. A recovery whose read does not match leaves the deployment `Degraded` with reason `RecoveryUnverified`. `revokedPrefixes` carries over from fabric, so a rollback can never re-originate a withdrawn prefix.
-- **Pausing.** `ConfigDeployment.spec.paused` stops staging, activation and drift restore for one element. It is the switch an operator uses during hands-on work.
+- **Pausing.** `ConfigDeployment.spec.paused` stops staging, activation and drift restore for one element. It is the switch an operator uses during hands-on work, set through the element's `Enrollment`.
 
 ### Failure domains: one at a time, all or nothing
 
@@ -488,7 +493,7 @@ Where commit-confirmed is not available, the deployment records `RequiresAgentRe
 
 ## Enrolling an element
 
-1. **Baseline.** An element running its baseline config has a `NetworkElement` and a deployment with `source: Baseline`. The agent only reads: it verifies identity and out-of-band management, records capabilities and subscribes to owned paths.
+1. **Baseline.** An element running its baseline config has a `NetworkElement`, an `Enrollment` and a deployment with `source: Baseline`. The agent only reads: it verifies identity and out-of-band management, records capabilities and subscribes to owned paths.
 2. **Import.** `comet element import <element>` reads the owned paths with gNMI `Get` and writes the typed resources. Any leaf the platform's conformance matrix does not cover is refused by name, so nothing is lost silently.
 3. **Shadow.** The controller resolves a revision from the imported resources. The agent stages it and reports the diff while applying nothing. Enrollment requires a `NoChange` diff.
 4. **Managed.** The first release promotes that `NoChange` revision, which leaves the element unchanged and gives the journal its first committed epoch and a recovery target. Only after that are real changes promoted.
@@ -496,6 +501,15 @@ Where commit-confirmed is not available, the deployment records `RequiresAgentRe
 **Import keeps everything under an owned path.** Every definition found there becomes its own object, whether or not anything references it: a policy, prefix set or peer group that no neighbor uses is imported too. The same holds for interfaces: every logical interface, and every physical port whose config differs from the unused-port config, becomes an `Interface`. Without that, the first `replace` would delete or reset it and the first promotion could not be `NoChange`. The operator removes unused definitions afterwards, as ordinary reviewed changes.
 
 The way back is to set `source: Baseline` with a `sourceHandoff` naming the baseline tag. The agent stops writing, and the baseline becomes the source again the next time it is loaded.
+
+**Who enrolls an element.** The operator's intent and the rollout manager's promotions live on separate objects, so each object keeps one `managed-by` writer:
+
+- **`Enrollment`**, one per element and named after it, is written by the deployment repo. Its spec holds `source`, `sourceHandoff`, `paused`, `rebind` and `rolloutPolicyRef`. The controller writes its status.
+- **`ConfigDeployment`** has one spec writer, the controller. It creates the deployment only when an `Enrollment` exists, copies `source`, `sourceHandoff`, `paused` and `rebind` into it, and writes every promotion field itself. The agent writes its status.
+- **Moving to `Managed`.** The controller moves the deployment from `Shadow` to `Managed` only once the agent has staged a `NoChange` revision. Until then the `Enrollment` reports `Accepted=False` with reason `AwaitingNoChange`. The schemas of both kinds refuse a jump from `Baseline` to `Managed`, and a move out of `Managed` to anything but `Baseline` with `sourceHandoff`.
+- **Deleting an `Enrollment`** pauses the deployment. The controller never deletes a deployment, since the agent's journal is bound to its UID.
+
+Every enrollment step and every pause is therefore a reviewed change in the deployment repo, like a release. None of them pushes config on its own: `Managed` only allows a release to promote, and `Baseline` and `paused` stop writes. A pause takes effect after Flux applies it, so an operator commits it before starting hands-on work.
 
 ## State and recovery
 
@@ -523,7 +537,7 @@ A restore still respects pausing, the failure-domain budget and the health check
 - Changes outside owned paths are not watched.
 - `comet element diff <element>` runs the same comparison from a workstation.
 
-**Keeping a hands-on change.** An operator who changes an owned path during an incident pauses the deployment, makes the change, then runs `comet element import` to turn the element's state into an intent change for review. Once that is released the deployment is unpaused.
+**Keeping a hands-on change.** An operator who changes an owned path during an incident pauses the element's `Enrollment`, makes the change, then runs `comet element import` to turn the element's state into an intent change for review. Once that is released the `Enrollment` is unpaused.
 
 ## Galactic integration
 
@@ -566,7 +580,7 @@ No CRD moves. comet adds network element kinds, and Galactic keeps its own.
 
 | Stays in Galactic | New in comet | Untouched |
 |---|---|---|
-| `BGPRouter`, `BGPPeer` and the policy kinds, `FabricEndpoint` and `FabricTopology`, and the fabric revision, deployment and release kinds. They model FRR on Galactic nodes | The 18 kinds above. They model network elements | network-services-operator's Networks, Network Contexts and Subnets, which are tenant-facing |
+| `BGPRouter`, `BGPPeer` and the policy kinds, `FabricEndpoint` and `FabricTopology`, and the fabric revision, deployment and release kinds. They model FRR on Galactic nodes | The 19 kinds above. They model network elements | network-services-operator's Networks, Network Contexts and Subnets, which are tenant-facing |
 
 BGP is therefore modeled twice. The kind names differ (`BGPPeer` and `BGPNeighbor`), so `kubectl get` never resolves one system's name to the other's objects. Galactic does not adopt comet's BGP kinds, for three reasons:
 
@@ -584,7 +598,7 @@ BGP is therefore modeled twice. The kind names differ (`BGPPeer` and `BGPNeighbo
 - **Secrets.** The only secrets are the agent's own credentials for reaching elements. Intent, revisions, status and events contain none, because the design models no BGP session authentication. Leaving it out keeps secret handling out of revisions, digests, providers and recovery. Adding it needs two things designed and security-reviewed first: how a provider renders a key a platform wants in its own encoded form without seeing the secret, and a keyed digest that proves the same secret was staged and applied.
 - **Providers** have no egress, no RBAC and no Secrets.
 - **Audit.** Every promotion, apply, recovery and drift restore is an event tied to its authorization and epoch.
-- **Who can release.** `ReleaseAuthorization` and `RolloutPolicy` reach the cluster only through the deployment repo's reviewed Git path.
+- **Who can release.** `ReleaseAuthorization`, `RolloutPolicy` and `Enrollment` reach the cluster only through the deployment repo's reviewed Git path.
 - **Writer labels.** Admission ties each `managed-by` value to one identity (see [API](#api)), so a writer cannot create or take over another writer's objects.
 - **The Fleet sync's credential.** The central sync holds one credential per site cluster, each issued in and revocable by that cluster. Its RBAC allows only `NetworkElement` objects and their status in `comet-system`, and no Secrets. Admission further limits it to objects labeled `managed-by: fleet-sync`, to the fields the sync owns, and to elements whose `spec.site` is that cluster's site. It cannot write `spec.reach`, bindings, intent, deployments or authorizations, so a compromised sync cannot push config. What it can do is mark elements `Decommissioning`, change a serial so the agent refuses the element, or regroup failure domains. The first two only stop activations. A failure-domain change shows as a field change on the `NetworkElement`, and the rollout manager refuses to start a domain whose membership changed since its revisions were staged.
 
@@ -598,7 +612,7 @@ One installation per cluster that can reach a site's element management network.
 
 | Workload | Shape | Access |
 |---|---|---|
-| `comet-controller` | Deployment, 2 replicas, leader-elected | No element credentials or network access. Reads intent and elements, writes revisions, deployment specs, resolved bindings and release status |
+| `comet-controller` | Deployment, 2 replicas, leader-elected | No element credentials or network access. Reads intent, elements and enrollments, writes revisions, deployment specs, resolved bindings, enrollment status and release status |
 | `comet-agent` | Deployment, 2 replicas, leader-elected, one active | Runs only on nodes that reach the management network. Egress only to the management prefixes on the gNMI port and to provider Services. Reads revisions, deployment specs and its credential Secrets. Writes element status, deployment status and journals |
 | `comet-provider-<name>` | Deployment, 2 replicas, stateless | From the private repository, pinned by digest. No RBAC, no Secrets, all egress denied. Only the agent may connect |
 | `comet-inventory-fleet` | Deployment, 2 replicas, leader-elected, optional. Runs once, centrally, not in site clusters | Reads Fleet's inventory kinds. Writes `NetworkElement` to each site cluster with a per-cluster credential limited as described under [Security](#security) |
@@ -607,7 +621,7 @@ One installation per cluster that can reach a site's element management network.
 **From the deployment repo, per cluster.**
 
 - Flux Kustomizations install the OCI bundle per cluster, and a site opts in explicitly.
-- Each site's directory holds its `Platform`s, `NetworkElementBinding`s, the device-type-to-platform table, intent, rollout policy and release authorizations, plus the provider Deployments with their pinned private images. That repository is private, so naming vendors there is fine.
+- Each site's directory holds its `Platform`s, `NetworkElementBinding`s, the device-type-to-platform table, intent, enrollments, rollout policy and release authorizations, plus the provider Deployments with their pinned private images. That repository is private, so naming vendors there is fine.
 - Where Galactic runs, each element's `FabricEndpoint` record joins the node records in the site's Galactic topology, annotated with its `NetworkElement`.
 - Client certificates come through the cluster's secret delivery, never through Git.
 - A check in the deployment repo enforces that each element serial and management address appears in exactly one cluster. Admission cannot see across clusters, and two agents managing one element would fight.

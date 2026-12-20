@@ -1,0 +1,438 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: releaseauthorizations.comet.datumapis.com
+spec:
+  group: comet.datumapis.com
+  names:
+    categories:
+    - comet
+    kind: ReleaseAuthorization
+    listKind: ReleaseAuthorizationList
+    plural: releaseauthorizations
+    shortNames:
+    - relauth
+    singular: releaseauthorization
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: TYPE
+      type: string
+    - jsonPath: .spec.releaseID
+      name: RELEASE
+      type: string
+    - jsonPath: .spec.sequence
+      name: SEQUENCE
+      type: integer
+    - jsonPath: .status.phase
+      name: PHASE
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ReleaseAuthorization permits the rollout manager to promote named
+          revisions, or, as a DriftRestore, to reactivate committed ones. Its spec
+          is immutable. At most one Release or EmergencyWithdrawal is outstanding
+          per installation, and sequences only rise; the controller enforces that.
+          It reaches the cluster only through the deployment repo.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ReleaseAuthorizationSpec is what a release permits.
+            properties:
+              deploymentSelector:
+                description: |-
+                  DeploymentSelector selects the deployments a DriftRestore covers.
+                  Only a DriftRestore has one.
+                properties:
+                  labelSelector:
+                    description: LabelSelector selects ConfigDeployments by label.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  names:
+                    description: Names are ConfigDeployment names.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 256
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+                x-kubernetes-validations:
+                - message: select deployments by names or by labelSelector, not both
+                  rule: has(self.names) != has(self.labelSelector)
+              deployments:
+                description: |-
+                  Deployments lists each deployment, revision and digest a Release or
+                  EmergencyWithdrawal may activate. A DriftRestore has none.
+                items:
+                  description: ReleaseTarget is one deployment a release may activate.
+                  properties:
+                    activationDependencyDigest:
+                      description: ActivationDependencyDigest is that revision's digest.
+                      pattern: ^[0-9a-f]{64}$
+                      type: string
+                    deployment:
+                      description: Deployment is the ConfigDeployment's name.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    deploymentUID:
+                      description: DeploymentUID is its UID, so a recreated deployment
+                        is not covered.
+                      maxLength: 36
+                      minLength: 1
+                      type: string
+                    reactivate:
+                      description: |-
+                        Reactivate promotes the revision as a new epoch even when the
+                        deployment already reports it committed, so an element whose
+                        baseline was reloaded or whose journal was lost runs it again. Only a
+                        Release reactivates.
+                      type: boolean
+                    retire:
+                      description: |-
+                        Retire decommissions the element with this promotion: its revision
+                        is the last it runs, nothing is restored over it and no later release
+                        promotes it.
+                      type: boolean
+                    revision:
+                      description: Revision is the ConfigRevision to activate.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - activationDependencyDigest
+                  - deployment
+                  - deploymentUID
+                  - revision
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - deployment
+                x-kubernetes-list-type: map
+              failureDomains:
+                description: FailureDomains are the failure domains the release touches.
+                items:
+                  maxLength: 63
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
+              inputManifest:
+                description: |-
+                  InputManifest pins the inputs of a release that changes several
+                  mutable objects; a candidate whose inputs differ is not promoted.
+                items:
+                  description: RevisionInput is one source object of a revision.
+                  properties:
+                    digest:
+                      description: |-
+                        Digest is the SHA-256, in hex, of the object's spec in canonical
+                        JSON.
+                      pattern: ^[0-9a-f]{64}$
+                      type: string
+                    generation:
+                      description: Generation is the object's metadata.generation
+                        when it was read.
+                      format: int64
+                      type: integer
+                    kind:
+                      description: Kind is the object's kind.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    name:
+                      description: Name is the object's name.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    uid:
+                      description: UID is the object's UID.
+                      maxLength: 36
+                      type: string
+                  required:
+                  - digest
+                  - generation
+                  - kind
+                  - name
+                  - uid
+                  type: object
+                maxItems: 4096
+                type: array
+                x-kubernetes-list-type: atomic
+              releaseID:
+                description: ReleaseID identifies the release.
+                maxLength: 63
+                minLength: 1
+                type: string
+              sequence:
+                description: Sequence orders releases in the installation. It only
+                  rises.
+                format: int64
+                minimum: 1
+                type: integer
+              startDeadline:
+                description: |-
+                  StartDeadline is the last time the release may start. Passing it
+                  stops a start; it never ends a release whose outcome is unknown.
+                format: date-time
+                type: string
+              type:
+                description: Type is Release, EmergencyWithdrawal or DriftRestore.
+                enum:
+                - Release
+                - EmergencyWithdrawal
+                - DriftRestore
+                type: string
+              withdrawnPrefixes:
+                description: |-
+                  WithdrawnPrefixes are the originations an EmergencyWithdrawal
+                  removes; its revisions may change nothing else.
+                items:
+                  maxLength: 43
+                  type: string
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: set
+                x-kubernetes-validations:
+                - message: withdrawn prefixes are prefixes
+                  rule: self.all(p, isCIDR(p))
+            required:
+            - releaseID
+            - sequence
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: a release authorization is immutable
+              rule: self == oldSelf
+            - message: a DriftRestore selects deployments with deploymentSelector
+                and names no revision or digest targets
+              rule: self.type != 'DriftRestore' || (has(self.deploymentSelector) &&
+                !has(self.deployments) && !has(self.withdrawnPrefixes) && !has(self.inputManifest))
+            - message: a Release or EmergencyWithdrawal names its deployment targets
+                and no deploymentSelector
+              rule: self.type == 'DriftRestore' || (has(self.deployments) && size(self.deployments)
+                > 0 && !has(self.deploymentSelector))
+            - message: an emergency withdrawal names the prefixes it withdraws, and
+                only it does
+              rule: (self.type == 'EmergencyWithdrawal') == (has(self.withdrawnPrefixes)
+                && size(self.withdrawnPrefixes) > 0)
+            - message: only a Release reactivates
+              rule: self.type == 'Release' || !has(self.deployments) || self.deployments.all(d,
+                !has(d.reactivate) || !d.reactivate)
+          status:
+            description: ReleaseAuthorizationStatus is a release's progress.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              domains:
+                description: Domains records each failure domain the release touches.
+                items:
+                  description: DomainStatus is one failure domain's progress in a
+                    release.
+                  properties:
+                    name:
+                      description: Name is the failure domain.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    phase:
+                      description: |-
+                        Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
+                        is Complete only when every member has committed the new revision.
+                      enum:
+                      - Pending
+                      - InProgress
+                      - Complete
+                      - RolledBack
+                      - Split
+                      type: string
+                  required:
+                  - name
+                  - phase
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              finishedAt:
+                format: date-time
+                type: string
+              phase:
+                description: |-
+                  Phase is the release's progress. A release is outstanding while
+                  Pending, Started or Unknown.
+                enum:
+                - Pending
+                - Started
+                - Completed
+                - Failed
+                - Cancelled
+                - Unknown
+                type: string
+              recoveryVerified:
+                description: |-
+                  RecoveryVerified is set on a Failed release once every touched
+                  element is confirmed back on its recovery target.
+                type: boolean
+              startedAt:
+                format: date-time
+                type: string
+            type: object
+            x-kubernetes-validations:
+            - message: a started release records when it started
+              rule: '!has(self.phase) || !(self.phase in [''Started'', ''Completed'',
+                ''Failed'']) || has(self.startedAt)'
+            - message: only a failed release verifies recovery
+              rule: '!has(self.recoveryVerified) || !self.recoveryVerified || (has(self.phase)
+                && self.phase == ''Failed'')'
+            - message: verified recovery stays verified
+              rule: '!has(oldSelf.recoveryVerified) || !oldSelf.recoveryVerified ||
+                (has(self.recoveryVerified) && self.recoveryVerified)'
+            - message: 'a release moves only forward: Pending to Started or Cancelled,
+                Started to Completed, Failed or Unknown, Unknown to a known phase'
+              rule: '!has(oldSelf.phase) ? (!has(self.phase) || self.phase in [''Pending'',
+                ''Started'']) : (has(self.phase) && (self.phase == oldSelf.phase ||
+                (oldSelf.phase == ''Pending'' && self.phase in [''Started'', ''Cancelled''])
+                || (oldSelf.phase == ''Started'' && self.phase in [''Completed'',
+                ''Failed'', ''Unknown'']) || (oldSelf.phase == ''Unknown'' && self.phase
+                in [''Started'', ''Completed'', ''Failed''])))'
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: a DriftRestore authorization never completes
+          rule: self.spec.type != 'DriftRestore' || !has(self.status) || !has(self.status.phase)
+            || self.status.phase != 'Completed'
+    served: true
+    storage: true
+    subresources:
+      status: {}

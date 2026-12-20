@@ -1,0 +1,237 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// The platform provider contract. docs/provider-contract.md states how this
+// package and a provider's semantics version change, and what counts as a
+// breaking change.
+
+syntax = "proto3";
+
+package comet.provider.v1alpha1;
+
+import "github.com/openconfig/gnmi/proto/gnmi/gnmi.proto";
+
+option go_package = "go.datum.net/comet/pkg/provider/v1alpha1;providerv1alpha1";
+
+// Provider renders typed config for one or more platforms into device
+// payloads and reads device payloads back. It is a pure function service: it
+// has no element access, no credentials, no clock and no state, and the same
+// input always gives the same bytes.
+service Provider {
+  // Describe returns the provider's declaration for each platform it serves.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+  // Compile renders resolved typed config into one replace per owned subtree,
+  // or refuses it by field or path.
+  rpc Compile(CompileRequest) returns (CompileResponse);
+  // Import reads an element's config under owned paths back into typed
+  // resources, and returns the leaves it cannot represent.
+  rpc Import(ImportRequest) returns (ImportResponse);
+  // Normalize returns the canonical form of element notifications, so the
+  // defaults and ordering an element shows are not diffs or drift.
+  rpc Normalize(NormalizeRequest) returns (NormalizeResponse);
+}
+
+message DescribeRequest {}
+
+message DescribeResponse {
+  // One declaration per platform the provider serves.
+  repeated Declaration declarations = 1;
+}
+
+// Declaration is everything the core knows about one platform without calling
+// the provider again.
+message Declaration {
+  // The platform name, opaque to the core. A Platform names it.
+  string name = 1;
+  // The semantics version: it changes whenever rendered output changes for
+  // the same input. The agent refuses a provider whose semantics version
+  // differs from the one the Platform pins.
+  string semantics_version = 2;
+  // The element hardware models the platform supports.
+  repeated string element_models = 3;
+  // The OS trains the platform supports, as the element reports them.
+  repeated string os_trains = 4;
+  // The gNMI capabilities the platform needs from an element.
+  GNMICapabilities gnmi_capabilities = 5;
+  // Every typed field the provider can render, as `<Kind>.<json path>`, such
+  // as `Interface.spec.mtu`. Admission refuses any other field.
+  repeated string coverage = 6;
+  // Every subtree the provider can render in full. A Platform's ownedPaths
+  // must be a subset.
+  repeated gnmi.Path ownable_paths = 7;
+  // Path patterns mapped to the class of a change under them. A path
+  // element named `*`, or a key whose value is `*`, matches any value.
+  repeated ChangeClassRule change_classes = 8;
+  // The subscription paths that tell whether peers and interfaces are up.
+  repeated HealthRule health = 9;
+  // The exact config a physical port that no Interface names is set to.
+  UnusedPortConfig unused_port = 10;
+  // The transports the provider's payloads are for, such as `gnmi`.
+  repeated string transports = 11;
+}
+
+// GNMICapabilities is what a platform needs an element's gNMI server to
+// support.
+message GNMICapabilities {
+  // The YANG models the provider renders against.
+  repeated gnmi.ModelData models = 1;
+  // The encodings the provider's payloads use.
+  repeated gnmi.Encoding encodings = 2;
+  // The gNMI service version, such as `0.10.0`.
+  string gnmi_version = 3;
+  // Whether the platform supports the commit-confirmed extension.
+  bool commit_confirmed = 4;
+}
+
+// ChangeClass is how disruptive a change is, from NO_CHANGE (least) to
+// DISRUPTIVE (most). The numbers are not an ordering: a receiver treats
+// CHANGE_CLASS_UNSPECIFIED, and any value it does not know, as
+// CHANGE_CLASS_DISRUPTIVE (see ChangeClass.FailSafe in the Go package), so a
+// class a later version adds never reads as harmless.
+enum ChangeClass {
+  // Not set. Treated as CHANGE_CLASS_DISRUPTIVE.
+  CHANGE_CLASS_UNSPECIFIED = 0;
+  // The change leaves the element's config as it is.
+  CHANGE_CLASS_NO_CHANGE = 1;
+  // Descriptions and policy edits that soft-reconfigure.
+  CHANGE_CLASS_NON_DISRUPTIVE = 2;
+  // Resets a session: peer ASN, address or authentication.
+  CHANGE_CLASS_SESSION_RESET = 3;
+  // Flaps an interface: MTU, LAG membership or an IP address.
+  CHANGE_CLASS_INTERFACE_FLAP = 4;
+  // Anything more disruptive than an interface flap.
+  CHANGE_CLASS_DISRUPTIVE = 5;
+}
+
+// ChangeClassRule maps a path pattern to a change class.
+message ChangeClassRule {
+  gnmi.Path path = 1;
+  ChangeClass class = 2;
+}
+
+// HealthSubject is what a health rule judges. A receiver cannot judge a rule
+// whose subject is HEALTH_SUBJECT_UNSPECIFIED or a value it does not know, so
+// it treats the element as not healthy rather than skipping the rule (see
+// HealthSubject.Known in the Go package).
+enum HealthSubject {
+  // Not set. The element counts as not healthy.
+  HEALTH_SUBJECT_UNSPECIFIED = 0;
+  HEALTH_SUBJECT_PEER = 1;
+  HEALTH_SUBJECT_INTERFACE = 2;
+}
+
+// HealthRule names a subscription path and the values at it that mean up.
+message HealthRule {
+  HealthSubject subject = 1;
+  // The path to subscribe to. A key whose value is `*` matches each peer or
+  // interface.
+  gnmi.Path path = 2;
+  // The values that mean up. Any other value means down.
+  repeated gnmi.TypedValue up_values = 3;
+}
+
+// UnusedPortConfig is the config for a physical port that no Interface names.
+message UnusedPortConfig {
+  // The port's subtree. A key whose value is `*` stands for the port name,
+  // which the core fills in.
+  gnmi.Path port_path = 1;
+  // The config the port is set to, with paths relative to port_path.
+  Payload payload = 2;
+}
+
+// Payload is device data tagged with the transport it is for. A new transport
+// is a new body field and a new tag value, not a change to existing fields.
+// A client refuses a payload whose transport it does not know.
+message Payload {
+  // The transport: `gnmi` is the only one defined.
+  string transport = 1;
+  oneof body {
+    GNMIPayload gnmi = 2;
+  }
+}
+
+// GNMIPayload is a payload for the `gnmi` transport.
+message GNMIPayload {
+  // Updates to apply, as from Compile: one replace per owned subtree.
+  gnmi.SetRequest set_request = 1;
+  // Element state, as given to Import and Normalize and returned by
+  // Normalize and as Import's refused leaves.
+  repeated gnmi.Notification notifications = 2;
+}
+
+// Resource is one typed config object, as canonical JSON.
+message Resource {
+  // The object's API version, such as `comet.datumapis.com/v1alpha1`.
+  string api_version = 1;
+  // The object's kind, such as `Interface`.
+  string kind = 2;
+  // The object's name.
+  string name = 3;
+  // The whole object as canonical JSON (see CanonicalJSON in this package).
+  bytes json = 4;
+}
+
+// Refusal is a reason the provider will not render or read something, by
+// typed field or by device path.
+message Refusal {
+  oneof target {
+    // A typed field, as `<Kind>/<name>.<json path>`.
+    string field = 1;
+    // A device path, for the `gnmi` transport.
+    gnmi.Path path = 2;
+  }
+  // Why, such as `not covered by router-os` or the schema's reason.
+  string reason = 3;
+}
+
+// Target is the platform and OS train a call renders for or reads from.
+message Target {
+  // The platform name, as declared.
+  string platform = 1;
+  // The OS train the element reports.
+  string os_train = 2;
+}
+
+message CompileRequest {
+  Target target = 1;
+  // The resolved typed config.
+  repeated Resource resources = 2;
+  // The Platform's parameters, as canonical JSON.
+  bytes parameters = 3;
+}
+
+message CompileResponse {
+  // The rendered config: one replace per owned subtree. Unset when refusals
+  // is not empty.
+  Payload payload = 1;
+  // Each field or path the provider refused to render.
+  repeated Refusal refusals = 2;
+}
+
+message ImportRequest {
+  Target target = 1;
+  // The element's config under owned paths.
+  Payload payload = 2;
+}
+
+message ImportResponse {
+  // The typed config the element's config represents.
+  repeated Resource resources = 1;
+  // The leaves the provider cannot represent as typed config, with their
+  // values.
+  Payload refused_leaves = 2;
+  // Why each refused leaf was refused, by path.
+  repeated Refusal refusals = 3;
+}
+
+message NormalizeRequest {
+  Target target = 1;
+  // Element notifications.
+  Payload payload = 2;
+}
+
+message NormalizeResponse {
+  // The canonical form of the request's payload.
+  Payload payload = 1;
+}

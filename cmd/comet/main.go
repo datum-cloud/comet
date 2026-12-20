@@ -10,16 +10,17 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime/debug"
 
 	"github.com/spf13/cobra"
+
+	"go.datum.net/comet/internal/buildinfo"
 )
 
 // version is set at link time by release builds (-X main.version=...).
 var version = ""
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, buildVersion()))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, buildinfo.Version(version)))
 }
 
 // run executes the root command with args and returns the process exit code.
@@ -68,18 +69,4 @@ func movedCommand(name string) *cobra.Command {
 			return fmt.Errorf("%q has moved to %q", "comet "+name, "comet-ssh "+name)
 		},
 	}
-}
-
-// buildVersion returns the link-time version, or the module version recorded
-// by "go install go.datum.net/comet/cmd/comet@<version>", or "dev" for local
-// builds.
-func buildVersion() string {
-	if version != "" {
-		return version
-	}
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
-		return bi.Main.Version
-	}
-
-	return "dev"
 }

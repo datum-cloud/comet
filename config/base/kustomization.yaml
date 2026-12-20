@@ -1,0 +1,4 @@
+# The comet deployment base. It is empty until the components have manifests.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: []

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package cli implements the comet command line.
+// Package cli implements the comet-ssh command line.
 package cli
 
 import (
@@ -20,9 +20,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"go.datum.net/comet/internal/driver"
-	"go.datum.net/comet/internal/inventory"
-	"go.datum.net/comet/internal/platforms"
+	"go.datum.net/comet/internal/sshtool/driver"
+	"go.datum.net/comet/internal/sshtool/inventory"
+	"go.datum.net/comet/internal/sshtool/platforms"
 )
 
 // globalOptions are the flags shared by every subcommand. Connection flags act
@@ -47,7 +47,7 @@ type globalOptions struct {
 	newSession   func(driver.Target) (driver.Session, error)
 }
 
-// NewRootCommand returns the comet root command.
+// NewRootCommand returns the comet-ssh root command.
 func NewRootCommand() *cobra.Command {
 	return newRootCommand(&globalOptions{
 		stdout:     os.Stdout,
@@ -58,7 +58,7 @@ func NewRootCommand() *cobra.Command {
 
 func newRootCommand(o *globalOptions) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:           "comet",
+		Use:           "comet-ssh",
 		Short:         "Run commands against network devices and collect their configurations",
 		SilenceUsage:  true,
 		SilenceErrors: true,

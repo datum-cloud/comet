@@ -10,7 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"go.datum.net/comet/internal/driver"
+	"go.datum.net/comet/internal/sshtool/driver"
 )
 
 func newExecCommand(o *globalOptions) *cobra.Command {
@@ -22,8 +22,8 @@ func newExecCommand(o *globalOptions) *cobra.Command {
 		Long: `Run one or more operational CLI commands on each device, in order, and
 print the output to stdout. When more than one device is targeted, each
 device's output is preceded by a "==> name <==" header.`,
-		Example: `  comet exec --host 192.0.2.1 --platform switch-os -c "show version"
-  comet exec -i inventory.yaml -c "show version" -c "show interfaces terse"`,
+		Example: `  comet-ssh exec --host 192.0.2.1 --platform switch-os -c "show version"
+  comet-ssh exec -i inventory.yaml -c "show version" -c "show interfaces terse"`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if len(commands) == 0 {

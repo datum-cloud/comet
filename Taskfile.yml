@@ -13,9 +13,9 @@ tasks:
       - "{{.TASK_EXE}} --list"
 
   build:
-    desc: Build the comet binary into bin/
+    desc: Build every command under cmd/ into bin/<name>
     cmds:
-      - go build -o bin/comet .
+      - go build -o bin/ ./cmd/...
 
   test:
     desc: Run unit tests with the race detector

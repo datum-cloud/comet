@@ -19,14 +19,14 @@ import (
 	"github.com/scrapli/scrapligo/driver/options"
 	"github.com/scrapli/scrapligo/transport"
 
-	"go.datum.net/comet/internal/driver"
+	"go.datum.net/comet/internal/sshtool/driver"
 )
 
 // exampleDefinition is the repository's example scrapligo definition. The
 // recorded sessions in testdata follow its prompts and on-open commands, so
 // the tests also prove the example works.
 var exampleDefinition = sync.OnceValue(func() []byte {
-	b, err := os.ReadFile("../../../examples/platform-definition.example.yaml")
+	b, err := os.ReadFile("../../../../examples/platform-definition.example.yaml")
 	if err != nil {
 		panic(err)
 	}

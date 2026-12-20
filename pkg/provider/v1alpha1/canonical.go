@@ -33,8 +33,12 @@ func CanonicalJSON(v any) ([]byte, error) {
 //   - object members sorted by key, compared as UTF-8 bytes;
 //   - strings escaped only where JSON requires it, so <, > and & stay as
 //     they are;
-//   - integers written in decimal without exponent or fraction, and other
-//     numbers in the shortest form that reads back as the same float64.
+//   - an integer literal kept digit for digit, an integral number below
+//     1e21 in magnitude written as a plain integer however it was spelled
+//     (1.0, 1e19), and any other number in the shortest form that reads back
+//     as the same float64. So an integer of 1e21 or more spelled with an
+//     exponent and the same integer spelled out give different bytes;
+//     encoding/json never writes integers with an exponent.
 //
 // It refuses input that is not a single JSON value, an object with a
 // duplicate key, and a number that does not fit a float64.
@@ -165,8 +169,11 @@ func writeNumber(buf *bytes.Buffer, n json.Number) error {
 	if err != nil {
 		return fmt.Errorf("number %s: %w", s, err)
 	}
-	if f == math.Trunc(f) && math.Abs(f) < 1<<53 {
-		buf.WriteString(strconv.FormatInt(int64(f), 10))
+	if f == math.Trunc(f) && math.Abs(f) < 1e21 {
+		if f == 0 {
+			f = 0 // drop the sign of -0
+		}
+		buf.WriteString(strconv.FormatFloat(f, 'f', -1, 64))
 		return nil
 	}
 	buf.WriteString(strconv.FormatFloat(f, 'g', -1, 64))

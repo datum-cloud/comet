@@ -1,0 +1,113 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package manager runs the controller-runtime manager that each comet
+// component binary is built around. It registers no reconcilers yet.
+package manager
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/config"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+)
+
+// Run parses args as the flags of the component called name, then runs its
+// manager until the process is signalled. With --version it prints
+// "<name> version <version>" to stdout and returns 0 without reading a
+// kubeconfig. It returns the process exit code: 2 for bad flags, 1 for any
+// other failure.
+func Run(name, version string, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	showVersion := fs.Bool("version", false, "Print the version and exit.")
+	metricsAddr := fs.String("metrics-bind-address", "0", `The address the metrics endpoint binds to, or "0" to disable it.`)
+	probeAddr := fs.String("health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
+	leaderElect := fs.Bool("leader-elect", false, "Enable leader election, so that only one replica is active.")
+	zapOpts := zap.Options{}
+	zapOpts.BindFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "Error: unexpected argument %q\n", fs.Arg(0))
+
+		return 2
+	}
+	if *showVersion {
+		_, _ = fmt.Fprintf(stdout, "%s version %s\n", name, version)
+
+		return 0
+	}
+
+	zapOpts.DestWriter = stderr
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
+	log := ctrl.Log.WithName(name)
+
+	if err := start(name, *metricsAddr, *probeAddr, *leaderElect); err != nil {
+		log.Error(err, "manager failed")
+
+		return 1
+	}
+
+	return 0
+}
+
+// start builds the manager and runs it until the process is signalled.
+func start(name, metricsAddr, probeAddr string, leaderElect bool) error {
+	cfg, err := config.GetConfig()
+	if err != nil {
+		return fmt.Errorf("load kubeconfig: %w", err)
+	}
+	scheme, err := newScheme()
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
+		HealthProbeBindAddress: probeAddr,
+		LeaderElection:         leaderElect,
+		LeaderElectionID:       name + ".comet.datumapis.com",
+	})
+	if err != nil {
+		return fmt.Errorf("create manager: %w", err)
+	}
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return fmt.Errorf("add health check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		return fmt.Errorf("add ready check: %w", err)
+	}
+
+	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// newScheme returns a scheme holding the Kubernetes built-in kinds and
+// comet's own.
+func newScheme() (*runtime.Scheme, error) {
+	s := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(s); err != nil {
+		return nil, fmt.Errorf("add Kubernetes kinds to scheme: %w", err)
+	}
+	if err := cometv1alpha1.AddToScheme(s); err != nil {
+		return nil, fmt.Errorf("add comet kinds to scheme: %w", err)
+	}
+
+	return s, nil
+}

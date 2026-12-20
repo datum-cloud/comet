@@ -8,8 +8,8 @@ package main
 
 import (
 	"os"
-	"runtime/debug"
 
+	"go.datum.net/comet/internal/buildinfo"
 	"go.datum.net/comet/internal/sshtool/cli"
 
 	// Registered transports.
@@ -20,19 +20,5 @@ import (
 var version = ""
 
 func main() {
-	os.Exit(cli.Execute(buildVersion()))
-}
-
-// buildVersion returns the link-time version, or the module version recorded
-// by "go install go.datum.net/comet/cmd/comet-ssh@<version>", or "dev" for
-// local builds.
-func buildVersion() string {
-	if version != "" {
-		return version
-	}
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
-		return bi.Main.Version
-	}
-
-	return "dev"
+	os.Exit(cli.Execute(buildinfo.Version(version)))
 }

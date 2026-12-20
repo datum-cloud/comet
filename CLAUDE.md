@@ -7,12 +7,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```sh
-task ci      # lint, vuln, test, build (run before committing)
-task lint    # gofmt -l, go vet, golangci-lint (pinned in Taskfile.yml, configured in .golangci.yaml)
-task vuln    # govulncheck (pinned in Taskfile.yml)
-task test    # go test -race ./...
-task build   # writes bin/<name> for every ./cmd/* (bin/comet, bin/comet-ssh)
-task notice  # regenerate NOTICE from the module graph (go-licenses, template .notice.tmpl)
+task ci             # lint, lint-fixtures, vuln, test, build (run before committing)
+task lint           # gofmt -l, go vet, golangci-lint (pinned in Taskfile.yml, configured in .golangci.yaml)
+task lint-fixtures  # golangci-lint must report each lintfixture-tagged import-boundary violation under its depguard rule
+task vuln           # govulncheck (pinned in Taskfile.yml)
+task test           # go test -race ./...
+task build          # writes bin/<name> for every ./cmd/* (comet, comet-ssh, comet-controller, comet-agent, comet-galactic, comet-inventory-fleet)
+task generate       # controller-gen (pinned in Taskfile.yml): deepcopy for api/..., CRDs, RBAC and webhooks under config/
+task notice         # regenerate NOTICE from the module graph (go-licenses, template .notice.tmpl)
 
 go test -race ./internal/sshtool/cli -run TestLimit   # a single test
 ```
@@ -21,9 +23,12 @@ Tests need no devices or network access. Running the binary against real devices
 
 The module is `go.datum.net/comet` and `go.mod` pins `toolchain go1.27.4`. `task lint` and `task vuln` run their tools with `go run` at the versions in `Taskfile.yml`, so they build with the module's toolchain; bump a tool by editing its version var there. gosec is off for `_test.go` files; a production `//nolint:gosec` needs the rule ID and a reason.
 
+depguard rules in `.golangci.yaml` keep comet's parts apart: scrapligo and `internal/sshtool` only under `cmd/comet-ssh` and `internal/sshtool`, which imports no other comet package; Galactic modules and `internal/galactic` only under `cmd/comet-galactic`; Fleet modules and `internal/inventoryfleet` only under `cmd/comet-inventory-fleet`. The operator binaries (`comet-controller`, `comet-agent`, `comet-galactic`, `comet-inventory-fleet`) run a controller-runtime manager from `internal/manager` with no reconcilers yet, and every binary resolves its version through `internal/buildinfo`. `cmd/version_test.go` builds all six and checks `--version`; add a new binary to its list.
+
 ## CI and releases
 
 - `.github/workflows/ci.yaml` runs lint, govulncheck, tests, a build for linux and darwin on amd64 and arm64, a NOTICE drift check (`task notice` must leave `NOTICE` unchanged; rerun it after any dependency change and commit the result), `goreleaser check`, and an unsigned snapshot release that builds the `comet` and `comet-ssh` archives, `checksums.txt` and an SBOM per archive, then lists `dist/`.
+- `ci.yaml` also runs `task lint-fixtures` (job `Lint fixtures`) and a generated-code drift check (job `Generated code`: `task generate` must leave the tree unchanged, untracked files included; rerun it after changing `api/` or kubebuilder markers and commit the result).
 - `.github/workflows/update-notice.yaml` regenerates `NOTICE` and commits it to non-`main` branches whose push changes `go.mod` or `go.sum` (for example Renovate's). That commit is made with `GITHUB_TOKEN`, so it does not trigger CI itself; push again or re-run CI on the branch.
 - `.github/workflows/required-ci.yaml` reports `ci / Build and test`, the status check the datum-cloud organization ruleset requires on `main`. Don't rename its `ci` job.
 - `.github/workflows/release.yaml` runs on `vX.Y.Z` tags that point at a commit on `main`. It reruns CI, then GoReleaser (`.goreleaser.yaml`) publishes lowercase-named archives, `checksums.txt` signed with cosign, per-archive SBOMs and build provenance attestations.

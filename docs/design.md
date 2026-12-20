@@ -134,7 +134,12 @@ A **network element** is anything that forwards traffic and speaks gNMI with a p
 
 There are 18 kinds and one reserved name. None of their names or short names is used by Galactic, network-services-operator or Fleet.
 
-**Writers.** Every object records its writer in `metadata.labels["comet.datumapis.com/managed-by"]`. Admission refuses an update from a different writer, so an authored object and one written by the Fleet sync or by `comet-galactic` never overwrite each other.
+**Writers.** Every object records its writer in `metadata.labels["comet.datumapis.com/managed-by"]`. The label protects an object only because admission ties each value to one identity:
+
+- Each value maps to exactly one requesting identity: `deployment-repo` to the Flux ServiceAccount that applies the deployment repo, `fleet-sync` to the Fleet sync's credential, `comet-galactic` to that module's ServiceAccount, and `comet-controller` and `comet-agent` to their own.
+- Admission refuses a create whose label does not match the requester, an update or delete from any other identity, and any change to the label itself.
+
+So an authored object and one written by the Fleet sync or by `comet-galactic` never overwrite each other, and no writer can claim another's label.
 
 ### Network element
 
@@ -258,7 +263,7 @@ These follow the fabric kinds field for field wherever the semantics match.
 | `ConfigRevision` | `FabricRouterRevision` | The target is a `NetworkElement` (name, UID, serial). `configuration` holds the resolved typed specs of every intent object for the element, which contain no secret fields. It has no rendered digest, because the controller cannot render |
 | `ConfigDeployment` | `FabricRouterDeployment` | `source` is `Baseline`, `Shadow` or `Managed`. No `fence`, since an element does not move. Adds `activation.requiredInterfaces` next to `requiredPeers`, and `paused` |
 | `RolloutPolicy` | `FabricRolloutPolicy` | Adds `driftAction` (`Report` or `Restore`, default `Report`) and `requiredInterfaces` |
-| `ReleaseAuthorization` | `FabricReleaseAuthorization` | `Release` or `EmergencyWithdrawal`, a release ID and sequence, and deployment, revision and digest targets. At most one is outstanding per installation |
+| `ReleaseAuthorization` | `FabricReleaseAuthorization` | `Release`, `EmergencyWithdrawal` or `DriftRestore`, a release ID and sequence, and deployment, revision and digest targets. At most one `Release` or `EmergencyWithdrawal` is outstanding per installation. A `DriftRestore` is standing and is described under [Drift](#drift) |
 
 **Naming and digests.**
 
@@ -294,6 +299,7 @@ It has four calls. Everything else a provider knows is declared as data in `Desc
 | Ownable paths: every subtree it can render in full | Check a `Platform`'s `ownedPaths` |
 | Change-class table: path patterns mapped to a class | Classify a staged diff |
 | Health table: for peers and interfaces, the subscription paths and the values that mean up | Build subscriptions and judge health |
+| Unused-port config: the exact config a physical port that no `Interface` names is set to, such as admin down with no addresses and no switchport | Render ports intent does not name (see [Ownership of element config](#ownership-of-element-config)) |
 | Transports its output is for | Refuse a `Platform` whose transport the agent does not have |
 
 **Transport-tagged output.** `Compile` and `Import` carry their device payload in a wrapper that names its transport. The only transport in this design is gNMI, with the gNMI protos as the payload. The wrapper exists so that a second transport, such as NETCONF for a commit step, is an addition and not a contract break. Typed config crosses the contract as canonical JSON.
@@ -351,6 +357,8 @@ comet also ships a reference provider that speaks plain OpenConfig to an in-memo
 - **Safe replace.** Replacing each owned subtree leaves config outside it untouched, including config set outside OpenConfig in a neighbouring subtree.
 - **Round trip.** Each covered construct imports, compiles and reads back with an empty diff, on the origin the provider chose for it.
 - **Persistence.** An applied `Set` survives a reboot with the baseline's settings.
+- **Interfaces leaving intent.** Deleting an `Interface` for a physical port sets that port to the unused-port config, and deleting one for a logical interface removes it. Recovering from a revision that configured a previously unused port, or added a logical interface, returns the port to the unused-port config and removes the logical interface. In each case the read-back matches the recovery revision with an empty diff.
+- **Commit-confirmed, if declared.** With a commit pending, a `Set` without the extension is refused, the extension's cancel action restores the previous config, and a lapsed rollback duration does the same.
 
 A platform that fails the first two is not supported over gNMI. It needs another transport, which the transport-tagged output allows for without a change to the core.
 
@@ -388,12 +396,12 @@ comet's existing SSH commands move to a separate binary, **`comet-ssh`**, delive
 
 A switch's config is mostly not modeled, and a full-root `replace` would erase what the models do not cover. Ownership is therefore by path:
 
-- Each `Platform` lists `ownedPaths`. They are the interfaces intent names, VLANs, the default network instance's BGP protocol, routing policy and defined sets, and static routes.
-- A revision's `SetRequest` is one `replace` per owned subtree. Replacing the subtree is what removes config that disappeared from intent. Nothing outside owned paths is ever sent.
-- An interface is owned only when an `Interface` names it. Unnamed ports keep their baseline config.
+- Each `Platform` lists `ownedPaths`. They are every interface except the never-owned management interface, VLANs, the default network instance's BGP protocol, routing policy and defined sets, and the default network instance's static routes.
+- A revision's `SetRequest` is one `replace` per owned subtree, each interface being its own subtree. Replacing the subtree is what removes config that disappeared from intent. Nothing outside owned paths is ever sent.
+- **Every interface is owned, named or not.** A physical port that no `Interface` names is rendered to the platform's declared unused-port config. A logical interface (aggregate, loopback, subinterface, SVI) that no `Interface` names is deleted. So the owned set is the same for every revision of an element, and an interface never leaves it: deleting an `Interface` returns the port to the unused-port config or removes the logical interface, and the staged diff shows it.
 - `neverOwnedPaths` (management interface and VRF, AAA, users, gNMI and SSH servers, syslog, NTP, SNMP) are enforced twice: the provider must not emit them, and the agent rejects a `SetRequest` that touches them before sending it.
 
-**Relationship to the baseline.** The baseline owns every path comet does not, and carries only what an element needs on owned paths to be reachable and safe.
+**Relationship to the baseline.** The baseline owns every path comet does not. Nothing the element needs to stay reachable may sit on an owned path.
 
 Reloading an element's baseline config reverts its owned subtrees. comet treats that like a lost journal: the agent sees the element differ from its committed revision, marks the deployment `Degraded`, and a release reactivates the committed revision. Whatever produces the baseline never depends on comet's compiler.
 
@@ -403,7 +411,9 @@ Reloading an element's baseline config reverts its owned subtrees. comet treats 
 - The agent's account and its authorization.
 - Persistence of a gNMI `Set` across reboot, on platforms where a `Set` is not saved by default.
 - An OS release that includes the fix for any published advisory on gNMI authorization under mutual TLS.
+- **Out-of-band management.** A dedicated management interface in its own management network instance (VRF), both never owned, carrying the agent's gNMI session. Elements reachable only in band, through the default network instance, are not supported.
 
+**The agent verifies out-of-band management before enrollment.** At the `Baseline` stage the agent reads the element's interface and network-instance state over gNMI and checks that the address its session connects to is on an interface under `neverOwnedPaths`, in a network instance other than `default`. Until it passes, the element is `Ready=False` with reason `InBandManagement`, and no deployment can leave `Baseline`. The agent repeats the check before every activation, so a baseline that later moves management in band stops activations.
 ## Activation
 
 ```mermaid
@@ -429,7 +439,14 @@ sequenceDiagram
     A->>A: Journal Committed
     A->>D: status.appliedEpoch, revision and digest, Programmed=True
   else Unhealthy, apply failed or timed out
-    A->>N: Set rev-a (recovery target)
+    opt Commit-confirmed and the commit is pending
+      A->>N: Cancel commit
+    end
+    A->>N: Get owned paths
+    opt Owned paths differ from rev-a
+      A->>N: Set rev-a (recovery target)
+    end
+    A->>N: Get owned paths, compare with rev-a
     A->>A: Journal Recovered
     A->>D: Degraded, epoch spent
   end
@@ -438,14 +455,19 @@ sequenceDiagram
 - **Epochs.** A retry of the same revision is a new epoch, and a failed epoch is never retried silently. The agent binds its journal to the deployment UID. A recreated deployment gets `RecoveryConflict` until `spec.rebind` names the old UID.
 - **Change class.** The core classifies the staged diff from the provider's declared table, as `NoChange`, `NonDisruptive` (descriptions, policy edits that soft-reconfigure), `SessionReset` (peer ASN, address, auth), `InterfaceFlap` (MTU, LAG membership, IP) or `Disruptive`. Authors see the class before a release is cut. A rollout policy can require releases containing `InterfaceFlap` or worse to name each failure domain explicitly.
 - **Health.** Every required peer `ESTABLISHED`, every required interface oper-up, and no change on an owned path other than the one the agent made, all held for `stabilizationSeconds`. A newly added peer is not required until it has been `ESTABLISHED` once, so adding one end of a session does not fail while the other end does not exist yet. These signals come from `Subscribe` streams. The only timers are the stabilization window and the apply timeout.
-- **Recovery** restores a named revision, not a snapshot. Because owned subtrees are replaced wholesale, applying the recovery revision restores them exactly. `revokedPrefixes` carries over from fabric, so a rollback can never re-originate a withdrawn prefix.
+- **Recovery** restores a named revision, not a snapshot. Every revision of an element owns the same subtrees, including every interface, and each is replaced wholesale, so applying the recovery revision restores them exactly: a port the failed revision configured returns to the unused-port config, and a logical interface it added is removed. Where a commit-confirmed commit is still pending, the element refuses any other `Set` with `FAILED_PRECONDITION`, so the agent first sends the extension's cancel action, which restores the previous config itself. In every case the agent then reads the owned paths, sends `Set rev-a` only if they differ, and records `Recovered` only once a read matches `rev-a`. A recovery whose read does not match leaves the deployment `Degraded` with reason `RecoveryUnverified`. `revokedPrefixes` carries over from fabric, so a rollback can never re-originate a withdrawn prefix.
 - **Pausing.** `ConfigDeployment.spec.paused` stops staging, activation and drift restore for one element. It is the switch an operator uses during hands-on work.
 
 ### Failure domains: one at a time, all or nothing
 
 A failure domain is a set of elements that back each other up. A ToR pair is one domain. Its members are never changed together, and a release either lands on every member or on none. Giving each ToR its own domain would let a release finish on one member and leave the pair on different revisions.
 
-- **Before it starts.** A domain starts only when every member has a staged revision the release authorizes, is `Ready`, is healthy and is not paused. If one member cannot take the change, none does.
+- **Before it starts.** A domain starts only when every member has a staged revision the release authorizes, is `Ready`, is healthy and is not paused. If one member cannot take the change, none does. A repair is the one exception (below).
+- **Repairs.** A release may start on a domain that is not all healthy only if it is a repair: it targets only members that are `Degraded` or that a `Split` left on a different revision from the rest, and each target is a revision that member has committed before. For a `Degraded` member that is its committed revision. For a `Split` domain it is the revision the other members are on, so the repair converges the domain. A repair:
+  - changes no healthy member and adds no new revision, so it can only return an element to config it has already run;
+  - still requires each member it changes to be `Reachable`, `IdentityVerified` and not paused, and still requires out-of-band management;
+  - activates its members one at a time under the same health checks, and every member it changes must pass them;
+  - leaves a member that fails it `Degraded`, stops the repair, and alerts. comet does not retry it.
 - **One at a time.** Members activate in a fixed order, by name. The next member starts only after the one before it has applied, held its health for `stabilizationSeconds` and committed.
 - **Watching the ones already done.** A member that has committed stays under its health checks until the whole domain finishes. If it goes unhealthy while a later member is activating, the domain fails.
 - **All or nothing.** If any member fails, that member recovers to its previous revision as usual. Then every member that had already committed is returned to its previous revision, in reverse order, one at a time and under the same health checks. The release that authorized the change also authorizes this return.
@@ -459,19 +481,19 @@ An element with no partner is a domain of one, and behaves as before.
 
 gNMI requires all operations in a `SetRequest` to apply as one transaction, so a dropped connection should leave the old config or the new one, never a partial one. A change that cuts the agent off from the element is the real danger, because the agent then cannot recover it. There are two defenses:
 
-1. Management access is never owned, so the intent API cannot express a change to it.
+1. Management is out of band and never owned. The agent reaches the element through a management interface and VRF under `neverOwnedPaths`, and verifies that before enrollment and before every activation (see [Baseline prerequisites](#ownership-of-element-config)). Owned static routes, VLANs and BGP are all in the default network instance, so no change to them touches the agent's path.
 2. Where `Platform.commitConfirmed` is true, the agent sends the `Set` with the gNMI commit-confirmed extension and a rollback duration a little longer than `stabilizationSeconds`, and confirms only after health holds. The element reverts on its own if the agent goes silent.
 
-Where commit-confirmed is not available, the deployment records `RequiresAgentRecovery`, and a release containing a `Disruptive` change must name each failure domain explicitly. That is the default, and `Platform.commitConfirmed` is false unless a platform's lab suite proves the extension works. Neither vendor documents it and OpenConfig's public test suite has no test for it, so the design assumes it is absent. A NETCONF fallback for the commit step is not part of the design.
+Where commit-confirmed is not available, the deployment records `RequiresAgentRecovery`, and a release containing a `Disruptive` change must name each failure domain explicitly. That is the default, and `Platform.commitConfirmed` is false unless a platform's lab suite proves the extension works. Support for it is not documented for the platforms in scope, and OpenConfig's public test suite has no test for it, so the design assumes it is absent. A NETCONF fallback for the commit step is not part of the design.
 
 ## Enrolling an element
 
-1. **Baseline.** An element running its baseline config has a `NetworkElement` and a deployment with `source: Baseline`. The agent only reads: it verifies identity, records capabilities and subscribes to owned paths.
+1. **Baseline.** An element running its baseline config has a `NetworkElement` and a deployment with `source: Baseline`. The agent only reads: it verifies identity and out-of-band management, records capabilities and subscribes to owned paths.
 2. **Import.** `comet element import <element>` reads the owned paths with gNMI `Get` and writes the typed resources. Any leaf the platform's conformance matrix does not cover is refused by name, so nothing is lost silently.
 3. **Shadow.** The controller resolves a revision from the imported resources. The agent stages it and reports the diff while applying nothing. Enrollment requires a `NoChange` diff.
 4. **Managed.** The first release promotes that `NoChange` revision, which leaves the element unchanged and gives the journal its first committed epoch and a recovery target. Only after that are real changes promoted.
 
-**Import keeps everything under an owned path.** Every definition found there becomes its own object, whether or not anything references it: a policy, prefix set or peer group that no neighbor uses is imported too. Without that, the first `replace` would delete it and the first promotion could not be `NoChange`. The operator removes unused definitions afterwards, as ordinary reviewed changes.
+**Import keeps everything under an owned path.** Every definition found there becomes its own object, whether or not anything references it: a policy, prefix set or peer group that no neighbor uses is imported too. The same holds for interfaces: every logical interface, and every physical port whose config differs from the unused-port config, becomes an `Interface`. Without that, the first `replace` would delete or reset it and the first promotion could not be `NoChange`. The operator removes unused definitions afterwards, as ordinary reviewed changes.
 
 The way back is to set `source: Baseline` with a `sourceHandoff` naming the baseline tag. The agent stops writing, and the baseline becomes the source again the next time it is loaded.
 
@@ -489,7 +511,15 @@ The way back is to set `source: Baseline` with a `sourceHandoff` naming the base
 The agent keeps an `ON_CHANGE` subscription to every owned path. If a change arrives that the agent did not make, it compares the subscribed state with the committed revision and sets `Drifted=True` with a redacted diff.
 
 - **`driftAction: Report`**, the default, only alerts.
-- **`driftAction: Restore`** re-applies the committed revision as a new epoch under a standing authorization the policy names. It is opt-in, and `Report` is the default.
+- **`driftAction: Restore`** re-applies the committed revision as a new epoch under a standing authorization the policy names in `driftRestoreAuthorizationRef`. It is opt-in, and `Report` is the default.
+
+**The standing authorization** is a `ReleaseAuthorization` of type `DriftRestore`. It differs from a `Release` in three ways:
+
+- It does not complete, so it stays outstanding until it is deleted, and it does not count toward the one outstanding `Release` or `EmergencyWithdrawal`.
+- It selects deployments by name or label rather than naming revision and digest targets.
+- It authorizes only reactivating each selected deployment's committed revision at its committed digest. It cannot promote a new revision, and the agent refuses a restore whose digest differs from the committed one.
+
+A restore still respects pausing, the failure-domain budget and the health checks of any activation.
 - Changes outside owned paths are not watched.
 - `comet element diff <element>` runs the same comparison from a workstation.
 
@@ -555,6 +585,8 @@ BGP is therefore modeled twice. The kind names differ (`BGPPeer` and `BGPNeighbo
 - **Providers** have no egress, no RBAC and no Secrets.
 - **Audit.** Every promotion, apply, recovery and drift restore is an event tied to its authorization and epoch.
 - **Who can release.** `ReleaseAuthorization` and `RolloutPolicy` reach the cluster only through the deployment repo's reviewed Git path.
+- **Writer labels.** Admission ties each `managed-by` value to one identity (see [API](#api)), so a writer cannot create or take over another writer's objects.
+- **The Fleet sync's credential.** The central sync holds one credential per site cluster, each issued in and revocable by that cluster. Its RBAC allows only `NetworkElement` objects and their status in `comet-system`, and no Secrets. Admission further limits it to objects labeled `managed-by: fleet-sync`, to the fields the sync owns, and to elements whose `spec.site` is that cluster's site. It cannot write `spec.reach`, bindings, intent, deployments or authorizations, so a compromised sync cannot push config. What it can do is mark elements `Decommissioning`, change a serial so the agent refuses the element, or regroup failure domains. The first two only stop activations. A failure-domain change shows as a field change on the `NetworkElement`, and the rollout manager refuses to start a domain whose membership changed since its revisions were staged.
 
 Certificate issuance and rotation, and CLI credentials, are not designed yet.
 
@@ -569,7 +601,7 @@ One installation per cluster that can reach a site's element management network.
 | `comet-controller` | Deployment, 2 replicas, leader-elected | No element credentials or network access. Reads intent and elements, writes revisions, deployment specs, resolved bindings and release status |
 | `comet-agent` | Deployment, 2 replicas, leader-elected, one active | Runs only on nodes that reach the management network. Egress only to the management prefixes on the gNMI port and to provider Services. Reads revisions, deployment specs and its credential Secrets. Writes element status, deployment status and journals |
 | `comet-provider-<name>` | Deployment, 2 replicas, stateless | From the private repository, pinned by digest. No RBAC, no Secrets, all egress denied. Only the agent may connect |
-| `comet-inventory-fleet` | Deployment, 2 replicas, leader-elected, optional. Runs once, centrally, not in site clusters | Reads Fleet's inventory kinds. Writes `NetworkElement` to each site cluster |
+| `comet-inventory-fleet` | Deployment, 2 replicas, leader-elected, optional. Runs once, centrally, not in site clusters | Reads Fleet's inventory kinds. Writes `NetworkElement` to each site cluster with a per-cluster credential limited as described under [Security](#security) |
 | `comet-galactic` | Deployment, 2 replicas, leader-elected, optional | Reads Galactic's fabric kinds. Writes the `BGPNeighbor` and `BGPPeerGroup` objects it manages |
 
 **From the deployment repo, per cluster.**

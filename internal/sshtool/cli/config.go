@@ -13,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"go.datum.net/comet/internal/driver"
+	"go.datum.net/comet/internal/sshtool/driver"
 )
 
 func newConfigCommand(o *globalOptions) *cobra.Command {

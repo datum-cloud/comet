@@ -2,14 +2,72 @@ version: "2"
 
 linters:
   # The standard set (errcheck, govet, ineffassign, staticcheck, unused), plus
-  # checks suited to a tool that handles credentials and writes files.
+  # checks suited to a tool that handles credentials and writes files, and
+  # depguard for the import boundaries between comet's parts.
   enable:
+    - depguard
     - errorlint
     - gosec
     - misspell
     - nolintlint
     - unconvert
     - unparam
+  settings:
+    depguard:
+      # Every rule is lax: it denies only its deny list, and an allow entry
+      # that is longer than a deny entry wins. The fixtures under
+      # internal/lintfixture and internal/sshtool/lintfixture break these rules
+      # on purpose; task lint-fixtures checks that each is reported.
+      rules:
+        # The SSH tool stays out of the core: only comet-ssh links it.
+        ssh-tool:
+          list-mode: lax
+          files:
+            - $all
+            - "!**/cmd/comet-ssh/**"
+            - "!**/internal/sshtool/**"
+          deny:
+            - pkg: github.com/scrapli/scrapligo
+              desc: scrapligo is linked only into comet-ssh; import it only under cmd/comet-ssh and internal/sshtool
+            - pkg: go.datum.net/comet/internal/sshtool
+              desc: the SSH tool is imported only by cmd/comet-ssh
+        # And the core stays out of the SSH tool.
+        ssh-tool-inward:
+          list-mode: lax
+          files:
+            - "**/internal/sshtool/**"
+          # The trailing slash stops the allow entry from also matching a
+          # sibling such as internal/sshtoolx.
+          allow:
+            - go.datum.net/comet/internal/sshtool/
+          deny:
+            - pkg: go.datum.net/comet
+              desc: internal/sshtool imports no comet package outside itself
+        # Galactic is linked only into comet-galactic. internal/galactic is
+        # denied too, since depguard checks direct imports only.
+        galactic:
+          list-mode: lax
+          files:
+            - $all
+            - "!**/cmd/comet-galactic/**"
+            - "!**/internal/galactic/**"
+          deny:
+            - pkg: go.datum.net/galactic
+              desc: Galactic modules are imported only under cmd/comet-galactic and internal/galactic
+            - pkg: go.datum.net/comet/internal/galactic
+              desc: internal/galactic is imported only by cmd/comet-galactic, so only it links Galactic
+        # Fleet is linked only into comet-inventory-fleet, likewise.
+        fleet:
+          list-mode: lax
+          files:
+            - $all
+            - "!**/cmd/comet-inventory-fleet/**"
+            - "!**/internal/inventoryfleet/**"
+          deny:
+            - pkg: go.datum.net/fleet
+              desc: Fleet modules are imported only under cmd/comet-inventory-fleet and internal/inventoryfleet
+            - pkg: go.datum.net/comet/internal/inventoryfleet
+              desc: internal/inventoryfleet is imported only by cmd/comet-inventory-fleet, so only it links Fleet
   exclusions:
     rules:
       # Tests read and write temp files and run ssh-keygen by design.

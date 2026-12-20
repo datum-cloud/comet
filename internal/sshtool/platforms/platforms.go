@@ -19,7 +19,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"go.datum.net/comet/internal/driver"
+	"go.datum.net/comet/internal/sshtool/driver"
 )
 
 // file is the platforms file document.

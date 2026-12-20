@@ -12,7 +12,7 @@ the [releases page](https://github.com/datum-cloud/comet/releases) and put the
 `comet` binary on your `PATH`. Or build from a checkout:
 
 ```sh
-task build   # writes bin/comet
+task build   # writes bin/comet and bin/comet-ssh
 ```
 
 `comet` drives the system OpenSSH client, so `ssh` must be on `PATH`. Windows
@@ -192,11 +192,11 @@ run stops before any device is contacted.
 
 ## Extending
 
-Transports implement `driver.Session` in `internal/driver` and register a
-`driver.Factory` under a name from their package's `init` function; `main.go`
-imports each transport for that side effect. The `--transport` flag and the
-inventory `transport` field select one. NETCONF, eAPI or gNMI support is added
-the same way.
+Transports implement `driver.Session` in `internal/sshtool/driver` and
+register a `driver.Factory` under a name from their package's `init`
+function; `cmd/comet-ssh/main.go` imports each transport for that side
+effect. The `--transport` flag and the inventory `transport` field select
+one. NETCONF, eAPI or gNMI support is added the same way.
 
 Supporting another operating system over SSH needs no code change: define it
 in the platforms file.

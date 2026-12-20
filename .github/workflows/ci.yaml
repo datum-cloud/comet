@@ -81,11 +81,12 @@ jobs:
 
       # Lint and test only compile for the runner's platform; this catches
       # code that fails to compile on another supported OS or architecture.
+      # With several packages, go build compiles each and discards the output.
       - name: Build for supported platforms
         run: |
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             echo "Building ${target}"
-            GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null .
+            GOOS=${target%/*} GOARCH=${target#*/} go build ./cmd/...
           done
 
   notice:

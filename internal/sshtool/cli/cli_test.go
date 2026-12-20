@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"go.datum.net/comet/internal/driver"
+	"go.datum.net/comet/internal/sshtool/driver"
 )
 
 // garbledError is the error RunCommands returns for a target whose host starts
@@ -107,7 +107,7 @@ func (w stderrWriter) Write(p []byte) (int, error) {
 	return w.h.stderr.Write(p)
 }
 
-// execute runs comet with args against fake sessions. Platforms come from
+// execute runs comet-ssh with args against fake sessions. Platforms come from
 // testdata/platforms.yaml unless env sets COMET_PLATFORMS. The "bad" platform
 // is rejected at validation, as a real transport rejects an unusable one.
 func (h *harness) execute(t *testing.T, args ...string) error {

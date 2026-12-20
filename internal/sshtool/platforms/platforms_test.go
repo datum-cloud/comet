@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.datum.net/comet/internal/inventory"
+	"go.datum.net/comet/internal/sshtool/inventory"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -126,12 +126,12 @@ func TestParseRejectsUnusableDefinitionFiles(t *testing.T) {
 // The example platforms file loads, and defines every platform the example
 // inventory uses.
 func TestExamples(t *testing.T) {
-	defined, err := Load("../../examples/platforms.example.yaml")
+	defined, err := Load("../../../examples/platforms.example.yaml")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 
-	inv, err := inventory.Load("../../examples/inventory.example.yaml")
+	inv, err := inventory.Load("../../../examples/inventory.example.yaml")
 	if err != nil {
 		t.Fatalf("inventory.Load: %v", err)
 	}

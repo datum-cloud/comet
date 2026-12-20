@@ -21,4 +21,10 @@
 // stripped), and an update merges containers but replaces lists. Paths may
 // not contain wildcards. Every value is returned in JSON or JSON_IETF
 // encoding.
+//
+// Get returns the subtree at each path as one value. Subscribe reports
+// leaves, as a target does without allow_aggregation: its initial updates and
+// every later notification carry one update per added or changed leaf and one
+// delete per removed leaf, each under its full path. Config.ListKeys names the
+// key leaves of lists not keyed by "name".
 package gnmitest

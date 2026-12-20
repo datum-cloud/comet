@@ -14,6 +14,10 @@ import (
 	"k8s.io/utils/clock"
 )
 
+// DefaultRollbackDuration is the rollback duration of a commit that sets
+// none, as the gNMI commit-confirmed specification gives it.
+const DefaultRollbackDuration = 10 * time.Minute
+
 // pendingCommit is a commit-confirmed commit awaiting confirmation.
 type pendingCommit struct {
 	id       string
@@ -45,9 +49,12 @@ func (t *Target) commitLocked(req *gpb.SetRequest, c *gnmi_ext.Commit, refuse bo
 		if t.pending != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "commit %q is already pending", t.pending.id)
 		}
-		d := cr.GetRollbackDuration().AsDuration()
-		if err := checkDuration(d); err != nil {
-			return nil, err
+		d := DefaultRollbackDuration
+		if cr.GetRollbackDuration() != nil {
+			d = cr.GetRollbackDuration().AsDuration()
+			if err := checkDuration(d); err != nil {
+				return nil, err
+			}
 		}
 		next, results, err := applyOps(t.tree, req, refuse)
 		if err != nil {

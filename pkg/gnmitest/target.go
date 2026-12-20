@@ -43,6 +43,12 @@ type Config struct {
 	// GNMIVersion is the gNMI version Capabilities reports. Default: 0.10.0.
 	GNMIVersion string
 
+	// ListKeys names the key leaves of each list, by list name, so that a
+	// subscription can report each entry's leaves under a keyed path. A list
+	// not named here is keyed by "name" when every entry has one; any other
+	// list is reported as one leaf holding the whole array.
+	ListKeys map[string][]string
+
 	// Chassis is the name of the chassis component. Default: chassis.
 	Chassis string
 	// Model is served at the chassis component's state/model-name when set.

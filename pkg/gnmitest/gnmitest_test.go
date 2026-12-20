@@ -251,6 +251,12 @@ func TestCapabilitiesAndIdentity(t *testing.T) {
 // channel.
 func subscribe(t *testing.T, f *fixture, paths ...string) <-chan *gpb.SubscribeResponse {
 	t.Helper()
+	return subscribeUnder(t, f, "", paths...)
+}
+
+// subscribeUnder is subscribe with a subscription prefix.
+func subscribeUnder(t *testing.T, f *fixture, prefix string, paths ...string) <-chan *gpb.SubscribeResponse {
+	t.Helper()
 	sctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	stream, err := f.client.Subscribe(sctx)
@@ -258,6 +264,9 @@ func subscribe(t *testing.T, f *fixture, paths ...string) <-chan *gpb.SubscribeR
 		t.Fatal(err)
 	}
 	list := &gpb.SubscriptionList{Mode: gpb.SubscriptionList_STREAM, Encoding: gpb.Encoding_JSON_IETF}
+	if prefix != "" {
+		list.Prefix = MustParsePath(prefix)
+	}
 	for _, p := range paths {
 		list.Subscription = append(list.Subscription, &gpb.Subscription{Path: MustParsePath(p), Mode: gpb.SubscriptionMode_ON_CHANGE})
 	}
@@ -395,6 +404,21 @@ func TestCommitConfirmed(t *testing.T) {
 		_, err = f.client.Set(ctx(t), withCommit(update(descPath, `"other"`), commitReq("c2")))
 		wantCode(t, err, codes.FailedPrecondition)
 		wantTree(t, f, applied)
+	})
+
+	t.Run("default rollback duration", func(t *testing.T) {
+		f := start(t, Config{CommitConfirmed: true})
+		noDuration := &gnmi_ext.Commit{Id: "c1", Action: &gnmi_ext.Commit_Commit{Commit: &gnmi_ext.CommitRequest{}}}
+		if _, err := f.client.Set(ctx(t), withCommit(change(), noDuration)); err != nil {
+			t.Fatal(err)
+		}
+		f.clock.Step(DefaultRollbackDuration - time.Second)
+		if !f.target.CommitPending() {
+			t.Fatal("commit lapsed before the default rollback duration")
+		}
+		f.clock.Step(2 * time.Second)
+		waitFor(t, "rollback", func() bool { return !f.target.CommitPending() })
+		wantTree(t, f, initialConfig)
 	})
 
 	t.Run("disabled", func(t *testing.T) {
@@ -572,4 +596,126 @@ func TestParsePath(t *testing.T) {
 			t.Errorf("ParsePath(%q) succeeded", bad)
 		}
 	}
+}
+
+// waitFor polls cond until it holds, for work the target finishes on another
+// goroutine.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// leafChanges returns a notification's updates as path to decoded value, and
+// its deletes as paths.
+func leafChanges(t *testing.T, r *gpb.SubscribeResponse) (map[string]any, []string) {
+	t.Helper()
+	n := r.GetUpdate()
+	if n == nil {
+		t.Fatalf("response = %v, want a notification", r)
+	}
+	upd := map[string]any{}
+	for _, u := range n.GetUpdate() {
+		v, err := decodeJSON(u.GetVal().GetJsonIetfVal())
+		if err != nil {
+			t.Fatal(err)
+		}
+		upd[pathString(u.GetPath().GetElem())] = v
+	}
+	var del []string
+	for _, p := range n.GetDelete() {
+		del = append(del, pathString(p.GetElem()))
+	}
+	return upd, del
+}
+
+func wantChanges(t *testing.T, r *gpb.SubscribeResponse, wantUpd map[string]any, wantDel []string) {
+	t.Helper()
+	upd, del := leafChanges(t, r)
+	if wantUpd == nil {
+		wantUpd = map[string]any{}
+	}
+	if !reflect.DeepEqual(upd, wantUpd) {
+		t.Errorf("updates = %v, want %v", upd, wantUpd)
+	}
+	if !reflect.DeepEqual(del, wantDel) {
+		t.Errorf("deletes = %v, want %v", del, wantDel)
+	}
+}
+
+func TestContainerSubscriptionReportsLeaves(t *testing.T) {
+	const (
+		entry  = "/interfaces/interface[name=port1]"
+		config = entry + "/config"
+	)
+	f := start(t, Config{})
+	ch := subscribe(t, f, config)
+	wantChanges(t, next(t, ch), map[string]any{
+		config + "/name":        "port1",
+		config + "/description": "a",
+		config + "/mtu":         json.Number("1500"),
+	}, nil)
+	wantSync(t, ch)
+
+	t.Run("changing one leaf updates that leaf", func(t *testing.T) {
+		if err := f.target.ChangeOutOfBand(update(descPath, `"changed"`)); err != nil {
+			t.Fatal(err)
+		}
+		wantChanges(t, next(t, ch), map[string]any{descPath: "changed"}, nil)
+	})
+	t.Run("deleting a leaf deletes that leaf", func(t *testing.T) {
+		if err := f.target.ChangeOutOfBand(&gpb.SetRequest{Delete: []*gpb.Path{MustParsePath(config + "/mtu")}}); err != nil {
+			t.Fatal(err)
+		}
+		wantChanges(t, next(t, ch), nil, []string{config + "/mtu"})
+	})
+	t.Run("replacing a list entry", func(t *testing.T) {
+		req := &gpb.SetRequest{Replace: []*gpb.Update{{
+			Path: MustParsePath(entry),
+			Val:  jsonVal(`{"name":"port1","config":{"name":"port1","description":"replaced","enabled":true}}`),
+		}}}
+		if err := f.target.ChangeOutOfBand(update(config+"/mtu", `9000`)); err != nil {
+			t.Fatal(err)
+		}
+		wantChanges(t, next(t, ch), map[string]any{config + "/mtu": json.Number("9000")}, nil)
+		if err := f.target.ChangeOutOfBand(req); err != nil {
+			t.Fatal(err)
+		}
+		// name is unchanged, so only the changed, added and removed leaves
+		// are reported.
+		wantChanges(t, next(t, ch), map[string]any{
+			config + "/description": "replaced",
+			config + "/enabled":     true,
+		}, []string{config + "/mtu"})
+	})
+	t.Run("deleting the entry deletes every leaf", func(t *testing.T) {
+		if err := f.target.ChangeOutOfBand(&gpb.SetRequest{Delete: []*gpb.Path{MustParsePath(entry)}}); err != nil {
+			t.Fatal(err)
+		}
+		wantChanges(t, next(t, ch), nil, []string{
+			config + "/description", config + "/enabled", config + "/name",
+		})
+	})
+}
+
+func TestListSubscriptionKeysEntries(t *testing.T) {
+	f := start(t, Config{
+		InitialConfig: []byte(`{"interfaces":{"interface":[{"name":"port1","subinterfaces":{"subinterface":[
+			{"index":0,"config":{"index":0,"enabled":true}}]}}]}}`),
+		ListKeys: map[string][]string{"subinterface": {"index"}},
+	})
+	// Paths in notifications are relative to the subscription prefix.
+	ch := subscribeUnder(t, f, "/interfaces", "/interface")
+	wantChanges(t, next(t, ch), map[string]any{
+		"/interface[name=port1]/name":                                               "port1",
+		"/interface[name=port1]/subinterfaces/subinterface[index=0]/index":          json.Number("0"),
+		"/interface[name=port1]/subinterfaces/subinterface[index=0]/config/index":   json.Number("0"),
+		"/interface[name=port1]/subinterfaces/subinterface[index=0]/config/enabled": true,
+	}, nil)
+	wantSync(t, ch)
 }

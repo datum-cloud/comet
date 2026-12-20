@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
@@ -364,8 +366,8 @@ func pathString(elems []*gpb.PathElem) string {
 	for _, e := range elems {
 		b.WriteByte('/')
 		b.WriteString(e.GetName())
-		for k, v := range e.GetKey() {
-			fmt.Fprintf(&b, "[%s=%s]", k, v)
+		for _, k := range slices.Sorted(maps.Keys(e.GetKey())) {
+			fmt.Fprintf(&b, "[%s=%s]", k, e.GetKey()[k])
 		}
 	}
 	return b.String()

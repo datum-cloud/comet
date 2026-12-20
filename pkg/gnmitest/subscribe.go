@@ -16,13 +16,14 @@ import (
 // stream's goroutine sends them, which it does only while subscriptions are
 // not stalled.
 type subscriber struct {
-	prefix *gpb.Path
-	paths  []*gpb.Path
-	elems  [][]*gpb.PathElem
-	enc    gpb.Encoding
-	once   bool
-	queue  []*gpb.SubscribeResponse
-	wake   chan struct{}
+	prefix   *gpb.Path
+	paths    []*gpb.Path
+	elems    [][]*gpb.PathElem
+	enc      gpb.Encoding
+	listKeys map[string][]string
+	once     bool
+	queue    []*gpb.SubscribeResponse
+	wake     chan struct{}
 }
 
 func (s *subscriber) signal() {
@@ -32,41 +33,79 @@ func (s *subscriber) signal() {
 	}
 }
 
-// update queues the value of path i, or its deletion when it is absent.
-func (s *subscriber) update(i int, v any, present bool, ts int64) {
+// relPath returns a leaf's path relative to the subscription prefix, with the
+// origin of subscription path i.
+func (s *subscriber) relPath(i int, elems []*gpb.PathElem) *gpb.Path {
+	return &gpb.Path{Origin: s.paths[i].GetOrigin(), Elem: elems[len(s.prefix.GetElem()):]}
+}
+
+// leavesAt returns the leaves under subscription path i in view.
+func (s *subscriber) leavesAt(i int, view map[string]any) map[string]leaf {
+	v, ok := lookup(view, s.elems[i])
+	if !ok {
+		return nil
+	}
+	return leaves(s.elems[i], v, s.listKeys)
+}
+
+// notify queues one notification for subscription path i with an update per
+// leaf in upd and a delete per leaf in del. It reports whether it queued one.
+func (s *subscriber) notify(i int, upd, del []leaf, ts int64) bool {
+	if len(upd) == 0 && len(del) == 0 {
+		return false
+	}
 	n := &gpb.Notification{Timestamp: ts, Prefix: s.prefix}
-	if present {
-		val, err := encode(v, s.enc)
+	for _, l := range upd {
+		val, err := encode(l.value, s.enc)
 		if err != nil {
-			return
+			continue
 		}
-		n.Update = []*gpb.Update{{Path: s.paths[i], Val: val}}
-	} else {
-		n.Delete = []*gpb.Path{s.paths[i]}
+		n.Update = append(n.Update, &gpb.Update{Path: s.relPath(i, l.elems), Val: val})
+	}
+	for _, l := range del {
+		n.Delete = append(n.Delete, s.relPath(i, l.elems))
 	}
 	s.queue = append(s.queue, &gpb.SubscribeResponse{
 		Response: &gpb.SubscribeResponse_Update{Update: n},
 	})
+	return true
 }
 
-// diff queues one notification for each subscribed path whose value differs
-// between before and after.
+// initial queues the current leaves under subscription path i.
+func (s *subscriber) initial(i int, view map[string]any, ts int64) {
+	now := s.leavesAt(i, view)
+	upd := make([]leaf, 0, len(now))
+	for _, k := range sortedKeys(now) {
+		upd = append(upd, now[k])
+	}
+	s.notify(i, upd, nil, ts)
+}
+
+// diff queues, for each subscription path, one notification with an update
+// for every leaf added or changed between before and after and a delete for
+// every leaf removed. Subscribing to a container thus reports leaves, as a
+// target does without allow_aggregation.
 func (s *subscriber) diff(before, after map[string]any, ts int64) {
 	if s.once {
 		return
 	}
 	queued := false
-	for i, elems := range s.elems {
-		ov, ook := lookup(before, elems)
-		nv, nok := lookup(after, elems)
-		if ook == nok && reflect.DeepEqual(ov, nv) {
-			continue
+	for i := range s.elems {
+		old, now := s.leavesAt(i, before), s.leavesAt(i, after)
+		var upd, del []leaf
+		for _, k := range sortedKeys(now) {
+			if o, ok := old[k]; !ok || !reflect.DeepEqual(o.value, now[k].value) {
+				upd = append(upd, now[k])
+			}
 		}
-		if !ook && !nok {
-			continue
+		for _, k := range sortedKeys(old) {
+			if _, ok := now[k]; !ok {
+				del = append(del, old[k])
+			}
 		}
-		s.update(i, nv, nok, ts)
-		queued = true
+		if s.notify(i, upd, del, ts) {
+			queued = true
+		}
 	}
 	if queued {
 		s.signal()
@@ -92,10 +131,11 @@ func (srv *server) Subscribe(stream gpb.GNMI_SubscribeServer) error {
 		return err
 	}
 	sub := &subscriber{
-		prefix: list.GetPrefix(),
-		enc:    list.GetEncoding(),
-		once:   list.GetMode() == gpb.SubscriptionList_ONCE,
-		wake:   make(chan struct{}, 1),
+		prefix:   list.GetPrefix(),
+		enc:      list.GetEncoding(),
+		listKeys: t.cfg.ListKeys,
+		once:     list.GetMode() == gpb.SubscriptionList_ONCE,
+		wake:     make(chan struct{}, 1),
 	}
 	for _, s := range list.GetSubscription() {
 		if list.GetMode() == gpb.SubscriptionList_STREAM {
@@ -116,10 +156,8 @@ func (srv *server) Subscribe(stream gpb.GNMI_SubscribeServer) error {
 	if !list.GetUpdatesOnly() {
 		view := t.viewLocked()
 		ts := t.cfg.Clock.Now().UnixNano()
-		for i, elems := range sub.elems {
-			if v, ok := lookup(view, elems); ok {
-				sub.update(i, v, true, ts)
-			}
+		for i := range sub.elems {
+			sub.initial(i, view, ts)
 		}
 	}
 	sub.queue = append(sub.queue, &gpb.SubscribeResponse{

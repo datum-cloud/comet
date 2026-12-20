@@ -12,12 +12,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 )
@@ -215,15 +218,19 @@ func checkCRD(crd *apiextensionsv1.CustomResourceDefinition, reserved reservedIn
 }
 
 // TestCRDNames checks every CRD that `task generate` wrote. It passes with
-// none, before the first kind lands.
+// none only while the package registers no kinds.
 func TestCRDNames(t *testing.T) {
 	_, reserved := loadReservedNames(t)
 	crds, err := loadCRDs(crdDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(crds) == 0 {
-		t.Logf("no CRDs in %s", crdDir)
+	kinds, err := registeredKinds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCRDsLoaded(kinds, len(crds)); err != nil {
+		t.Fatal(err)
 	}
 	for i := range crds {
 		crd := &crds[i]
@@ -232,6 +239,103 @@ func TestCRDNames(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// pkgMarker gives this package's import path, which the API's own kinds
+// share. The meta/v1 options and WatchEvent types that AddToGroupVersion
+// registers come from another package.
+type pkgMarker struct{}
+
+// registeredKinds returns the kinds this package adds to a scheme, sorted.
+func registeredKinds() ([]string, error) {
+	s := runtime.NewScheme()
+	if err := AddToScheme(s); err != nil {
+		return nil, err
+	}
+
+	return packageKinds(s), nil
+}
+
+// packageKinds returns the kinds in s under GroupVersion whose Go types are
+// in this package, sorted.
+func packageKinds(s *runtime.Scheme) []string {
+	pkg := reflect.TypeFor[pkgMarker]().PkgPath()
+	var kinds []string
+	for kind, typ := range s.KnownTypes(GroupVersion) {
+		if typ.PkgPath() == pkg {
+			kinds = append(kinds, kind)
+		}
+	}
+	slices.Sort(kinds)
+
+	return kinds
+}
+
+// probeKind is a test-only kind in this package, standing in for the first
+// real kind.
+type probeKind struct {
+	metav1.TypeMeta `json:",inline"`
+}
+
+func (p *probeKind) DeepCopyObject() runtime.Object { c := *p; return &c }
+
+// TestPackageKindsCountsOwnKinds checks that a kind from this package is
+// counted next to the meta/v1 types, so checkCRDsLoaded sees it.
+func TestPackageKindsCountsOwnKinds(t *testing.T) {
+	s := runtime.NewScheme()
+	if err := AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	s.AddKnownTypes(GroupVersion, &probeKind{})
+	if got, want := packageKinds(s), []string{"probeKind"}; !slices.Equal(got, want) {
+		t.Errorf("packageKinds() = %v, want %v", got, want)
+	}
+	if err := checkCRDsLoaded(packageKinds(s), 0); err == nil {
+		t.Error("checkCRDsLoaded with a registered kind and no CRDs returned nil")
+	}
+}
+
+// checkCRDsLoaded fails when the package registers kinds but no CRDs load,
+// so a moved CRD output path cannot turn the name check off unnoticed.
+func checkCRDsLoaded(kinds []string, crds int) error {
+	if len(kinds) > 0 && crds == 0 {
+		return fmt.Errorf("%s registers kinds %v but no CRDs load from %s", GroupVersion, kinds, crdDir)
+	}
+
+	return nil
+}
+
+func TestCheckCRDsLoaded(t *testing.T) {
+	tests := []struct {
+		name    string
+		kinds   []string
+		crds    int
+		wantErr bool
+	}{
+		{name: "no kinds and no CRDs", kinds: nil, crds: 0, wantErr: false},
+		{name: "kinds and no CRDs", kinds: []string{"NetworkElement"}, crds: 0, wantErr: true},
+		{name: "kinds and CRDs", kinds: []string{"NetworkElement"}, crds: 1, wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkCRDsLoaded(tt.kinds, tt.crds)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("checkCRDsLoaded(%v, %d) = %v, want error %t", tt.kinds, tt.crds, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestRegisteredKindsSkipsMetaTypes checks that the meta/v1 types
+// AddToGroupVersion adds do not count as kinds; the group has none yet.
+func TestRegisteredKindsSkipsMetaTypes(t *testing.T) {
+	kinds, err := registeredKinds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kinds) != 0 {
+		t.Errorf("registeredKinds() = %v, want none before the first kind lands", kinds)
 	}
 }
 

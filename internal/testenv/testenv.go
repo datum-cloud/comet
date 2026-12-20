@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -109,7 +110,11 @@ func New() (*Env, error) {
 	}
 
 	environment := &envtest.Environment{
-		Scheme: scheme,
+		// Always start a local API server. Left nil, envtest reads
+		// USE_EXISTING_CLUSTER and would run the tests, and install comet's
+		// CRDs and webhooks, on the current kubeconfig context.
+		UseExistingCluster: ptr.To(false),
+		Scheme:             scheme,
 		CRDInstallOptions: envtest.CRDInstallOptions{
 			Paths:              []string{filepath.Join(root, "config", "crd", "bases")},
 			ErrorIfPathMissing: false,

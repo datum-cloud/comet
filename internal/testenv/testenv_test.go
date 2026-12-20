@@ -7,6 +7,8 @@ package testenv
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,6 +39,49 @@ func TestStart(t *testing.T) {
 	}
 	if !env.Scheme.IsVersionRegistered(cometv1alpha1.GroupVersion) {
 		t.Errorf("%s is not registered in the scheme", cometv1alpha1.GroupVersion)
+	}
+}
+
+// TestStartIgnoresExistingCluster checks that USE_EXISTING_CLUSTER=true
+// cannot point the tests at the kubeconfig's cluster. The kubeconfig here
+// names an unreachable documentation address, so a regression fails the
+// host check instead of touching a real cluster.
+func TestStartIgnoresExistingCluster(t *testing.T) {
+	home := t.TempDir()
+	kubeconfig := filepath.Join(home, "kubeconfig")
+	const cfg = `apiVersion: v1
+kind: Config
+clusters:
+- name: remote
+  cluster:
+    server: https://192.0.2.1:6443
+contexts:
+- name: remote
+  context:
+    cluster: remote
+    user: remote
+users:
+- name: remote
+  user:
+    token: not-a-secret
+current-context: remote
+`
+	if err := os.WriteFile(kubeconfig, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("USE_EXISTING_CLUSTER", "true")
+
+	env := Start(t)
+
+	u, err := url.Parse(env.Config.Host)
+	if err != nil {
+		t.Fatalf("parse API server host %q: %v", env.Config.Host, err)
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		t.Fatalf("API server host is %q, want a loopback address", env.Config.Host)
 	}
 }
 

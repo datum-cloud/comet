@@ -22,8 +22,11 @@ import (
 //
 // On a Unix socket listener tlsConfig must be nil: the socket's file
 // permissions are its access control (see [ListenUnix]). On any other
-// listener tlsConfig is required and must require and verify client
-// certificates, as [ServerTLSConfig] builds, so every connection is mTLS.
+// listener tlsConfig is required, as [ServerTLSConfig] builds: it must
+// require and verify client certificates against a non-empty ClientCAs, and
+// must not set GetConfigForClient. So every connection is mTLS, and a CA
+// bundle that failed to load stops the provider instead of trusting the
+// system roots.
 //
 // opts are passed to [grpc.NewServer] after the transport credentials.
 func Serve(ctx context.Context, lis net.Listener, impl ProviderServer, tlsConfig *tls.Config, opts ...grpc.ServerOption) error {
@@ -32,11 +35,8 @@ func Serve(ctx context.Context, lis net.Listener, impl ProviderServer, tlsConfig
 			return errors.New("serve: a Unix socket takes no TLS config")
 		}
 	} else {
-		if tlsConfig == nil {
-			return fmt.Errorf("serve on %s: TCP needs an mTLS config", lis.Addr())
-		}
-		if tlsConfig.ClientAuth != tls.RequireAndVerifyClientCert {
-			return fmt.Errorf("serve on %s: the TLS config must require and verify client certificates", lis.Addr())
+		if err := checkServerTLS(tlsConfig); err != nil {
+			return fmt.Errorf("serve on %s: %w", lis.Addr(), err)
 		}
 		opts = append([]grpc.ServerOption{grpc.Creds(credentials.NewTLS(tlsConfig))}, opts...)
 	}

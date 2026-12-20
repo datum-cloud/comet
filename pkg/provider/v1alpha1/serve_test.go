@@ -154,11 +154,11 @@ func TestDescribeOverMTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serve(t, lis, ServerTLSConfig(serverCert, ca.pool))
+	serve(t, lis, must(t)(ServerTLSConfig(serverCert, ca.pool)))
 	target := lis.Addr().String()
 
 	t.Run("trusted client", func(t *testing.T) {
-		c, err := Dial(target, ClientTLSConfig(clientCert, ca.pool, "localhost"))
+		c, err := Dial(target, must(t)(ClientTLSConfig(clientCert, ca.pool, "localhost")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +169,7 @@ func TestDescribeOverMTLS(t *testing.T) {
 	})
 
 	t.Run("client from an untrusted CA", func(t *testing.T) {
-		c, err := Dial(target, ClientTLSConfig(rogueCert, ca.pool, "localhost"))
+		c, err := Dial(target, must(t)(ClientTLSConfig(rogueCert, ca.pool, "localhost")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,23 +182,49 @@ func TestDescribeOverMTLS(t *testing.T) {
 			t.Errorf("Describe error code = %v (%v), want Unavailable", code, err)
 		}
 	})
+}
 
-	t.Run("client without a certificate", func(t *testing.T) {
-		cfg := ClientTLSConfig(clientCert, ca.pool, "localhost")
-		cfg.Certificates = nil
-		if _, err := Dial(target, cfg); err == nil {
-			t.Fatal("Dial accepted a TLS config without a client certificate")
+// must fails the test on a TLS helper's error.
+func must(t *testing.T) func(*tls.Config, error) *tls.Config {
+	return func(cfg *tls.Config, err error) *tls.Config {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
+		return cfg
+	}
+}
+
+func TestTLSHelpersRefuseMissingCAs(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	cert := ca.issue(t, "provider", x509.ExtKeyUsageServerAuth)
+	for name, pool := range map[string]*x509.CertPool{"nil": nil, "empty": x509.NewCertPool()} {
+		if _, err := ServerTLSConfig(cert, pool); err == nil {
+			t.Errorf("ServerTLSConfig with %s client CAs: no error", name)
+		}
+		if _, err := ClientTLSConfig(cert, pool, "localhost"); err == nil {
+			t.Errorf("ClientTLSConfig with %s root CAs: no error", name)
+		}
+	}
 }
 
 func TestServeRefusesWeakConfig(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
 	serverCert := ca.issue(t, "provider", x509.ExtKeyUsageServerAuth)
-	noClientAuth := ServerTLSConfig(serverCert, ca.pool)
-	noClientAuth.ClientAuth = tls.VerifyClientCertIfGiven
-
-	for name, cfg := range map[string]*tls.Config{"no TLS": nil, "client certificates optional": noClientAuth} {
+	weaken := func(f func(*tls.Config)) *tls.Config {
+		cfg := must(t)(ServerTLSConfig(serverCert, ca.pool))
+		f(cfg)
+		return cfg
+	}
+	for name, cfg := range map[string]*tls.Config{
+		"no TLS":                       nil,
+		"client certificates optional": weaken(func(c *tls.Config) { c.ClientAuth = tls.VerifyClientCertIfGiven }),
+		"nil client CAs":               weaken(func(c *tls.Config) { c.ClientCAs = nil }),
+		"empty client CAs":             weaken(func(c *tls.Config) { c.ClientCAs = x509.NewCertPool() }),
+		"GetConfigForClient set": weaken(func(c *tls.Config) {
+			c.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, nil }
+		}),
+	} {
 		lis, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -210,11 +236,27 @@ func TestServeRefusesWeakConfig(t *testing.T) {
 	}
 }
 
-func TestDialRefusesPlaintextTCP(t *testing.T) {
-	if _, err := Dial("127.0.0.1:1", nil); err == nil {
-		t.Fatal("Dial over TCP without TLS returned no error")
+func TestDialRefusesWeakConfig(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	clientCert := ca.issue(t, "agent", x509.ExtKeyUsageClientAuth)
+	weaken := func(f func(*tls.Config)) *tls.Config {
+		cfg := must(t)(ClientTLSConfig(clientCert, ca.pool, "localhost"))
+		f(cfg)
+		return cfg
 	}
-	if _, err := Dial("unix:///tmp/p.sock", &tls.Config{MinVersion: tls.VersionTLS13}); err == nil {
-		t.Fatal("Dial to a Unix socket with a TLS config returned no error")
+	for name, cfg := range map[string]*tls.Config{
+		"no TLS":                nil,
+		"no client certificate": weaken(func(c *tls.Config) { c.Certificates = nil }),
+		"nil root CAs":          weaken(func(c *tls.Config) { c.RootCAs = nil }),
+		"empty root CAs":        weaken(func(c *tls.Config) { c.RootCAs = x509.NewCertPool() }),
+		"InsecureSkipVerify":    weaken(func(c *tls.Config) { c.InsecureSkipVerify = true }),
+	} {
+		if c, err := Dial("127.0.0.1:1", cfg); err == nil {
+			_ = c.Close()
+			t.Errorf("%s: Dial over TCP returned no error", name)
+		}
+	}
+	if _, err := Dial("unix:///tmp/p.sock", must(t)(ClientTLSConfig(clientCert, ca.pool, "localhost"))); err == nil {
+		t.Error("Dial to a Unix socket with a TLS config returned no error")
 	}
 }

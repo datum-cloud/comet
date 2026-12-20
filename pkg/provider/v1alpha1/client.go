@@ -38,8 +38,10 @@ func NewClient(cc grpc.ClientConnInterface) *Client {
 // A target of the form unix:///path/to/socket (or unix:relative/path) is a
 // Unix socket, and tlsConfig must be nil: the socket's file permissions are
 // its access control. Any other target is a gRPC TCP target such as
-// host:port, and tlsConfig is required and must hold a client certificate,
-// as [ClientTLSConfig] builds, so the connection is mTLS.
+// host:port, and tlsConfig is required, as [ClientTLSConfig] builds: it must
+// hold a client certificate and a non-empty RootCAs, and must not set
+// InsecureSkipVerify. So the connection is mTLS, and the provider is never
+// verified against the system roots.
 //
 // opts are passed to [grpc.NewClient] after the transport credentials.
 func Dial(target string, tlsConfig *tls.Config, opts ...grpc.DialOption) (*Client, error) {
@@ -50,11 +52,8 @@ func Dial(target string, tlsConfig *tls.Config, opts ...grpc.DialOption) (*Clien
 		}
 		creds = insecure.NewCredentials()
 	} else {
-		if tlsConfig == nil {
-			return nil, fmt.Errorf("dial %s: TCP needs an mTLS config", target)
-		}
-		if len(tlsConfig.Certificates) == 0 && tlsConfig.GetClientCertificate == nil {
-			return nil, fmt.Errorf("dial %s: the TLS config has no client certificate", target)
+		if err := checkClientTLS(tlsConfig); err != nil {
+			return nil, fmt.Errorf("dial %s: %w", target, err)
 		}
 		creds = credentials.NewTLS(tlsConfig)
 	}

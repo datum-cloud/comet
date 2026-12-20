@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
@@ -473,20 +472,5 @@ func mustUpdate(ctx context.Context, t *testing.T, c client.Client, obj client.O
 	t.Helper()
 	if err := c.Update(ctx, obj); err != nil {
 		t.Fatalf("update %s: %v", obj.GetName(), err)
-	}
-}
-
-// wantInvalid fails unless err is an Invalid error whose message contains
-// want.
-func wantInvalid(t *testing.T, err error, want string) {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("write accepted, want it refused with %q", want)
-	}
-	if !apierrors.IsInvalid(err) {
-		t.Fatalf("error %v is not Invalid", err)
-	}
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("error %v does not contain %q", err, want)
 	}
 }

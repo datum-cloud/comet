@@ -1,0 +1,273 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package platformtest
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/openconfig/gnmi/proto/gnmi"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+
+	"go.datum.net/comet/pkg/platformtest/internal/testprovider"
+	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
+)
+
+const fixtures = "testdata"
+
+func neverOwned() map[string][]*gnmi.Path {
+	return map[string][]*gnmi.Path{
+		testprovider.Platform: MustParsePaths("/interfaces/interface[name=mgmt0]", "/system/aaa"),
+	}
+}
+
+// recorder stands in for *testing.T: it records each failure under the
+// subtest it happened in instead of failing.
+type recorder struct {
+	ctx  context.Context
+	name string
+	log  *failureLog
+}
+
+type failureLog struct {
+	mu       sync.Mutex
+	failures []string // "<subtest path>: <message>"
+	ran      []string // every subtest path entered
+}
+
+func (r *recorder) Helper()                  {}
+func (r *recorder) Context() context.Context { return r.ctx }
+
+func (r *recorder) Errorf(format string, args ...any) {
+	r.log.mu.Lock()
+	defer r.log.mu.Unlock()
+	r.log.failures = append(r.log.failures, r.name+": "+fmt.Sprintf(format, args...))
+}
+
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+func (r *recorder) Run(name string, f func(t tb)) bool {
+	child := &recorder{ctx: r.ctx, name: strings.TrimPrefix(r.name+"/"+name, "/"), log: r.log}
+	r.log.mu.Lock()
+	r.log.ran = append(r.log.ran, child.name)
+	before := len(r.log.failures)
+	r.log.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f(child)
+	}()
+	<-done
+	r.log.mu.Lock()
+	defer r.log.mu.Unlock()
+	return len(r.log.failures) == before
+}
+
+// record runs the kit against client and returns its failures.
+func record(t *testing.T, client providerv1alpha1.ProviderClient, dir string, never map[string][]*gnmi.Path) *failureLog {
+	t.Helper()
+	log := &failureLog{}
+	root := &recorder{ctx: t.Context(), log: log}
+	root.Run("", func(t tb) { run(t, client, dir, never) })
+	return log
+}
+
+// failedChecks returns the top-level check of each failure, sorted and
+// without repeats.
+func (l *failureLog) failedChecks() []string {
+	var out []string
+	for _, f := range l.failures {
+		name, _, _ := strings.Cut(f, ":")
+		check, _, _ := strings.Cut(name, "/")
+		out = append(out, check)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// bufconnClient serves p in process and returns a client for it.
+func bufconnClient(t *testing.T, p providerv1alpha1.ProviderServer) providerv1alpha1.ProviderClient {
+	t.Helper()
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	providerv1alpha1.RegisterProviderServer(srv, p)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///bufconn",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return providerv1alpha1.NewClient(conn)
+}
+
+// unixClient serves p with providerv1alpha1.Serve on a Unix socket, as a
+// provider binary would, and dials it.
+func unixClient(t *testing.T, p providerv1alpha1.ProviderServer) providerv1alpha1.ProviderClient {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "platformtest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "provider.sock")
+	lis, err := providerv1alpha1.ListenUnix(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- providerv1alpha1.Serve(ctx, lis, p, nil) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-served; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	client, err := providerv1alpha1.Dial("unix://"+sock, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestConformingProvider runs the kit through its public entry point
+// against the conforming test provider, served on a Unix socket.
+func TestConformingProvider(t *testing.T) {
+	Run(t, unixClient(t, testprovider.New(testprovider.Conforming)), fixtures, neverOwned())
+}
+
+// TestConformingProviderRunsEveryCheck checks that the conforming provider
+// passes because every check ran, not because one was skipped.
+func TestConformingProviderRunsEveryCheck(t *testing.T) {
+	log := record(t, bufconnClient(t, testprovider.New(testprovider.Conforming)), fixtures, neverOwned())
+	if len(log.failures) > 0 {
+		t.Fatalf("conforming provider failed:\n%s", strings.Join(log.failures, "\n"))
+	}
+	want := []string{
+		"ImportCompileParity/router-os/1.0/basic",
+		"UncoveredFieldRefusal/router-os/1.0/speed",
+		"NeverOwnedPathRefusal/router-os/1.0/management",
+		"NeverOwnedPathRefusal/router-os/1.0/valid/basic",
+		"NormalizeIdempotence/router-os/1.0/valid/basic",
+		"NormalizeIdempotence/router-os/1.0/normalize/unsorted",
+		"Determinism/router-os/1.0/Describe",
+		"Determinism/router-os/1.0/basic",
+		"SchemaRefusal/router-os/1.0/out-of-range/mtu",
+		"SchemaRefusal/router-os/1.0/missing-mandatory/prefix",
+		"SchemaRefusal/router-os/1.0/dangling-reference/interface",
+		"DeclarationConsistency/router-os/1.0/valid/basic",
+		"DeclarationConsistency/router-os/1.0/uncovered/speed",
+	}
+	for _, w := range want {
+		if !slices.Contains(log.ran, w) {
+			t.Errorf("subtest %s did not run; ran %q", w, log.ran)
+		}
+	}
+	var top []string
+	for _, r := range log.ran {
+		if r != "" && !strings.Contains(r, "/") {
+			top = append(top, r)
+		}
+	}
+	if !slices.Equal(top, Checks()) {
+		t.Errorf("top-level subtests are %q, want %q", top, Checks())
+	}
+}
+
+// TestBrokenVariants checks that each broken provider fails exactly the
+// check it breaks, under that check's name.
+func TestBrokenVariants(t *testing.T) {
+	for _, tc := range []struct {
+		brk  testprovider.Break
+		want string
+	}{
+		{testprovider.BreakParity, CheckImportCompileParity},
+		{testprovider.BreakUncovered, CheckUncoveredFieldRefusal},
+		{testprovider.BreakNeverOwned, CheckNeverOwnedPathRefusal},
+		{testprovider.BreakNormalize, CheckNormalizeIdempotence},
+		{testprovider.BreakDeterminism, CheckDeterminism},
+		{testprovider.BreakSchema, CheckSchemaRefusal},
+		{testprovider.BreakChangeClass, CheckDeclarationConsistency},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			log := record(t, bufconnClient(t, testprovider.New(tc.brk)), fixtures, neverOwned())
+			if got := log.failedChecks(); !slices.Equal(got, []string{tc.want}) {
+				t.Fatalf("failed checks %q, want only %q; failures:\n%s", got, tc.want, strings.Join(log.failures, "\n"))
+			}
+			t.Logf("failures:\n%s", strings.Join(log.failures, "\n"))
+		})
+	}
+}
+
+// TestEmptyFixturesFailEveryCheck checks that a platform with no fixture
+// cases fails every check instead of passing.
+func TestEmptyFixturesFailEveryCheck(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, testprovider.Platform), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	log := record(t, bufconnClient(t, testprovider.New(testprovider.Conforming)), dir, neverOwned())
+	if got := log.failedChecks(); !slices.Equal(got, sortedChecks()) {
+		t.Fatalf("failed checks %q, want all of %q", got, sortedChecks())
+	}
+}
+
+func sortedChecks() []string {
+	c := Checks()
+	slices.Sort(c)
+	return c
+}
+
+// TestSetupRefusals checks that Run fails before any check when the
+// provider, the fixtures and the never-owned paths disagree.
+func TestSetupRefusals(t *testing.T) {
+	other := t.TempDir()
+	if err := os.Mkdir(filepath.Join(other, "switch-os"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		dir   string
+		never map[string][]*gnmi.Path
+		want  string
+	}{
+		{"platform directory mismatch", other, neverOwned(), "but the provider declares"},
+		{"missing fixture directory", filepath.Join(other, "absent"), neverOwned(), "fixtures:"},
+		{"no never-owned paths", fixtures, nil, "no never-owned paths"},
+		{"never-owned for unknown platform", fixtures, map[string][]*gnmi.Path{
+			testprovider.Platform: MustParsePaths("/system"),
+			"switch-os":           MustParsePaths("/system"),
+		}, "does not declare"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := record(t, bufconnClient(t, testprovider.New(testprovider.Conforming)), tc.dir, tc.never)
+			if len(log.failures) != 1 || !strings.Contains(log.failures[0], tc.want) {
+				t.Fatalf("failures %q, want one containing %q", log.failures, tc.want)
+			}
+			for _, r := range log.ran {
+				if r != "" {
+					t.Fatalf("subtest %s ran after a setup failure", r)
+				}
+			}
+		})
+	}
+}

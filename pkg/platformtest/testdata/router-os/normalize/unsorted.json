@@ -1,0 +1,4 @@
+[
+  {"path": "/routes/route[name=default]", "value": {"config": {"interface": "eth0", "prefix": "198.51.100.0/24", "name": "default"}, "name": "default"}},
+  {"path": "/interfaces/interface[name=eth1]", "value": {"config": {"description": "server", "mtu": 1500.0, "name": "eth1"}, "name": "eth1"}}
+]

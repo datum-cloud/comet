@@ -1,0 +1,3 @@
+[
+  {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "Interface", "metadata": {"name": "mgmt0"}, "spec": {"mtu": 1500}}
+]

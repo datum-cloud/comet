@@ -1,0 +1,188 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 770" width="1400" height="770" font-family="Inter, Roboto, Helvetica, Arial, sans-serif">
+  <style>
+    svg { --t:#1f2933; --s:#52606d; --halo:#ffffff; --line:#52606d; --gnmi:#3b73b9;
+      --ext-f:#f4f5f7; --ext-s:#9aa5b1; --api-f:#fff8e1; --api-s:#e0b84f; --gen-f:#f1e9f7; --gen-s:#9f7aba;
+      --wl-f:#e6f0fb; --wl-s:#5b8fc7; --sec-f:#e7f5e9; --sec-s:#6aa874; --el-f:#fdeaea; --el-s:#c96a6a;
+      --panel-f:#fffdf5; --elg-f:#fffafa; --frame:#9aa5b1; }
+    @media (prefers-color-scheme: dark) {
+      svg { --t:#e4e7eb; --s:#a7b1bc; --halo:#1e1e1e; --line:#a7b1bc; --gnmi:#5b9be0;
+        --ext-f:#2a2f36; --ext-s:#6b7785; --api-f:#3a3220; --api-s:#c9a243; --gen-f:#30263a; --gen-s:#a98bc4;
+        --wl-f:#1e2b3b; --wl-s:#6a9bd1; --sec-f:#1f3324; --sec-s:#6fb07a; --el-f:#3a2424; --el-s:#d27a7a;
+        --panel-f:#25211a; --elg-f:#261d1d; --frame:#6b7785; }
+    }
+    .h { font-size: 14px; font-weight: 600; fill: var(--t); }
+    .s { font-size: 12px; fill: var(--s); }
+    .g { font-size: 13px; font-weight: 600; fill: var(--s); }
+    .l { font-size: 11px; fill: var(--s); }
+    .lb { font-size: 11px; fill: var(--s); paint-order: stroke; stroke: var(--halo); stroke-width: 4px; }
+    .ext { fill: var(--ext-f); stroke: var(--ext-s); }
+    .api { fill: var(--api-f); stroke: var(--api-s); }
+    .gen { fill: var(--gen-f); stroke: var(--gen-s); }
+    .wl  { fill: var(--wl-f); stroke: var(--wl-s); }
+    .prv { fill: var(--wl-f); stroke: var(--wl-s); stroke-dasharray: 6 4; stroke-width: 2; }
+    .sec { fill: var(--sec-f); stroke: var(--sec-s); }
+    .el  { fill: var(--el-f); stroke: var(--el-s); }
+    .frame { fill: none; stroke: var(--frame); stroke-dasharray: 8 6; }
+    .panel { fill: var(--panel-f); stroke: var(--api-s); }
+    .elg { fill: var(--elg-f); stroke: var(--el-s); }
+    .mk { fill: var(--line); }
+    .mkb { fill: var(--gnmi); }
+    .a   { fill: none; stroke: var(--line); stroke-width: 1.4; marker-end: url(#arr); }
+    .ad  { fill: none; stroke: var(--line); stroke-width: 1.4; stroke-dasharray: 5 4; marker-end: url(#arr); }
+    .ab  { fill: none; stroke: var(--line); stroke-width: 1.4; marker-start: url(#arrs); marker-end: url(#arr); }
+    .gn  { fill: none; stroke: var(--gnmi); stroke-width: 3.5; marker-end: url(#arrb); }
+    .lgd { stroke: var(--line); stroke-width: 1.4; stroke-dasharray: 5 4; }
+    .lgg { stroke: var(--gnmi); stroke-width: 3.5; }
+  </style>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="arrs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M10,0 L0,5 L10,10 z"/></marker>
+    <marker id="arrb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="mkb" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <!-- Sources outside the site cluster -->
+  <rect class="ext" x="30" y="70" width="200" height="110" rx="8"/>
+  <text class="h" x="130" y="100" text-anchor="middle">Deployment repo</text>
+  <text class="s" x="130" y="122" text-anchor="middle">private · per site</text>
+  <text class="s" x="130" y="140" text-anchor="middle">intent, bindings, platforms,</text>
+  <text class="s" x="130" y="158" text-anchor="middle">releases</text>
+
+  <rect class="wl" x="30" y="200" width="200" height="80" rx="8"/>
+  <text class="h" x="130" y="228" text-anchor="middle">comet-inventory-fleet</text>
+  <text class="s" x="130" y="249" text-anchor="middle">runs centrally · optional</text>
+  <text class="s" x="130" y="266" text-anchor="middle">copies this site's elements</text>
+
+  <rect class="ext" x="30" y="320" width="200" height="56" rx="8"/>
+  <text class="h" x="130" y="353" text-anchor="middle">Fleet inventory</text>
+
+  <rect class="ext" x="30" y="540" width="200" height="70" rx="8"/>
+  <text class="h" x="130" y="569" text-anchor="middle">Galactic</text>
+  <text class="s" x="130" y="590" text-anchor="middle">fabric topology · unchanged</text>
+
+  <!-- Site cluster -->
+  <rect x="270" y="30" width="800" height="670" rx="12" class="frame"/>
+  <text class="g" x="288" y="54">Site cluster</text>
+
+  <!-- API objects panel -->
+  <rect x="290" y="70" width="235" height="410" rx="10" class="panel"/>
+  <text class="g" x="305" y="92">Authored and synced objects</text>
+
+  <rect class="api" x="305" y="105" width="205" height="72" rx="8"/>
+  <text class="h" x="407" y="129" text-anchor="middle">Release gating</text>
+  <text class="s" x="407" y="149" text-anchor="middle">ReleaseAuthorization</text>
+  <text class="s" x="407" y="166" text-anchor="middle">RolloutPolicy</text>
+
+  <rect class="api" x="305" y="195" width="205" height="90" rx="8"/>
+  <text class="h" x="407" y="220" text-anchor="middle">Inventory</text>
+  <text class="s" x="407" y="241" text-anchor="middle">NetworkElement</text>
+  <text class="s" x="407" y="258" text-anchor="middle">NetworkElementBinding</text>
+  <text class="s" x="407" y="275" text-anchor="middle">Platform</text>
+
+  <rect class="api" x="305" y="305" width="205" height="160" rx="8"/>
+  <text class="h" x="407" y="330" text-anchor="middle">Typed intent</text>
+  <text class="s" x="407" y="352" text-anchor="middle">Interface · VLAN</text>
+  <text class="s" x="407" y="370" text-anchor="middle">BGPInstance · BGPNeighbor</text>
+  <text class="s" x="407" y="388" text-anchor="middle">BGPPeerGroup</text>
+  <text class="s" x="407" y="406" text-anchor="middle">PolicyDefinition</text>
+  <text class="s" x="407" y="424" text-anchor="middle">PrefixSet · CommunitySet</text>
+  <text class="s" x="407" y="442" text-anchor="middle">BGPNetwork · StaticRoute</text>
+
+  <rect class="wl" x="305" y="540" width="205" height="70" rx="8"/>
+  <text class="h" x="407" y="568" text-anchor="middle">comet-galactic</text>
+  <text class="s" x="407" y="589" text-anchor="middle">optional · switch-side peers</text>
+
+  <!-- Controller -->
+  <rect class="wl" x="580" y="150" width="190" height="100" rx="8"/>
+  <text class="h" x="675" y="176" text-anchor="middle">comet-controller</text>
+  <text class="s" x="675" y="197" text-anchor="middle">resolves revisions</text>
+  <text class="s" x="675" y="214" text-anchor="middle">runs the rollout</text>
+  <text class="s" x="675" y="231" text-anchor="middle">holds no credentials</text>
+
+  <!-- Agent -->
+  <rect class="wl" x="580" y="320" width="190" height="140" rx="8"/>
+  <text class="h" x="675" y="346" text-anchor="middle">comet-agent</text>
+  <text class="s" x="675" y="368" text-anchor="middle">only credential holder</text>
+  <text class="s" x="675" y="386" text-anchor="middle">stage · Set · health check</text>
+  <text class="s" x="675" y="404" text-anchor="middle">commit or recover</text>
+  <text class="s" x="675" y="422" text-anchor="middle">one active replica</text>
+
+  <rect class="sec" x="580" y="560" width="120" height="70" rx="8"/>
+  <text class="h" x="640" y="588" text-anchor="middle">Client certs</text>
+  <text class="s" x="640" y="608" text-anchor="middle">Secrets</text>
+
+  <!-- Written objects and provider -->
+  <rect class="gen" x="840" y="80" width="200" height="70" rx="8"/>
+  <text class="h" x="940" y="108" text-anchor="middle">ConfigRevision</text>
+  <text class="s" x="940" y="129" text-anchor="middle">immutable · digest-pinned</text>
+
+  <rect class="gen" x="840" y="200" width="200" height="90" rx="8"/>
+  <text class="h" x="940" y="226" text-anchor="middle">ConfigDeployment</text>
+  <text class="s" x="940" y="247" text-anchor="middle">one per element</text>
+  <text class="s" x="940" y="264" text-anchor="middle">single activation point</text>
+
+  <rect class="gen" x="840" y="395" width="200" height="60" rx="8"/>
+  <text class="h" x="940" y="420" text-anchor="middle">ActivationJournal</text>
+  <text class="s" x="940" y="440" text-anchor="middle">one per element</text>
+
+  <rect class="prv" x="840" y="520" width="200" height="80" rx="8"/>
+  <text class="h" x="940" y="546" text-anchor="middle">comet-provider-&lt;name&gt;</text>
+  <text class="s" x="940" y="567" text-anchor="middle">private · pure functions</text>
+  <text class="s" x="940" y="584" text-anchor="middle">no network, no secrets</text>
+
+  <!-- Network elements -->
+  <rect x="1120" y="250" width="250" height="270" rx="10" class="elg"/>
+  <text class="g" x="1136" y="274">Network elements</text>
+  <rect class="el" x="1140" y="290" width="210" height="50" rx="8"/>
+  <text class="h" x="1245" y="320" text-anchor="middle">element-a</text>
+  <rect class="el" x="1140" y="355" width="210" height="50" rx="8"/>
+  <text class="h" x="1245" y="385" text-anchor="middle">element-b</text>
+  <rect class="el" x="1140" y="420" width="210" height="50" rx="8"/>
+  <text class="h" x="1245" y="450" text-anchor="middle">element-c</text>
+  <text class="l" x="1245" y="500" text-anchor="middle">physical or virtual</text>
+
+  <rect class="ext" x="1140" y="580" width="210" height="64" rx="8"/>
+  <text class="h" x="1245" y="606" text-anchor="middle">Baseline config</text>
+  <text class="s" x="1245" y="627" text-anchor="middle">loaded outside comet</text>
+
+  <!-- Edges -->
+  <path class="a" d="M230,125 L288,125"/>
+  <text class="lb" x="259" y="118" text-anchor="middle">Flux</text>
+
+  <path class="a" d="M130,320 L130,282"/>
+  <path class="a" d="M230,240 L303,240"/>
+
+  <path class="ad" d="M230,575 L303,575"/>
+  <text class="lb" x="266" y="568" text-anchor="middle">reads</text>
+  <path class="a" d="M407,540 L407,467"/>
+
+  <path class="a" d="M525,200 L578,200"/>
+  <text class="lb" x="551" y="193" text-anchor="middle">watch</text>
+
+  <path class="a" d="M770,170 L805,170 L805,115 L838,115"/>
+  <text class="lb" x="805" y="145" text-anchor="middle">create</text>
+  <path class="a" d="M770,230 L838,230"/>
+  <text class="lb" x="804" y="223" text-anchor="middle">promote</text>
+
+  <path class="ab" d="M740,318 L740,275 L838,275"/>
+  <text class="lb" x="790" y="268" text-anchor="middle">watch · status</text>
+
+  <path class="gn" d="M770,360 L1112,360"/>
+  <text class="lb" x="1076" y="350" text-anchor="middle">gNMI · mTLS</text>
+
+  <path class="a" d="M770,425 L838,425"/>
+  <path class="a" d="M730,460 L730,560 L838,560"/>
+  <text class="lb" x="784" y="553" text-anchor="middle">gRPC</text>
+  <path class="a" d="M640,560 L640,462"/>
+
+  <path class="ad" d="M1245,580 L1245,522"/>
+
+  <!-- Legend -->
+  <rect class="api" x="30" y="726" width="22" height="16" rx="4"/><text class="l" x="60" y="738">Authored or synced</text>
+  <rect class="gen" x="200" y="726" width="22" height="16" rx="4"/><text class="l" x="230" y="738">Written by comet</text>
+  <rect class="wl" x="360" y="726" width="22" height="16" rx="4"/><text class="l" x="390" y="738">comet workload</text>
+  <rect class="prv" x="510" y="726" width="22" height="16" rx="4"/><text class="l" x="540" y="738">Private provider</text>
+  <rect class="sec" x="660" y="726" width="22" height="16" rx="4"/><text class="l" x="690" y="738">Credentials</text>
+  <rect class="ext" x="790" y="726" width="22" height="16" rx="4"/><text class="l" x="820" y="738">External</text>
+  <line x1="910" y1="734" x2="950" y2="734" class="lgd"/><text class="l" x="958" y="738">Read only</text>
+  <line x1="1050" y1="734" x2="1090" y2="734" class="lgg"/><text class="l" x="1098" y="738">gNMI to elements</text>
+</svg>

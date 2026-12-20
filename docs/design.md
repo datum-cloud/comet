@@ -1,0 +1,614 @@
+# comet network element configuration
+
+**Status: proposed.** None of this is implemented yet.
+
+## Summary
+
+Operators describe element configuration with typed, vendor-neutral Kubernetes resources. A controller resolves everything one element depends on into an immutable, digest-pinned `ConfigRevision`. A rollout manager promotes revisions under a release authorization, one failure domain at a time, by writing a single per-element activation point, the `ConfigDeployment`. A per-site agent, the only component holding element credentials, stages each candidate by diffing it against the element over gNMI, applies it with one transactional gNMI `Set`, watches health through gNMI `Subscribe`, and commits it after a stabilization window. If health fails, it restores the recovery revision the deployment names.
+
+Three things sit outside comet's core, and the core depends on none of them:
+
+| Concern | Component | How it connects | Ships from |
+|---|---|---|---|
+| Vendor support | Platform provider, one per vendor | A gRPC service of pure functions | A private repository |
+| Inventory | `comet-inventory-fleet` | A controller that copies Fleet's network devices into `NetworkElement` objects | comet, optional |
+| Galactic | `comet-galactic` | A controller that reads Galactic's topology and writes `BGPNeighbor` objects | comet, optional |
+
+comet owns only the configuration subtrees a platform declares. Everything else belongs to the element's **baseline config**, which comet neither writes nor loads, management access in particular.
+
+## Motivation
+
+Today, a change to an element in service is a hand edit or a re-render of its whole baseline config. Nobody checks that both ends of a session agree, a change cannot be staged and rolled back by an API, and drift goes unseen.
+
+Galactic already solved this for FRR on its nodes. Fabric-router gives reproducible revisions, release gating, per-failure-domain rollout, an activation journal and refusal by name of unmodeled config. Those semantics carry over to switches and routers. Building inside Galactic would tie element config to Galactic's releases, API and cell clusters, and leave sites without Galactic with nothing. So comet stands alone, and Galactic is integrated through an optional module.
+
+The operator lives in the comet repository, alongside the existing command-line tool. comet is already the platform's tool for network elements, with a release pipeline and the right name. Little of its existing code is reused, since most of it is specific to SSH.
+
+### Goals
+
+- Typed intent for the constructs the underlay needs: interfaces, LAGs, VLANs and SVIs, and BGP (instance, neighbors, peer groups, policies, prefix sets, community sets, originated networks, static routes).
+- Immutable revisions whose digests make an activation reproducible, and an import-to-compile parity test for every construct.
+- Changes reach elements only under a release authorization, one element at a time within a failure domain, and a domain such as a ToR pair takes a change on all of its members or none.
+- Each activation is one atomic gNMI `Set`. It is committed only after health holds through a stabilization window, and recovered to a named revision when health fails.
+- Drift on owned paths is reported from gNMI `Subscribe` `ON_CHANGE` events, not from polling.
+- comet's code, API, docs, tests and PRs name no vendor. Each vendor is supported through a private provider.
+- Fleet is the inventory. comet keeps none of its own, and elements can be authored by hand where there is no Fleet, such as labs and tests.
+- No dependency in either direction between comet's core and Galactic. Where both run, comet is the one place to see both ends of a fabric session.
+
+### Non-goals
+
+- Putting an element into service, upgrading its OS, and producing or loading its baseline config.
+- Owning management access, AAA, the gNMI server, local users or syslog. These are never-owned paths (see [Ownership of element config](#ownership-of-element-config)).
+- Allocating addresses or ASNs. Intent carries them, and an authoritative author is outside this design.
+- A general CLI-text push. Config the typed API does not model is refused, not passed through.
+- Tenant or overlay config on elements (EVPN VNIs per tenant). It could use the same pipeline, and is not designed here.
+- Releases that span sites. One release authorization covers one installation, and coordinating a change across clusters is manual.
+- BGP session authentication. Intent carries no secret material (see [Security](#security)).
+- Elements that do not speak gNMI. A provider chooses what to send, but the agent only sends it over gNMI.
+
+## Architecture
+
+comet runs in each site cluster that can reach its elements' management network. A controller turns authored intent into revisions and rolls them out, and an agent applies each revision to its element over gNMI, using a private provider for the vendor translation.
+
+![comet architecture](images/architecture.svg)
+
+- **Galactic** has no arrow into comet's core. The optional `comet-galactic` workload reads its topology and writes switch-side `BGPNeighbor`s into the intent.
+- **`comet-inventory-fleet`** sits outside the site cluster because it runs centrally and writes each site's `NetworkElement`s into it.
+- **Not drawn:** the CLI and `comet-ssh`, which run on workstations, and the activation sequence, which is in the [Activation](#activation) diagram.
+
+```mermaid
+flowchart LR
+  subgraph cluster["Site cluster"]
+    intent["Typed intent<br/>Interface · VLAN<br/>BGPInstance · BGPNeighbor · …"]
+    ne["NetworkElement"]
+    ctrl["comet-controller<br/>resolver · rollout manager"]
+    rev["ConfigRevision<br/>(immutable)"]
+    dep["ConfigDeployment<br/>(one per element)"]
+    auth["ReleaseAuthorization"]
+    agent["comet-agent<br/>sole holder of element credentials"]
+    prov["comet-provider-name<br/>private image · no egress · no Secrets"]
+    inv["comet-inventory-fleet<br/>(optional)"]
+    module["comet-galactic<br/>(optional)"]
+    inv --> ne --> ctrl
+    intent --> ctrl --> rev
+    auth --> ctrl --> dep
+    dep <--> agent
+    rev --> agent
+    agent -- "gRPC: compile · import · normalize" --> prov
+    module -- "writes switch-side BGPNeighbors" --> intent
+  end
+  fleet["Fleet inventory"] -- "read only" --> inv
+  fabric["Galactic FabricTopology<br/>(unchanged)"] -- "read only" --> module
+  flux["Flux · per-cluster bundle"] --> intent
+  flux --> auth
+  agent == "gNMI over mTLS<br/>Get · Set · Subscribe" ==> dev["Site network elements"]
+```
+
+| Component | Role | Holds element credentials | Vendor knowledge |
+|---|---|---|---|
+| `comet-controller` | Resolves intent into revisions, resolves element bindings, runs the rollout manager | No | None |
+| `comet-agent` | One active replica per cluster. Holds every element session for the site. Stages, applies, watches, commits and recovers | **Yes, the only one** | None: it calls providers |
+| `comet-provider-<name>` | Translates typed config to and from one vendor's gNMI paths | No | All of it, privately |
+| `comet-inventory-fleet` | Runs centrally. Copies Fleet's network devices into each site's `NetworkElement` objects | No | None in comet's code |
+| `comet-galactic` | Writes the element side of Galactic fabric sessions | No | None |
+| `comet` CLI | Imports, diffs and drift-checks an element from a workstation, with the agent's transport and providers. Exports the element list as an inventory file for `comet-ssh` | The operator's own | Through a local provider |
+| `comet-ssh` | An extra, outside the core: runs commands and collects configs over SSH (see [The SSH tool](#the-ssh-tool)) | The operator's own SSH keys | Its own SSH platforms file |
+
+Three terms are used precisely below. The controller **resolves** intent into a revision: it gathers and validates typed objects, and cannot produce gNMI. A provider **renders** a revision into gNMI updates. The agent **stages** a rendered revision (diffs it, applies nothing) and **activates** it (applies it).
+
+Splitting controller and agent keeps the blast radius of a controller bug at "wrong revision proposed", which release gating and the agent's own checks catch. Only the agent can change an element, and it acts only on promoted, authorized, digest-matching revisions.
+
+## API
+
+Every kind is in `comet.datumapis.com/v1alpha1`. Kind names carry no prefix and use OpenConfig's vocabulary where OpenConfig has a term. Every CRD joins the `comet` category, so `kubectl get comet` lists all comet objects.
+
+- **The group scopes the kinds,** so no kind carries a product prefix.
+- **No kind name matches a Galactic kind.** `kubectl get` resolves a bare resource name to one group only, so a shared name would hide one of the two.
+- **`v1alpha1` carries no compatibility promise.** Until `v1beta1`, a breaking API change ships with a migration note and no conversion webhook.
+
+All kinds are namespaced. One installation uses one namespace, `comet-system`, and every reference between comet objects is a same-namespace name.
+
+A **network element** is anything that forwards traffic and speaks gNMI with a provider behind it: a physical switch or router, a virtual network OS in a VM or container, or a cloud router appliance. The API makes no distinction. The term is the ITU and 3GPP one for any physical or virtual node that forwards traffic, chosen over "device", which reads as hardware only. Galactic nodes are not network elements, since fabric-router manages them.
+
+| Kind | Short name | OpenConfig term | Group | Written by |
+|---|---|---|---|---|
+| `NetworkElement` | `ne` | (a gNMI target) | Inventory | The Fleet sync, or the deployment repo by hand |
+| `NetworkElementBinding` | `nebind` | | Inventory | deployment repo |
+| `Platform` | `plat` | | Inventory | deployment repo |
+| `Interface` | `cif` | `interfaces` | Intent | deployment repo |
+| `VLAN` | `cvlan` | `vlans` | Intent | deployment repo |
+| `BGPInstance` | `bgpi` | `network-instance/protocols/bgp/global` | Intent | deployment repo |
+| `BGPNeighbor` | `bgpn` | `bgp/neighbors` | Intent | deployment repo, `comet-galactic` |
+| `BGPPeerGroup` | `bgppg` | `bgp/peer-groups` | Intent | deployment repo, `comet-galactic` |
+| `PolicyDefinition` | `poldef` | `routing-policy/policy-definitions` | Intent | deployment repo |
+| `PrefixSet` | `pfxset` | `defined-sets/prefix-sets` | Intent | deployment repo |
+| `CommunitySet` | `commset` | `bgp-defined-sets/community-sets` | Intent | deployment repo |
+| `BGPNetwork` | `bgpnet` | locally originated prefixes | Intent | deployment repo |
+| `StaticRoute` | `sroute` | `protocols/static-routes` | Intent | deployment repo |
+| `ConfigRevision` | `crev` | | Rollout | Controller |
+| `ConfigDeployment` | `cdep` | | Rollout | Controller (spec), agent (status) |
+| `ActivationJournal` | `ajournal` | | Rollout | Agent |
+| `RolloutPolicy` | `rpol` | | Rollout | deployment repo |
+| `ReleaseAuthorization` | `relauth` | | Rollout | deployment repo |
+| `ConfigFragment` | `cfrag` | | Reserved (see [Intent](#intent)) | deployment repo |
+
+There are 18 kinds and one reserved name. None of their names or short names is used by Galactic, network-services-operator or Fleet.
+
+**Writers.** Every object records its writer in `metadata.labels["comet.datumapis.com/managed-by"]`. Admission refuses an update from a different writer, so an authored object and one written by the Fleet sync or by `comet-galactic` never overwrite each other.
+
+### Network element
+
+**`NetworkElement`** is comet's handle on one element. It is not an inventory record: its identity and placement come from Fleet, through the Fleet sync, or are authored by hand where there is no Fleet. The controller and agent never create it.
+
+| Field | Set by | Meaning |
+|---|---|---|
+| `spec.fleetDeviceRef` | Fleet sync | The Fleet `Device` name and UID. Immutable, and absent on a hand-authored element |
+| `spec.site` | Fleet sync | The agent reconciles only its own site's elements |
+| `spec.serial` | Fleet sync | Identity. The agent refuses an element whose reported serial differs. A virtual element reports the serial or UUID its platform exposes |
+| `spec.lifecycle` | Fleet sync | `Active`, `Decommissioning` or `Retired`, Fleet's own values |
+| `spec.failureDomain` | Fleet sync, or a binding | The set of elements that back each other up, such as a ToR pair. A rack by default. Fleet has no pairing field, so a binding sets it where a rack is not the right set |
+| `spec.reach` | The author, on a hand-authored element | `role`, `platformRef`, `gnmi` (addresses, port, TLS server name, CA bundle ref) and `credentialsRef` |
+| `status.resolved` | Controller | The effective `reach` values and the binding they came from |
+| `status` | Agent | Observed model, serial, OS version, gNMI capabilities, conditions `Reachable`, `IdentityVerified`, `PlatformSupported` |
+| `status` | Fleet sync | Condition `InventorySynced`, with the time of the last successful read |
+
+**`NetworkElementBinding`** supplies the `reach` fields Fleet does not hold. It shrinks to access settings and credentials as Fleet takes over the inventory facts (see [Inventory](#inventory)). It selects elements by name or by label and carries `role`, `platformRef`, `gnmi`, `credentialsRef` and, where the rack is not the right set, `failureDomain`. The controller resolves each element's effective values into `status.resolved`:
+
+- A value in `spec.reach` wins over a binding.
+- Two bindings that supply the same field for one element are a conflict: `Ready=False`, reason `BindingConflict`.
+- An element with any `reach` field unresolved is `Ready=False` with the missing field named, and nothing is resolved or staged for it.
+
+**`Platform`** is the compile target for one network OS family and train. Its spec is immutable, so a change is a new object. The schema is vendor neutral: which vendor a platform is lives only in the private provider and in the `Platform` objects authored in the private deployment repo.
+
+| Field | Meaning |
+|---|---|
+| `provider` | Name of the provider Service that serves this platform, an opaque string |
+| `semanticsVersion` | The provider semantics version this platform pins. The agent refuses a provider that reports a different one |
+| `parameters` | Provider-specific defaults (MTU, LACP rate, BFD profile), opaque to the core and validated by the provider at staging |
+| `ownedPaths` | The paths this platform's revisions replace. A subset of what the provider declares it can own |
+| `neverOwnedPaths` | Paths the provider must not emit and the agent refuses to `Set`, whatever a provider returns |
+| `status.declaration` | The provider's published declaration: coverage, ownable paths, change-class and health tables |
+| `commitConfirmed` | Whether this train honors the gNMI commit-confirmed extension. Default false, set only after a lab test proves it |
+
+### Inventory
+
+Fleet is the inventory. comet keeps none of its own.
+
+`NetworkElement` objects reach a cluster in one of two ways:
+
+- **The Fleet sync**, `comet-inventory-fleet`, copies Fleet's network `Device` records into `NetworkElement` objects. It is the production path, and the only package that imports Fleet's API. One instance runs centrally and delivers each site's elements to that site's cluster. Fleet's inventory is in the provider project's control plane and its viewer role has no per-site scope, so a sync at each site would put a project-wide credential at every site. A site keeps working from its local copies if the sync or the link to it is down.
+- **By hand.** An operator authors `NetworkElement` objects in Git, including `spec.reach`. This is for labs, tests and any site Fleet does not cover.
+
+comet's core does not read Fleet directly, for three reasons. Fleet does not hold what comet needs to reach an element, so comet needs its own object either way. The agent is at the site and Fleet is central, so the agent needs a local copy to keep working through a partition. And labs and CI have no Fleet.
+
+A `NetworkElement` is a local projection, not a second source of truth. Its identity, placement and lifecycle fields mirror Fleet's with no translation layer.
+
+**Facts come from Fleet, and access settings stay in comet.** Role, management address, intended OS version and redundancy pairing are facts about the element rather than about comet, so their home is Fleet. Fleet does not hold them yet, so a `NetworkElementBinding` supplies them until it does, and the Fleet sync takes over field by field. The gNMI port, TLS settings and the credentials reference stay in the binding for good: they are comet's own access configuration, and the Secrets they name live in the site cluster.
+
+**The Fleet sync.**
+
+Fleet's inventory is 11 namespaced kinds in `fleet.datumapis.com`, served by Milo in the provider project's control plane. Fleet states that it never configures a switch and that networking owns switch configuration, which is the role comet takes.
+
+| comet field | Fleet source |
+|---|---|
+| Which records | A `Device` whose effective function is `network`: its own `spec.function`, or its `DeviceType`'s `class` when unset. A field selector on `spec.function` alone misses the inherited case |
+| `fleetDeviceRef` | The `Device` name and UID. Nothing is derived from the name, since Fleet proposes opaque 10-character names |
+| `serial` | `Device.spec.identity.serial`. A `Device` with `identity.unidentified: true` has none, and comet lists it `Ready=False` and never manages it |
+| `site`, `failureDomain` | The `DeviceClaim`'s `spec.placement` and its `Rack` and `Facility`. That is the planned placement Fleet routes by. `Device.reportedPlacement` is not authoritative |
+| `lifecycle` | `Device.spec.lifecycle`. `Retired` is terminal, and a hardware swap is a new `Device`, so a new `NetworkElement` |
+| `platformRef` | `Device.spec.deviceTypeRef`, mapped through a private lookup table in the deployment repo |
+| `role`, `gnmi`, `credentialsRef` | **Not in Fleet today.** Supplied by a `NetworkElementBinding`. Role and the management address move to Fleet once it models them. The gNMI port, TLS settings and `credentialsRef` stay in the binding |
+
+**What Fleet does not hold.** A management address or hostname, the network OS or its version, a role (ToR, spine, border), a gNMI or SSH endpoint, a credential reference, a failure domain, or a ToR pairing. The only endpoint on a `Device` is its BMC's.
+
+Until Fleet holds them, comet gets each one from here:
+
+| Fact | Where comet gets it |
+|---|---|
+| Management address, gNMI port and TLS settings | A `NetworkElementBinding`, authored in the deployment repo and delivered by Flux |
+| Role | A `NetworkElementBinding` |
+| Credentials | A Secret in the site cluster, from the cluster's secret delivery. The binding holds only the reference |
+| Platform | Derived from Fleet's device type through the deployment repo's private lookup table. A binding can set it directly |
+| OS and version | Read from the element by the agent over gNMI, and checked against what the `Platform` supports. Nothing stores an intended version for comet |
+| Failure domain and ToR pairing | The rack from Fleet's placement by default. A binding overrides it where the rack is not the right set |
+| SSH endpoint | The same management address. `comet element export` writes it into the inventory file `comet-ssh` reads (see [The SSH tool](#the-ssh-tool)) |
+
+On a hand-authored element, the author writes the same values in `spec.reach`.
+
+**The reserved slot.** Fleet's proposal sketches a `NetworkDevice` kind in `networking.datumapis.com`, not implemented anywhere, that "owns switch-management configuration": a `deviceRef` and a `management` block with a gNMI endpoint, a credentials Secret ref and a trust Secret ref. comet's `NetworkElement` and `NetworkElementBinding` hold exactly those facts, so comet fills that slot. comet keeps its own kind name and API group, for the reasons given under [API](#api).
+
+**What Fleet adds beyond identity.**
+
+- **Ports.** A switch's ports are `Device.components` of type `NetworkPort`, from its `DeviceType`'s templates. The sync can check that every `Interface` names a port the element has.
+- **Cabling.** A `Cable` joins two device components, so a server NIC can be traced to a switch port. Fleet already does this for network-services-operator, and requires the switch and port names in its cable records to match the network owner's. comet's `Interface.name` must therefore equal the Fleet component ID for that port.
+
+The device-type-to-platform table keeps vendors private: Fleet's `DeviceType` names a model, and the sync's code treats both sides of the table as opaque strings.
+
+If Fleet or the proposed `NetworkDevice` comes to hold them, bindings shrink to credentials.
+
+**Lifecycle.**
+
+- A new Fleet record creates a `NetworkElement` with no `ConfigDeployment`. Nothing is pushed until the element is enrolled.
+- `Decommissioning` or `Retired` stops new activations. comet never removes config from an element because its record changed.
+- A record that disappears marks the element `InventorySynced=False`. The object and its revisions stay until an operator removes them.
+- If Fleet is unreachable, the last projection stands and activations continue. `InventorySynced` goes stale and alerts after a threshold.
+
+### Intent
+
+These kinds are vendor neutral and shaped after OpenConfig, so most of each provider is a mapping rather than a template. Every kind names its element with `networkElementRef`.
+
+- **`Interface`**: `name`, `type` (`Ethernet`, `Aggregate`, `Loopback`, `Subinterface`), `adminState`, `description`, `mtu`, `addresses` (IPv4 and IPv6, including link-local only), `aggregate` (members, LACP mode and rate, min-links), `switchport` (access and trunk VLANs).
+- **`VLAN`**: `vlanID`, `name`, an optional SVI interface ref.
+- **`BGPInstance`**: one per element and network instance (only `default` is modeled). Local ASN, router ID, address families, multipath.
+- **`BGPNeighbor`**, **`BGPPeerGroup`**: peer address and ASN, transport timers, BFD, address families and per-family policy.
+- **`PolicyDefinition`**, **`PrefixSet`**, **`CommunitySet`**, **`BGPNetwork`**, **`StaticRoute`**.
+
+Where a field means the same as in Galactic's BGP kinds (peer ASN, transport timers, BFD, extended next hop, family settings, policy terms), its name and shape match, so `comet-galactic` copies those fields unchanged. Nothing is imported from Galactic.
+
+A field a platform's provider does not cover is refused by name, in the form `<field>: not covered by <platform>`. Admission refuses it when the object is written, from the coverage the provider declared, and the provider refuses it again at staging. It is never dropped silently.
+
+**Typed config only.** A revision contains only typed resources, and config the typed API does not model is refused by name. Free-form config lives only outside owned paths, in the baseline. If a way out is ever needed, it is a `ConfigFragment` kind, which this design reserves but does not specify: native-model JSON (not CLI text), limited to prefixes a platform marks free-form-allowed, included in revisions and digests, always classed `Disruptive`, and deleted once a typed construct covers it.
+
+### Revision and rollout
+
+These follow the fabric kinds field for field wherever the semantics match.
+
+| Kind | Modeled on | Differences |
+|---|---|---|
+| `ConfigRevision` | `FabricRouterRevision` | The target is a `NetworkElement` (name, UID, serial). `configuration` holds the resolved typed specs of every intent object for the element, which contain no secret fields. It has no rendered digest, because the controller cannot render |
+| `ConfigDeployment` | `FabricRouterDeployment` | `source` is `Baseline`, `Shadow` or `Managed`. No `fence`, since an element does not move. Adds `activation.requiredInterfaces` next to `requiredPeers`, and `paused` |
+| `RolloutPolicy` | `FabricRolloutPolicy` | Adds `driftAction` (`Report` or `Restore`, default `Report`) and `requiredInterfaces` |
+| `ReleaseAuthorization` | `FabricReleaseAuthorization` | `Release` or `EmergencyWithdrawal`, a release ID and sequence, and deployment, revision and digest targets. At most one is outstanding per installation |
+
+**Naming and digests.**
+
+- A revision's name is the element name plus the first ten hex digits of its **activation dependency digest**, which covers the target identity, the resolved configuration, the platform identity and the provider semantics version. Identical inputs always map to one object.
+- The **rendered digest** is the SHA-256 of the canonical gNMI `SetRequest`, computed by the agent at staging. The rollout manager copies it into the promotion, and the agent recomputes it before applying.
+- Intent carries no secret material, so the rendered digest covers everything that is sent.
+
+**Staged status is bounded.** `ConfigDeployment.status.staged` carries the change class, the rendered digest, a per-path summary and a redacted diff truncated at 64 KiB. `comet element diff` shows the full diff.
+
+## Platform providers
+
+Everything vendor-specific lives in a **platform provider**: a separate process, built from a private repository, that the agent and the CLI call over gRPC. comet holds the core, the provider contract and a conformance kit, and names no vendor. Which network vendors Datum runs is operational data, and keeping provider code, images, fixtures and lab topologies private keeps it out of public code, docs and PRs.
+
+### Contract
+
+The provider is a pure function service. It has no element access, no credentials, no clock and no state, and the same input always gives the same bytes.
+
+It has four calls. Everything else a provider knows is declared as data in `Describe`, so it can be reviewed and tested as tables and evaluated by comet's core.
+
+| RPC | In, out |
+|---|---|
+| `Describe` | Returns the provider's declaration (below) |
+| `Compile` | Resolved typed config and `Platform.parameters`. Returns `replace` updates per owned subtree, or refusals by field |
+| `Import` | The element's config under owned paths. Returns typed resources plus refused leaves |
+| `Normalize` | Element notifications. Returns canonical form, so defaults and ordering an element shows are not diffs or drift |
+
+**The declaration** `Describe` returns, per platform it serves:
+
+| Declared | Used by the core to |
+|---|---|
+| Name, semantics version, and the models, OS trains and gNMI capabilities it supports | Decide whether an element is supported, with no provider call |
+| Coverage: every typed field it can render | Refuse an uncovered field early (see below) |
+| Ownable paths: every subtree it can render in full | Check a `Platform`'s `ownedPaths` |
+| Change-class table: path patterns mapped to a class | Classify a staged diff |
+| Health table: for peers and interfaces, the subscription paths and the values that mean up | Build subscriptions and judge health |
+| Transports its output is for | Refuse a `Platform` whose transport the agent does not have |
+
+**Transport-tagged output.** `Compile` and `Import` carry their device payload in a wrapper that names its transport. The only transport in this design is gNMI, with the gNMI protos as the payload. The wrapper exists so that a second transport, such as NETCONF for a commit step, is an addition and not a contract break. Typed config crosses the contract as canonical JSON.
+
+**Coverage is visible before staging.** The agent publishes each provider's declaration to `Platform.status`. From there:
+
+- Admission refuses an intent object that sets a field the element's platform does not cover.
+- Admission refuses a `Platform` whose `ownedPaths` are not a subset of the provider's ownable paths, or that overlap `neverOwnedPaths`.
+- Until a declaration has been published, a `Platform` is `Ready=False` and nothing is resolved for its elements.
+
+**Schema validation at staging.** `Compile` validates what it renders against the platform's YANG models before returning it, so a bad value is caught when a revision is staged, before any release, and not when the element rejects the `Set`. A failure is a refusal by path with the schema's reason. It covers types, ranges, enumerations, patterns, mandatory leaves and references to objects that do not exist.
+
+It is the middle of three checks: admission validates the shape of intent, the provider validates the rendered config against the vendor's schema, and the element still has the last word. Schema validation cannot see hardware limits or checks an element runs only at commit.
+
+The provider must validate against the models of the OS train the element reports, including the vendor's published deviations. How a provider does it is private to the provider: generated bindings, or a schema service such as SDC's, which runs standalone and validates offline.
+
+**OpenConfig or native paths.** The provider chooses per construct and records the choice in its conformance matrix. The rule is OpenConfig where a lab round trip (set, get, normalize, compare) is clean, and a vendor-native origin otherwise. A provider must not send an OpenConfig `replace` to a subtree where the platform would erase config that OpenConfig does not model.
+
+### What the core keeps
+
+The agent keeps everything that touches an element or changes state: gNMI sessions, mTLS and credentials, the `Set` transaction and commit-confirmed, the never-owned-path check on every `SetRequest`, digests, the journal, stabilization and recovery.
+
+A faulty or compromised provider can propose a wrong `SetRequest`. It cannot reach an element, read a credential, skip the never-owned check, or get anything applied that was not staged, shown in the diff, released and re-rendered to the same digest.
+
+### Running providers
+
+- **In a cluster:** each provider is its own Deployment (`comet-provider-<name>`, 2 replicas, stateless) behind a ClusterIP Service the agent calls over mTLS. It is a separate pod, not an agent sidecar, so its NetworkPolicy can deny all egress and its ServiceAccount can have no RBAC. A sidecar would share the agent's network namespace and its element reach.
+- **Images** come from a private registry and are pinned by digest in the deployment repo.
+- **Version check:** the agent compares the provider's reported semantics version with the `Platform` before using it.
+- **A provider that is down** only stalls staging and activation. Committed element config is unaffected.
+- **On a workstation:** the CLI starts a provider binary as a local subprocess over a Unix socket, named in the CLI's configuration.
+
+**After an OS upgrade.** Upgrading an element's OS is out of scope. comet's only part is what it does when an element reports an OS train its `Platform` does not cover: the agent sets `PlatformSupported=False`, stages and applies nothing, and leaves the element's config alone. Pointing the element at the `Platform` for its new train is a normal reviewed change in the deployment repo, made as part of the upgrade.
+
+**Upgrading a provider.** A change to rendered output is a new semantics version and therefore a new `Platform` object and new revisions for its elements. Those revisions go through staging and release like any change, and are expected to stage as `NoChange` when only the provider's internals changed.
+
+
+### Testing without naming a vendor
+
+comet ships `platformtest`, the conformance kit every provider must pass:
+
+- Import-to-compile parity on fixtures.
+- A refusal by name for every field the provider does not cover.
+- Refusal of never-owned paths.
+- Normalization idempotence.
+- Determinism: the same input gives the same bytes.
+- Schema validation: fixtures with an out-of-range value, a missing mandatory leaf and a dangling reference are each refused by path.
+- Declaration consistency: `Compile` refuses exactly the fields the declared coverage leaves out, emits only declared ownable paths, and every path it emits has a change class.
+
+comet also ships a reference provider that speaks plain OpenConfig to an in-memory fake gNMI target. comet's own tests exercise the agent, journal, recovery and safety checks against those, with no real network OS. Vendor providers run the same kit and the containerlab suite in their private repository's CI.
+
+**Platform acceptance.** A provider may declare a platform supported only when its lab suite, run against that platform's real or virtual image, shows all of the following:
+
+- **Atomic `Set`.** A `SetRequest` whose last operation is deliberately invalid leaves the running config unchanged.
+- **Safe replace.** Replacing each owned subtree leaves config outside it untouched, including config set outside OpenConfig in a neighbouring subtree.
+- **Round trip.** Each covered construct imports, compiles and reads back with an empty diff, on the origin the provider chose for it.
+- **Persistence.** An applied `Set` survives a reboot with the baseline's settings.
+
+A platform that fails the first two is not supported over gNMI. It needs another transport, which the transport-tagged output allows for without a change to the core.
+
+## The SSH tool
+
+comet's existing SSH commands move to a separate binary, **`comet-ssh`**, delivered as an extra that the core does not depend on. The `comet` binary becomes the operator's CLI and speaks only gNMI.
+
+| | `comet` and the operator | `comet-ssh` |
+|---|---|---|
+| Purpose | Apply typed configuration under a release | Run commands across elements and save their running configs |
+| Transport | gNMI with mutual TLS | SSH through the system OpenSSH client |
+| Which elements | `NetworkElement` objects, from Fleet | An inventory file, generated from the same objects by `comet element export` |
+| Vendor knowledge | Private providers | Its own **SSH platforms** file of scrapligo definitions |
+| Safety model | Staged diff, release gate, health-gated commit, rollback | None: it runs what it is given |
+
+- **Commands:** `comet-ssh exec` and `comet-ssh config`, the current `comet exec` and `comet config` unchanged in behavior. The rename is a breaking change for anyone scripting the old names.
+- **Separation in the code:** `cmd/comet-ssh` and `internal/sshtool` hold the SSH driver, the file inventory and the SSH platforms loader. Nothing under the core's packages imports them, and they import nothing from the core. The export command writes the inventory format without importing the SSH packages. scrapligo stays in the module but is linked only into `comet-ssh`.
+- **One inventory, exported.** `comet element export` reads the `NetworkElement` objects and their resolved settings, and writes an inventory file in the format `comet-ssh` reads. The two tools share that file format and nothing else.
+
+  | In the SSH inventory | Taken from |
+  |---|---|
+  | Host | The resolved management address |
+  | Groups, for `--limit` | Site, role and failure domain |
+  | Platform name | The name of the element's `Platform` |
+
+  - The SSH platforms file defines its platforms under the same names as the operator's `Platform` objects. Both are private config in the deployment repo.
+  - SSH usernames, keys and ports are not exported. They come from the operator's own SSH configuration.
+  - `comet-ssh` never reads the cluster. It runs from the last exported file, so it still works when the cluster or the path to it is down. The file is as fresh as its last export, and the deployment repo can regenerate it on every change.
+  - Elements that are not `Ready`, or are `Retired`, are left out. A hand-written inventory file still works, for a lab or an element comet does not manage.
+- **Status:** maintained, not extended. It gets security and dependency fixes, and no features that overlap the operator.
+- **Same public-repo rule:** it names no vendor.
+- **Not a way around the operator.** A change made over SSH on an owned path is drift like any other hands-on change, and is kept only by pausing, importing and releasing it (see [Drift](#drift)).
+
+## Ownership of element config
+
+A switch's config is mostly not modeled, and a full-root `replace` would erase what the models do not cover. Ownership is therefore by path:
+
+- Each `Platform` lists `ownedPaths`. They are the interfaces intent names, VLANs, the default network instance's BGP protocol, routing policy and defined sets, and static routes.
+- A revision's `SetRequest` is one `replace` per owned subtree. Replacing the subtree is what removes config that disappeared from intent. Nothing outside owned paths is ever sent.
+- An interface is owned only when an `Interface` names it. Unnamed ports keep their baseline config.
+- `neverOwnedPaths` (management interface and VRF, AAA, users, gNMI and SSH servers, syslog, NTP, SNMP) are enforced twice: the provider must not emit them, and the agent rejects a `SetRequest` that touches them before sending it.
+
+**Relationship to the baseline.** The baseline owns every path comet does not, and carries only what an element needs on owned paths to be reachable and safe.
+
+Reloading an element's baseline config reverts its owned subtrees. comet treats that like a lost journal: the agent sees the element differ from its committed revision, marks the deployment `Degraded`, and a release reactivates the committed revision. Whatever produces the baseline never depends on comet's compiler.
+
+**Baseline prerequisites.** Each platform's baseline must provide:
+
+- The gNMI server, enabled with mutual TLS, and the trust anchor for the agent's client certificate.
+- The agent's account and its authorization.
+- Persistence of a gNMI `Set` across reboot, on platforms where a `Set` is not saved by default.
+- An OS release that includes the fix for any published advisory on gNMI authorization under mutual TLS.
+
+## Activation
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant R as Rollout manager
+  participant D as ConfigDeployment
+  participant A as comet-agent
+  participant N as Element (gNMI)
+  R->>D: candidateRevisionRef = rev-b
+  A->>A: Render rev-b through the provider, compute rendered digest
+  A->>N: Get owned paths
+  A->>D: status.staged with diff, change class, rendered digest
+  R->>R: Release authorizes rev-b and failure-domain budget is free
+  R->>D: activeRevisionRef = rev-b, epoch+1, digests, authorizationRef, recovery = rev-a
+  A->>A: Re-render, check authorization, digests, UID and never-owned paths
+  A->>A: Journal epoch Accepted
+  A->>N: Set (replace per owned subtree), with commit-confirmed where supported
+  A->>A: Journal Applied
+  A->>N: Subscribe ON_CHANGE for required peers, interfaces and owned config
+  alt Healthy through stabilizationSeconds
+    A->>N: Confirm commit (if commit-confirmed)
+    A->>A: Journal Committed
+    A->>D: status.appliedEpoch, revision and digest, Programmed=True
+  else Unhealthy, apply failed or timed out
+    A->>N: Set rev-a (recovery target)
+    A->>A: Journal Recovered
+    A->>D: Degraded, epoch spent
+  end
+```
+
+- **Epochs.** A retry of the same revision is a new epoch, and a failed epoch is never retried silently. The agent binds its journal to the deployment UID. A recreated deployment gets `RecoveryConflict` until `spec.rebind` names the old UID.
+- **Change class.** The core classifies the staged diff from the provider's declared table, as `NoChange`, `NonDisruptive` (descriptions, policy edits that soft-reconfigure), `SessionReset` (peer ASN, address, auth), `InterfaceFlap` (MTU, LAG membership, IP) or `Disruptive`. Authors see the class before a release is cut. A rollout policy can require releases containing `InterfaceFlap` or worse to name each failure domain explicitly.
+- **Health.** Every required peer `ESTABLISHED`, every required interface oper-up, and no change on an owned path other than the one the agent made, all held for `stabilizationSeconds`. A newly added peer is not required until it has been `ESTABLISHED` once, so adding one end of a session does not fail while the other end does not exist yet. These signals come from `Subscribe` streams. The only timers are the stabilization window and the apply timeout.
+- **Recovery** restores a named revision, not a snapshot. Because owned subtrees are replaced wholesale, applying the recovery revision restores them exactly. `revokedPrefixes` carries over from fabric, so a rollback can never re-originate a withdrawn prefix.
+- **Pausing.** `ConfigDeployment.spec.paused` stops staging, activation and drift restore for one element. It is the switch an operator uses during hands-on work.
+
+### Failure domains: one at a time, all or nothing
+
+A failure domain is a set of elements that back each other up. A ToR pair is one domain. Its members are never changed together, and a release either lands on every member or on none. Giving each ToR its own domain would let a release finish on one member and leave the pair on different revisions.
+
+- **Before it starts.** A domain starts only when every member has a staged revision the release authorizes, is `Ready`, is healthy and is not paused. If one member cannot take the change, none does.
+- **One at a time.** Members activate in a fixed order, by name. The next member starts only after the one before it has applied, held its health for `stabilizationSeconds` and committed.
+- **Watching the ones already done.** A member that has committed stays under its health checks until the whole domain finishes. If it goes unhealthy while a later member is activating, the domain fails.
+- **All or nothing.** If any member fails, that member recovers to its previous revision as usual. Then every member that had already committed is returned to its previous revision, in reverse order, one at a time and under the same health checks. The release that authorized the change also authorizes this return.
+- **Outcome.** `ReleaseAuthorization.status.domains[]` records each domain as `Pending`, `InProgress`, `Complete`, `RolledBack` or `Split`. A domain is `Complete` only when every member has committed the new revision.
+- **The limit of "atomic".** Members change in sequence, so the domain runs mixed revisions while it is in progress. That is intended. And a return can itself fail. The domain is then `Split`, the release stops for every remaining domain, an alert fires, and a person decides. comet does not retry a failed return on its own.
+- **Between domains.** `RolloutPolicy.maxUnavailable` counts domains in progress at one site, and defaults to 1.
+
+An element with no partner is a domain of one, and behaves as before.
+
+### Losing the element mid-activation
+
+gNMI requires all operations in a `SetRequest` to apply as one transaction, so a dropped connection should leave the old config or the new one, never a partial one. A change that cuts the agent off from the element is the real danger, because the agent then cannot recover it. There are two defenses:
+
+1. Management access is never owned, so the intent API cannot express a change to it.
+2. Where `Platform.commitConfirmed` is true, the agent sends the `Set` with the gNMI commit-confirmed extension and a rollback duration a little longer than `stabilizationSeconds`, and confirms only after health holds. The element reverts on its own if the agent goes silent.
+
+Where commit-confirmed is not available, the deployment records `RequiresAgentRecovery`, and a release containing a `Disruptive` change must name each failure domain explicitly. That is the default, and `Platform.commitConfirmed` is false unless a platform's lab suite proves the extension works. Neither vendor documents it and OpenConfig's public test suite has no test for it, so the design assumes it is absent. A NETCONF fallback for the commit step is not part of the design.
+
+## Enrolling an element
+
+1. **Baseline.** An element running its baseline config has a `NetworkElement` and a deployment with `source: Baseline`. The agent only reads: it verifies identity, records capabilities and subscribes to owned paths.
+2. **Import.** `comet element import <element>` reads the owned paths with gNMI `Get` and writes the typed resources. Any leaf the platform's conformance matrix does not cover is refused by name, so nothing is lost silently.
+3. **Shadow.** The controller resolves a revision from the imported resources. The agent stages it and reports the diff while applying nothing. Enrollment requires a `NoChange` diff.
+4. **Managed.** The first release promotes that `NoChange` revision, which leaves the element unchanged and gives the journal its first committed epoch and a recovery target. Only after that are real changes promoted.
+
+**Import keeps everything under an owned path.** Every definition found there becomes its own object, whether or not anything references it: a policy, prefix set or peer group that no neighbor uses is imported too. Without that, the first `replace` would delete it and the first promotion could not be `NoChange`. The operator removes unused definitions afterwards, as ordinary reviewed changes.
+
+The way back is to set `source: Baseline` with a `sourceHandoff` naming the baseline tag. The agent stops writing, and the baseline becomes the source again the next time it is loaded.
+
+## State and recovery
+
+- **The API** holds intent, revisions, deployments and release state. The controller is stateless and rebuilds everything from watches.
+- **The agent's journal** is one `ActivationJournal` object per element, bound to the deployment UID and the cluster ID. It records accepted, applied, committed and recovered epochs, so a restarted or failed-over agent never re-applies a spent epoch and can finish a pending recovery.
+- **One writer per epoch.** The agent writes the `Accepted` stage with an optimistic-concurrency update before it sends a `Set`, so two agent replicas can never both act on one epoch.
+- **Why the journal is in the API.** Fabric-router keeps its journal on the node's disk because FRR must restore its config at boot without the API. A network element keeps its own committed config across reboots, so the agent has no offline-boot duty. The cost is that the agent cannot start an activation while the API is down, which loses nothing, since promotions come from the API.
+- **A lost journal, or an element whose baseline was reloaded.** The agent reads the element's owned paths and compares them with the committed revision. An element that matches is adopted. One that does not is `Degraded` until a release reactivates it, the same contract as fabric's `Reactivate`.
+- **Elements** keep their last committed config when the agent or the cluster is down. Nothing on an element depends on comet staying up.
+
+## Drift
+
+The agent keeps an `ON_CHANGE` subscription to every owned path. If a change arrives that the agent did not make, it compares the subscribed state with the committed revision and sets `Drifted=True` with a redacted diff.
+
+- **`driftAction: Report`**, the default, only alerts.
+- **`driftAction: Restore`** re-applies the committed revision as a new epoch under a standing authorization the policy names. It is opt-in, and `Report` is the default.
+- Changes outside owned paths are not watched.
+- `comet element diff <element>` runs the same comparison from a workstation.
+
+**Keeping a hands-on change.** An operator who changes an owned path during an incident pauses the deployment, makes the change, then runs `comet element import` to turn the element's state into an intent change for review. Once that is released the deployment is unpaused.
+
+## Galactic integration
+
+Galactic stands on its own, and comet integrates with it. Galactic's API, controllers and release pipeline are unchanged: it never imports, calls or waits on comet, and a site runs its whole underlay with no comet installed. comet's core never reads a Galactic object or imports a Galactic package. The only dependency is from one optional comet module to Galactic's API.
+
+**How Galactic already models the other end.** A `FabricTopology` generates only the local side of each session, from `FabricEndpoint` records. An endpoint whose `cell` is not the topology's own is remote: the cell knows it "through this record alone" and reports it `Ready` with reason `Remote`. The cell at the other end is expected to generate the reciprocal peer from the same records.
+
+A network element therefore needs no Galactic change. It is a `FabricEndpoint` in a cell name no Galactic topology generates for, and `comet-galactic` plays that cell's generator.
+
+**`comet-galactic`** is a separate controller that comet ships, installed only at sites running Galactic, with read-only RBAC on Galactic's fabric kinds.
+
+- **Reads:** `FabricEndpoint` records carrying the annotation `comet.datumapis.com/network-element`, and the relationships in the site's `FabricTopology` that select them.
+- **Writes:** for each relationship that pairs a Galactic member router with such an endpoint, the element side as a `BGPNeighbor`, with any peer group it references, labeled `managed-by: comet-galactic`. It copies the fields that mean the same in both vocabularies from the endpoint records and the relationship's settings. Galactic keeps writing the node side as a `BGPPeer`.
+- **Writes nothing else.** Interfaces, VLANs, the element's `BGPInstance`, policies and uplinks stay authored in the deployment repo.
+- **Reports:** a missing element or a field it cannot map is a condition on the `BGPNeighbor` and an event, never a silent skip.
+
+**Releases stay separate.** A session's two ends go out through two independent pipelines, one release each.
+
+1. **Adding a session:** in any order. Whichever side lands first waits idle, which BGP tolerates. Galactic waits for nothing.
+2. **Removing a session:** the node side first. Galactic retains a session it no longer generates until an end is out of service or `spec.drain` names the endpoint. `comet-galactic` deletes the `BGPNeighbor` only after it observes the node-side `BGPPeer` gone. All the waiting is in comet.
+3. **Changing a session:** two releases. A change both ends must agree on, such as an ASN, drops the session between them, as it does today.
+
+**One place to work.** `comet element show <name>` lists an element's sessions with the Galactic node, peer state and fabric revision at the other end. The CLI reads that from `comet-galactic`'s status on the `BGPNeighbor`, so its default build links no Galactic code. The CLI could also add or remove a relationship by writing Galactic's `FabricTopology` as an ordinary API client. That is not part of this design.
+
+**Failure behavior.**
+
+- **The module is down:** existing sessions are untouched. New relationships get no element side until it returns.
+- **comet is not installed:** Galactic works as it does today.
+- **Galactic changes its API:** only the module needs updating.
+
+**Limits.**
+
+- Galactic's generator does not yet generate sessions toward an endpoint that names an interface, so link-local and unnumbered sessions between a node and an element are not covered. Numbered sessions are.
+
+**Prerequisite.** The module reads `FabricTopology`, so a site has to describe its node-to-element sessions with `FabricTopology` before the module has anything to generate from.
+
+### Relationship to Galactic's APIs
+
+No CRD moves. comet adds network element kinds, and Galactic keeps its own.
+
+| Stays in Galactic | New in comet | Untouched |
+|---|---|---|
+| `BGPRouter`, `BGPPeer` and the policy kinds, `FabricEndpoint` and `FabricTopology`, and the fabric revision, deployment and release kinds. They model FRR on Galactic nodes | The 18 kinds above. They model network elements | network-services-operator's Networks, Network Contexts and Subnets, which are tenant-facing |
+
+BGP is therefore modeled twice. The kind names differ (`BGPPeer` and `BGPNeighbor`), so `kubectl get` never resolves one system's name to the other's objects. Galactic does not adopt comet's BGP kinds, for three reasons:
+
+- It would make Galactic's routing API depend on comet's releases.
+- Galactic's kinds carry FRR-only fields that comet would have to refuse or absorb.
+- Galactic's kinds are already in use, and migrating them gains nothing without a third consumer.
+
+## Security
+
+- **One credential holder.** The agent is the only principal with element credentials. Each site has its own agent identity and per-element client certificates in Secrets only that agent can read. The controller has no RBAC on those Secrets.
+- **Authentication.** gNMI uses mutual TLS. The agent presents a per-element client certificate and verifies the element's server certificate against the CA the element's `gnmi` settings name, with strict server-name checking. There is no insecure fallback, and a TLS failure is a hard refusal.
+- **Account.** Elements map each request to a local account. Some take the username from the certificate, and others require a username in the gNMI call credentials on every request. The credentials Secret therefore holds the certificate, its key, and an optional username and password.
+- **Identity.** After connecting, the agent compares the reported serial with inventory and refuses a mismatch.
+- **Authorization on the element.** The agent's account is restricted to owned paths where the platform allows it. Where it cannot be, the agent's never-owned check is the only guard.
+- **Secrets.** The only secrets are the agent's own credentials for reaching elements. Intent, revisions, status and events contain none, because the design models no BGP session authentication. Leaving it out keeps secret handling out of revisions, digests, providers and recovery. Adding it needs two things designed and security-reviewed first: how a provider renders a key a platform wants in its own encoded form without seeing the secret, and a keyed digest that proves the same secret was staged and applied.
+- **Providers** have no egress, no RBAC and no Secrets.
+- **Audit.** Every promotion, apply, recovery and drift restore is an event tied to its authorization and epoch.
+- **Who can release.** `ReleaseAuthorization` and `RolloutPolicy` reach the cluster only through the deployment repo's reviewed Git path.
+
+Certificate issuance and rotation, and CLI credentials, are not designed yet (gaps G1 and G2).
+
+## Deployment
+
+One installation per cluster that can reach a site's element management network. A Galactic cell cluster is the natural home where a site has one. A site without one runs comet in the nearest cluster with management reach.
+
+**From the comet repository.** A container image per component, built by GoReleaser next to the CLI archives, and a Kustomize OCI bundle, `comet-kustomize`, with the CRDs and manifests.
+
+| Workload | Shape | Access |
+|---|---|---|
+| `comet-controller` | Deployment, 2 replicas, leader-elected | No element credentials or network access. Reads intent and elements, writes revisions, deployment specs, resolved bindings and release status |
+| `comet-agent` | Deployment, 2 replicas, leader-elected, one active | Runs only on nodes that reach the management network. Egress only to the management prefixes on the gNMI port and to provider Services. Reads revisions, deployment specs and its credential Secrets. Writes element status, deployment status and journals |
+| `comet-provider-<name>` | Deployment, 2 replicas, stateless | From the private repository, pinned by digest. No RBAC, no Secrets, all egress denied. Only the agent may connect |
+| `comet-inventory-fleet` | Deployment, 2 replicas, leader-elected, optional. Runs once, centrally, not in site clusters | Reads Fleet's inventory kinds. Writes `NetworkElement` to each site cluster |
+| `comet-galactic` | Deployment, 2 replicas, leader-elected, optional | Reads Galactic's fabric kinds. Writes the `BGPNeighbor` and `BGPPeerGroup` objects it manages |
+
+**From the deployment repo, per cluster.**
+
+- Flux Kustomizations install the OCI bundle per cluster, and a site opts in explicitly.
+- Each site's directory holds its `Platform`s, `NetworkElementBinding`s, the device-type-to-platform table, intent, rollout policy and release authorizations, plus the provider Deployments with their pinned private images. That repository is private, so naming vendors there is fine.
+- Where Galactic runs, each element's `FabricEndpoint` record joins the node records in the site's Galactic topology, annotated with its `NetworkElement`.
+- Client certificates come through the cluster's secret delivery, never through Git.
+- A check in the deployment repo enforces that each element serial and management address appears in exactly one cluster. Admission cannot see across clusters, and two agents managing one element would fight.
+
+**Sizing.** One active agent holds every session for a site. That suits a site of tens of elements. A soak test at 100 fake elements proves it, and sharding is designed only if that test fails.
+
+**Rollout order.** Lab clusters first, then staging, then production. Each cluster enrolls its elements through Baseline, Shadow and Managed independently.
+
+## Operations
+
+**Metrics.**
+
+- Controller: revisions pending promotion, releases by phase, elements by source and readiness, deployments `Degraded` or `Drifted`.
+- Agent: activations by stage and outcome, apply and stabilization durations, gNMI session state per element, subscription resyncs.
+- Fleet sync and Galactic module: time since last successful sync, objects written, mapping failures.
+
+**Alerts.** Any deployment `Degraded`, `RecoveryConflict` or `Drifted`. An element unreachable for 10 minutes. An agent heartbeat older than `heartbeatTimeoutSeconds`. A release `Failed` without `recoveryVerified`. `InventorySynced` stale past its threshold.
+
+**Rollback.**
+
+- **One element:** promote the previous revision, or let the agent's recovery target do it.
+- **comet itself:** scale the controller and agent to zero. Elements keep their committed config, and their baseline config can still be loaded by hand.
+- **Revisions** are never edited, so going back is always a promotion of an existing digest.
+
+## Open design gaps
+
+These are parts of the design that are not worked out yet.
+
+| # | Gap |
+|---|---|
+| G1 | **Certificate lifecycle.** No issuing CA, lifetime or rotation procedure is designed for agent or element certificates, nor how the trust anchor and server certificate get onto an element |
+| G2 | **CLI credentials.** The CLI's gNMI commands need a client certificate on an operator's workstation, with its own issuance and scope |
+| G10 | **Port and cable data.** Checking `Interface` names against Fleet's port components belongs in the Fleet sync. Generating intent from `Cable` records (descriptions, LAG membership) is not designed. Fleet records no LLDP neighbours yet, so cabling cannot be verified against the live network |
+| G12 | **How the central Fleet sync delivers to site clusters.** Two candidates. It writes to each site cluster's API with a credential limited to `NetworkElement` in `comet-system`, which follows Fleet changes as events but needs central reach and one narrow credential per site. Or it commits rendered elements to the deployment repo and Flux delivers them, which reuses the reviewed path but turns every lifecycle change into a commit. The first is preferred if central can reach site API servers |
+
+One dependency sits outside comet: Fleet's owners agreeing to hold the element facts listed under [Inventory](#inventory), and to point their proposal's `NetworkDevice` slot at comet's `NetworkElement`.

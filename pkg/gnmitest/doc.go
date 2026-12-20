@@ -1,0 +1,24 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package gnmitest is an in-memory fake gNMI target for tests in comet and in
+// provider repositories.
+//
+// Start serves gNMI over a real TLS listener on 127.0.0.1 and holds a JSON
+// config tree. It implements Capabilities, Get, Set and Subscribe, reports a
+// configurable identity (chassis serial and software version, at the
+// OpenConfig platform and system paths), and, when enabled, the gNMI
+// commit-confirmed extension driven by a clock the test supplies.
+//
+// Tests drive failures through the Target: refuse the last operation of a Set,
+// drop the connection before or after a Set, stall subscriptions, change
+// config out of band and report a different serial. SetRequests records every
+// SetRequest received, so a test can assert that none was sent.
+//
+// The tree is schema-less. A keyed path element selects the list entry whose
+// key leaves match, names are compared exactly (module prefixes are not
+// stripped), and an update merges containers but replaces lists. Paths may
+// not contain wildcards. Every value is returned in JSON or JSON_IETF
+// encoding.
+package gnmitest

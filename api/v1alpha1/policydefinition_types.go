@@ -208,7 +208,7 @@ type PolicyASPathSet struct {
 
 // PolicyNextHopSet overrides a route's next hop.
 //
-// +kubebuilder:validation:XValidation:rule="(has(self.self) && self.self) != has(self.address)",message="set exactly one of self: true or address"
+// +kubebuilder:validation:XValidation:rule="(has(self.self) && self.self) != has(self.address)",message="set either self: true or address, not both"
 type PolicyNextHopSet struct {
 	// Self sets the next hop to the element's own session address.
 	// +optional

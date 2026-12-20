@@ -85,7 +85,7 @@ spec:
               interface:
                 description: |-
                   Interface is the element's name for the interface the next hop is
-                  reached through, needed for a link-local next hop.
+                  reached through. A link-local next hop requires it.
                 maxLength: 64
                 minLength: 1
                 pattern: ^[A-Za-z0-9][A-Za-z0-9_./:-]*$
@@ -136,6 +136,9 @@ spec:
                 == (self.addressFamily == ''ipv4'' ? 4 : 6)'
             - message: interface is allowed only with action NextHop
               rule: '!has(self.interface) || self.action == ''NextHop'''
+            - message: a link-local nextHop needs an interface
+              rule: '!has(self.nextHop) || !isIP(self.nextHop) || !ip(self.nextHop).isLinkLocalUnicast()
+                || has(self.interface)'
           status:
             description: IntentStatus is the observed state every intent kind reports.
             properties:

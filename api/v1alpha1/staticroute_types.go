@@ -49,6 +49,7 @@ type StaticRoute struct {
 // +kubebuilder:validation:XValidation:rule="(self.action == 'NextHop') == has(self.nextHop)",message="nextHop is required with, and only with, action NextHop"
 // +kubebuilder:validation:XValidation:rule="!has(self.nextHop) || !isIP(self.nextHop) || ip(self.nextHop).family() == (self.addressFamily == 'ipv4' ? 4 : 6)",message="nextHop must be in addressFamily"
 // +kubebuilder:validation:XValidation:rule="!has(self.interface) || self.action == 'NextHop'",message="interface is allowed only with action NextHop"
+// +kubebuilder:validation:XValidation:rule="!has(self.nextHop) || !isIP(self.nextHop) || !ip(self.nextHop).isLinkLocalUnicast() || has(self.interface)",message="a link-local nextHop needs an interface"
 type StaticRouteSpec struct {
 	// NetworkElementRef names the element. Immutable.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="networkElementRef is immutable"
@@ -71,7 +72,7 @@ type StaticRouteSpec struct {
 	NextHop *string `json:"nextHop,omitempty"`
 
 	// Interface is the element's name for the interface the next hop is
-	// reached through, needed for a link-local next hop.
+	// reached through. A link-local next hop requires it.
 	// +optional
 	Interface *InterfaceName `json:"interface,omitempty"`
 

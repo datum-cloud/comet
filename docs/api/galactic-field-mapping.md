@@ -6,12 +6,12 @@ comet imports nothing from Galactic. The Galactic side was read at:
 
 Galactic revision: `f64f5b8f7bc0d05975c93149a37089358c86339e`
 
-Galactic paths are in `api/network/v1alpha1` of `github.com/datum-cloud/galactic` at that revision. `TestGalacticFieldMapping` in `api/v1alpha1` checks that every comet path below exists in comet's types and that the revision above is a full commit SHA.
+Galactic paths are in `api/network/v1alpha1` of `github.com/datum-cloud/galactic` at that revision. `TestGalacticFieldMapping` in `api/v1alpha1` checks that every comet path below exists in comet's types and that the revision above is a full commit SHA. No test reads Galactic, since comet cannot import it. Every Galactic path below was resolved field by field, through the Go types at the pinned revision, when the revision was last set. Repeat that check when you refresh the pin (see the last section).
 
 ## How to read the table
 
 - **comet path** and **Galactic path** name a field by kind and JSON path. `[]` marks a list; a path that ends at a struct covers every field below it.
-- **Copy** means the field has the same name, type and range on both sides, so `comet-galactic` copies the value unchanged.
+- **Copy** means the field has the same name and meaning on both sides, and every value Galactic accepts is valid in comet unchanged, so `comet-galactic` copies it as is. Where comet's range is wider, the note says so.
 - **Derived** means the meaning matches but the shape differs, so `comet-galactic` computes the comet value. The note says how.
 - **#75 decides** marks a field whose shapes match, but where it is open whether `comet-galactic` should copy it at all. Issue #75 (`comet-galactic`) settles each one.
 
@@ -54,7 +54,7 @@ Where Galactic has several paths for one setting, the first is where `comet-gala
 | `BGPNeighbor.spec.familySettings[].nextHopMode` | `BGPPeerFamilySettings.nextHopMode` | #75 decides | Same shape; direction-sensitive |
 | `BGPNeighbor.spec.familySettings[].routeReflectorClient` | `BGPPeerFamilySettings.routeReflectorClient` | #75 decides | Same shape; direction-sensitive. Galactic's relationships set it, never the settings |
 | `BGPPeerGroup.spec.peerASN` | `BGPPeerProfile.spec.peerASN` | Copy | |
-| `BGPPeerGroup.spec.transport` | `BGPPeerProfile.spec.transport` | Copy | As the `BGPNeighbor.spec.transport` rows, field by field; `bfdProfile` maps to `spec.bfd` |
+| `BGPPeerGroup.spec.transport` | `BGPPeerProfile.spec.transport` | Derived | As the `BGPNeighbor.spec.transport` rows, field by field: four fields copy, `bfdProfile` maps to `spec.bfd`, and comet's `localAddress` has no Galactic source |
 | `BGPPeerGroup.spec.bfd` | `BGPPeerProfile.spec.transport.bfdProfile` | Derived | As the `BGPNeighbor.spec.bfd` rows |
 | `BGPPeerGroup.spec.addressFamilies[]` | `BGPPeerProfile.spec.addressFamilies[]` | Copy | As the `BGPNeighbor.spec.familySettings[]` rows, field by field, with the same #75 notes |
 
@@ -80,17 +80,17 @@ The element side of a session has no source in Galactic for its direction-sensit
 | `PolicyDefinition.spec.terms[].sequence` | `BGPPolicy.spec.terms[].sequence` | Copy | 1 to 65535, unique |
 | `PolicyDefinition.spec.terms[].description` | `BGPPolicy.spec.terms[].description` | Copy | |
 | `PolicyDefinition.spec.terms[].action` | `BGPPolicy.spec.terms[].action` | Copy | `permit` or `deny` |
-| `PolicyDefinition.spec.terms[].match.any` | `BGPPolicy.spec.terms[].match.any` | Copy | |
+| `PolicyDefinition.spec.terms[].match.any` | `BGPPolicy.spec.terms[].match.any` | Copy | Optional in comet, a plain bool in Galactic; the JSON is the same |
 | `PolicyDefinition.spec.terms[].match.addressFamilies[]` | `BGPPolicy.spec.terms[].match.addressFamilies[]` | Copy | |
 | `PolicyDefinition.spec.terms[].match.prefixSetRef` | `BGPPolicy.spec.terms[].match.prefixListRef` | Derived | Same shape; the referent is a `PrefixSet`, not a `BGPPrefixList` |
 | `PolicyDefinition.spec.terms[].match.communitySetRef` | `BGPPolicy.spec.terms[].match.communitySetRef` | Copy | Referent is a comet `CommunitySet` |
 | `PolicyDefinition.spec.terms[].match.largeCommunitySetRef` | `BGPPolicy.spec.terms[].match.largeCommunitySetRef` | Copy | |
-| `PolicyDefinition.spec.terms[].match.localPreference` | `BGPPolicy.spec.terms[].match.localPreference` | Copy | comet allows up to 4294967295, Galactic's int32 up to 2147483647 |
+| `PolicyDefinition.spec.terms[].match.localPreference` | `BGPPolicy.spec.terms[].match.localPreference` | Copy | comet allows up to 4294967295, the attribute's full range; Galactic's int32 stops at 2147483647 |
 | `PolicyDefinition.spec.terms[].match.med` | `BGPPolicy.spec.terms[].match.med` | Copy | Range as `localPreference` |
 | `PolicyDefinition.spec.terms[].set.localPreference` | `BGPPolicy.spec.terms[].set.localPreference` | Copy | Range as above |
 | `PolicyDefinition.spec.terms[].set.metric` | `BGPPolicy.spec.terms[].set.metric` | Copy | Range as above |
 | `PolicyDefinition.spec.terms[].set.origin` | `BGPPolicy.spec.terms[].set.origin` | Copy | |
-| `PolicyDefinition.spec.terms[].set.asPath.prepend` | `BGPPolicy.spec.terms[].set.asPath.prepend` | Copy | Required in comet, which has no `replace` |
+| `PolicyDefinition.spec.terms[].set.asPath.prepend` | `BGPPolicy.spec.terms[].set.asPath.prepend` | Derived | Same meaning and range. Required in comet, which has no `replace`, and optional in Galactic, so a Galactic `asPath` without `prepend` has no comet form |
 | `PolicyDefinition.spec.terms[].set.asPath.asn` | `BGPPolicy.spec.terms[].set.asPath.asn` | Copy | |
 | `PolicyDefinition.spec.terms[].set.nextHop.self` | `BGPPolicy.spec.terms[].set.nextHop.self` | Copy | |
 | `PolicyDefinition.spec.terms[].set.nextHop.address` | `BGPPolicy.spec.terms[].set.nextHop.address` | Copy | comet also checks it is an IP address |
@@ -119,8 +119,11 @@ These Galactic fields have no comet counterpart, on purpose:
 - **EVPN and SRv6 matches and actions:** `BGPPolicy` `evpnRouteType`, `vni`, `macAddress`, `set.color`, `set.source`, and `BGPAdvertisement` `vrfID`, `function`.
 - **Inline lists and regexes in policy:** `match.prefixList`, `match.communityMatch`, `match.ipPrefix`, `match.asPathFilter`, `match.interface`, `set.communities`, `set.extCommunities`, `set.asPath.replace`. Sets replace the inline lists, and regex dialects differ between platforms.
 - **Settings of Galactic's EVPN router only:** `BGPPeer.spec.bfd` (microseconds), `gracefulRestart`, `multiSession`, `routeMapIn`, `routeMapOut`, `nextHopSelf`, `removePrivateAS`, `sendCommunity`, `allowASIn`, `maximumPrefix`, `defaultOriginRoute`, `remotePort`, `ebgpMultiHop`.
+- **Policy binding:** `BGPPolicy.spec.direction`. A comet policy takes its direction from the reference that uses it.
+- **Prefix list entry order and action:** `BGPPrefixList.spec.entries[].sequence` and `.action`. A `PrefixSet` is a set, after OpenConfig; permit and deny belong to the policy term.
+- **Advertisement sources and attributes:** `BGPAdvertisement.spec` `expiresAt`, `redistribute`, `originateFrom`, `aggregation`, `communities` and `localPreference`. A `BGPNetwork` originates listed prefixes only; attributes come from its `policyRef`.
 - **Router placement:** `routerRef`, `routerSelector`, `targetRef`, `srv6Locator`, `nodeID`, `listenPort`. comet names its element with `networkElementRef`.
 
 ## Refreshing the pin
 
-To move to a newer Galactic revision, read each Galactic path above at the new commit, for example with `git show <revision>:api/network/v1alpha1/peer_types.go`, update any row whose name, type or range changed, then update the revision line.
+To move to a newer Galactic revision, resolve each Galactic path above through the Go types at the new commit, reading them with `git show <revision>:api/network/v1alpha1/<file>`. Update any row whose name, type or range changed, then update the revision line.

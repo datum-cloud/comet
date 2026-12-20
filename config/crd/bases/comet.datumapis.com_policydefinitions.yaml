@@ -301,7 +301,7 @@ spec:
                               type: boolean
                           type: object
                           x-kubernetes-validations:
-                          - message: 'set exactly one of self: true or address'
+                          - message: 'set either self: true or address, not both'
                             rule: (has(self.self) && self.self) != has(self.address)
                         origin:
                           description: Origin sets the origin attribute.

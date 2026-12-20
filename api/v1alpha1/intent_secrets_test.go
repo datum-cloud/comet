@@ -13,15 +13,21 @@ import (
 	"unicode"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // secretWords are the words that, in a field's Go name, JSON name or type
 // name, suggest the field holds secret material or points at it. Matching is
 // by whole word, so keepaliveTime or an Author field would not match.
 var secretWords = []string{
-	"auth", "authentication", "credential", "credentials", "key", "keys",
-	"md5", "passphrase", "passwd", "password", "psk", "secret", "secrets", "token",
+	"auth", "authentication", "cert", "certificate", "credential", "credentials",
+	"hmac", "key", "keys", "md5", "pass", "passphrase", "passwd", "password",
+	"private", "psk", "pwd", "salt", "secret", "secrets", "token",
 }
+
+// opaqueTypes are types that hold arbitrary data, which could carry secret
+// material under any field name. Intent is typed, so none may appear.
+var opaqueTypes = []string{"RawExtension", "JSON", "Unknown"}
 
 // nameWords splits a Go or JSON identifier into lowercase words at case
 // changes, digits-to-letter boundaries and non-letters: AuthSecretRef gives
@@ -67,8 +73,8 @@ func nameWords(name string) []string {
 }
 
 // secretFindings walks t and returns one finding per field whose Go name,
-// JSON name or type name contains a secret word. Kubernetes' own metav1
-// types are not walked.
+// JSON name or type name contains a secret word, and per field of an
+// interface or opaque type. Kubernetes' own metav1 types are not walked.
 func secretFindings(t reflect.Type) []string {
 	var findings []string
 	seen := map[reflect.Type]bool{}
@@ -89,6 +95,9 @@ func secretFindings(t reflect.Type) []string {
 			ft := f.Type
 			for ft.Kind() == reflect.Pointer || ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array || ft.Kind() == reflect.Map {
 				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Interface || slices.Contains(opaqueTypes, ft.Name()) {
+				findings = append(findings, fmt.Sprintf("%s (opaque type %s)", fieldPath, ft))
 			}
 			for _, name := range []string{f.Name, jsonName, ft.Name()} {
 				for _, w := range nameWords(name) {
@@ -136,10 +145,13 @@ type plantedSecrets struct {
 		Peers         []struct {
 			Password string `json:"password"`
 		} `json:"peers"`
-		MD5Key         string              `json:"md5Key"`
-		Session        fakeSecretReference `json:"session"`
-		Opaque         string              `json:"tcpAOKey"`
-		Authentication map[string]string   `json:"authentication"`
+		MD5Key         string                `json:"md5Key"`
+		Session        fakeSecretReference   `json:"session"`
+		Opaque         string                `json:"tcpAOKey"`
+		Authentication map[string]string     `json:"authentication"`
+		Blob           *runtime.RawExtension `json:"blob,omitempty"`
+		Extra          any                   `json:"extra,omitempty"`
+		PrivatePem     string                `json:"privatePem"`
 	} `json:"spec"`
 }
 
@@ -152,6 +164,9 @@ func TestSecretFindingsFlagsPlantedFields(t *testing.T) {
 		"plantedSecrets.Spec.Session (\"fakeSecretReference\"",
 		"plantedSecrets.Spec.Opaque (\"tcpAOKey\"",
 		"plantedSecrets.Spec.Authentication",
+		"plantedSecrets.Spec.Blob (opaque type",
+		"plantedSecrets.Spec.Extra (opaque type",
+		"plantedSecrets.Spec.PrivatePem",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("findings miss %s; got:\n%s", want, got)
@@ -171,6 +186,7 @@ func TestNameWords(t *testing.T) {
 		{"KeepaliveTime", []string{"keepalive", "time"}},
 		{"VLANID", []string{"vlanid"}},
 		{"Author", []string{"author"}},
+		{"Passive", []string{"passive"}},
 		{"ebgpMultihopTTL", []string{"ebgp", "multihop", "ttl"}},
 	}
 	for _, tt := range tests {

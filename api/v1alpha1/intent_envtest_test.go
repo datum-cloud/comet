@@ -12,6 +12,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -247,9 +248,10 @@ func validObjects() []client.Object {
 				AddressFamily:     cometv1alpha1.UnicastFamilyIPv6,
 				Destination:       "::/0",
 				Action:            cometv1alpha1.StaticRouteNextHop,
-				NextHop:           ptr.To("fe80::1"),
-				Interface:         ptr.To[cometv1alpha1.InterfaceName]("eth1/1"),
-				Preference:        ptr.To[int32](250),
+				// A link-local next hop, which needs the interface.
+				NextHop:    ptr.To("fe80::1"),
+				Interface:  ptr.To[cometv1alpha1.InterfaceName]("eth1/1"),
+				Preference: ptr.To[int32](250),
 			},
 		},
 	}
@@ -264,47 +266,174 @@ type refusal struct {
 	want []string
 }
 
+// variant returns the valid object named base, renamed to name and changed
+// by mutate, so that each refusal breaks exactly one rule.
+func variant[T client.Object](base, name string, mutate func(T)) client.Object {
+	for _, obj := range validObjects() {
+		if obj.GetName() == base {
+			typed := obj.(T)
+			typed.SetName(name)
+			mutate(typed)
+
+			return typed
+		}
+	}
+	panic("no valid object named " + base)
+}
+
 func refusals() []refusal {
-	vlanWithID := func(name string, id int32) *cometv1alpha1.VLAN {
-		return &cometv1alpha1.VLAN{
-			ObjectMeta: meta(name),
-			Spec:       cometv1alpha1.VLANSpec{NetworkElementRef: elementRef(), VLANID: cometv1alpha1.VLANID(id)},
-		}
+	vlan := func(id int32) *cometv1alpha1.VLANID { v := cometv1alpha1.VLANID(id); return &v }
+	ipv6 :=cometv1alpha1.AddressFamily{AFI: cometv1alpha1.AFIIPv6, SAFI: cometv1alpha1.SAFIUnicast}
+	eth := func(name string, mutate func(*cometv1alpha1.Interface)) client.Object {
+		return variant("leaf1-eth1-1", name, mutate)
 	}
-	ifWith := func(name string, typ cometv1alpha1.InterfaceType, addrs ...cometv1alpha1.IPPrefix) *cometv1alpha1.Interface {
-		return &cometv1alpha1.Interface{
-			ObjectMeta: meta(name),
-			Spec: cometv1alpha1.InterfaceSpec{
-				NetworkElementRef: elementRef(),
-				Name:              "eth9/9",
-				Type:              typ,
-				Addresses:         addrs,
-			},
-		}
+	bond := func(name string, mutate func(*cometv1alpha1.Interface)) client.Object {
+		return variant("leaf1-bond1", name, mutate)
 	}
-	instance := func(name string, ni cometv1alpha1.NetworkInstance) *cometv1alpha1.BGPInstance {
-		return &cometv1alpha1.BGPInstance{
-			ObjectMeta: meta(name),
-			Spec: cometv1alpha1.BGPInstanceSpec{
-				NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "leaf2"},
-				NetworkInstance:   ni,
-				LocalASN:          64496,
-				RouterID:          "192.0.2.254",
-				AddressFamilies:   []cometv1alpha1.AddressFamily{{AFI: cometv1alpha1.AFIIPv4, SAFI: cometv1alpha1.SAFIUnicast}},
-			},
-		}
+	vlanID := func(name string, id int32) client.Object {
+		return variant("leaf1-vlan100", name, func(v *cometv1alpha1.VLAN) { v.Spec.VLANID = cometv1alpha1.VLANID(id) })
+	}
+	instance := func(name string, mutate func(*cometv1alpha1.BGPInstance)) client.Object {
+		return variant("leaf1-default", name, func(b *cometv1alpha1.BGPInstance) {
+			b.Spec.NetworkElementRef.Name = strings.TrimSuffix(name, "-default")
+			mutate(b)
+		})
+	}
+	neighbor := func(name string, mutate func(*cometv1alpha1.BGPNeighbor)) client.Object {
+		return variant("leaf1-spine1", name, mutate)
+	}
+	policy := func(name string, mutate func(*cometv1alpha1.PolicyDefinition)) client.Object {
+		return variant("leaf1-to-spine", name, mutate)
+	}
+	prefixes := func(name string, mutate func(*cometv1alpha1.PrefixSet)) client.Object {
+		return variant("leaf1-local", name, mutate)
+	}
+	communities := func(name string, mutate func(*cometv1alpha1.CommunitySet)) client.Object {
+		return variant("leaf1-tags", name, mutate)
+	}
+	network := func(name string, mutate func(*cometv1alpha1.BGPNetwork)) client.Object {
+		return variant("leaf1-loopbacks", name, mutate)
+	}
+	route := func(name string, mutate func(*cometv1alpha1.StaticRoute)) client.Object {
+		return variant("leaf1-default-route", name, mutate)
+	}
+	addrs := func(a ...cometv1alpha1.IPPrefix) func(*cometv1alpha1.Interface) {
+		return func(i *cometv1alpha1.Interface) { i.Spec.Addresses = a }
 	}
 
 	return []refusal{
-		{"VLAN ID 0", vlanWithID("vlan-zero", 0), []string{"spec.vlanID"}},
-		{"VLAN ID 4095", vlanWithID("vlan-4095", 4095), []string{"spec.vlanID"}},
-		{"unknown Interface type", ifWith("bad-type", "Tunnel"), []string{"spec.type", "Unsupported value"}},
-		{"BGPInstance outside default", instance("leaf2-red", "red"), []string{"spec.networkInstance", "Unsupported value"}},
-		{"Interface address without a length", ifWith("addr-no-length", cometv1alpha1.InterfaceTypeEthernet, "192.0.2.1"), []string{"spec.addresses[0]"}},
-		{"Interface address not an IP", ifWith("addr-not-ip", cometv1alpha1.InterfaceTypeEthernet, "not-an-ip/24"), []string{"spec.addresses[0]"}},
-		{"Interface IPv4 length 33", ifWith("addr-v4-33", cometv1alpha1.InterfaceTypeEthernet, "192.0.2.1/33"), []string{"spec.addresses[0]"}},
-		{"Interface IPv6 length 129", ifWith("addr-v6-129", cometv1alpha1.InterfaceTypeEthernet, "192.0.2.1/31", "2001:db8::1/129"), []string{"spec.addresses[1]"}},
-		{"BGPInstance not named for its element", instance("leaf2-bgp", cometv1alpha1.NetworkInstanceDefault), []string{"metadata.name must be <spec.networkElementRef.name>-<spec.networkInstance>"}},
+		// The acceptance cases of #36.
+		{"VLAN ID 0", vlanID("vlan-zero", 0), []string{"spec.vlanID"}},
+		{"VLAN ID 4095", vlanID("vlan-4095", 4095), []string{"spec.vlanID"}},
+		{"unknown Interface type", eth("bad-type", func(i *cometv1alpha1.Interface) { i.Spec.Type = "Tunnel" }), []string{"spec.type", "Unsupported value"}},
+		{"BGPInstance outside default", instance("leaf2-red", func(b *cometv1alpha1.BGPInstance) { b.Spec.NetworkInstance = "red" }), []string{"spec.networkInstance", "Unsupported value"}},
+		{"Interface address without a length", eth("addr-no-length", addrs("192.0.2.1")), []string{"spec.addresses[0]"}},
+		{"Interface address not an IP", eth("addr-not-ip", addrs("not-an-ip/24")), []string{"spec.addresses[0]"}},
+		{"Interface IPv4 length 33", eth("addr-v4-33", addrs("192.0.2.1/33")), []string{"spec.addresses[0]"}},
+		{"Interface IPv6 length 129", eth("addr-v6-129", addrs("192.0.2.1/31", "2001:db8::1/129")), []string{"spec.addresses[1]"}},
+		{"BGPInstance not named for its element", instance("leaf2-bgp", func(b *cometv1alpha1.BGPInstance) { b.Spec.NetworkElementRef.Name = "leaf2" }), []string{"metadata.name must be <spec.networkElementRef.name>-<spec.networkInstance>"}},
+
+		// Interface.
+		{"aggregate on an Ethernet", eth("eth-aggregate", func(i *cometv1alpha1.Interface) {
+			i.Spec.Aggregate = &cometv1alpha1.InterfaceAggregate{Members: []cometv1alpha1.InterfaceName{"eth1/9"}}
+		}), []string{"aggregate is required with, and only with, type Aggregate"}},
+		{"Aggregate without aggregate", bond("bond-bare", func(i *cometv1alpha1.Interface) { i.Spec.Aggregate = nil }), []string{"aggregate is required with, and only with, type Aggregate"}},
+		{"Subinterface without subinterface", variant("leaf1-eth1-4-100", "sub-bare", func(i *cometv1alpha1.Interface) { i.Spec.Subinterface = nil }), []string{"subinterface is required with, and only with, type Subinterface"}},
+		{"switchport on a Loopback", eth("lo-switchport", func(i *cometv1alpha1.Interface) {
+			i.Spec.Type = cometv1alpha1.InterfaceTypeLoopback
+			i.Spec.Addresses = nil
+			i.Spec.Switchport = &cometv1alpha1.InterfaceSwitchport{Mode: cometv1alpha1.SwitchportModeAccess, AccessVLAN: vlan(100)}
+		}), []string{"switchport is not allowed on a Loopback or Subinterface"}},
+		{"switchport with addresses", bond("bond-addressed", addrs("192.0.2.9/31")), []string{"a switchport has no addresses"}},
+		{"ipv6LinkLocalOnly with an IPv6 address", eth("eth-lla", func(i *cometv1alpha1.Interface) { i.Spec.IPv6LinkLocalOnly = ptr.To(true) }), []string{"ipv6LinkLocalOnly excludes IPv6 addresses"}},
+		{"Access port without accessVLAN", bond("bond-access", func(i *cometv1alpha1.Interface) {
+			i.Spec.Switchport = &cometv1alpha1.InterfaceSwitchport{Mode: cometv1alpha1.SwitchportModeAccess}
+		}), []string{"an Access port sets accessVLAN only"}},
+		{"Trunk port with accessVLAN", bond("bond-trunk-access", func(i *cometv1alpha1.Interface) { i.Spec.Switchport.AccessVLAN = vlan(100) }), []string{"an Access port sets accessVLAN only"}},
+		{"minLinks above members", bond("bond-minlinks", func(i *cometv1alpha1.Interface) { i.Spec.Aggregate.MinLinks = ptr.To[int32](3) }), []string{"minLinks must not exceed the number of members"}},
+		{"Interface name with a space", eth("eth-name-space", func(i *cometv1alpha1.Interface) { i.Spec.Name = "eth 1" }), []string{"spec.name"}},
+
+		// BGPInstance.
+		{"IPv6 routerID", instance("leaf3-default", func(b *cometv1alpha1.BGPInstance) { b.Spec.RouterID = "2001:db8::1" }), []string{"routerID must be an IPv4 address"}},
+		{"instance family settings for l2vpn", instance("leaf4-default", func(b *cometv1alpha1.BGPInstance) {
+			b.Spec.AddressFamilies = append(b.Spec.AddressFamilies, cometv1alpha1.AddressFamily{AFI: cometv1alpha1.AFIL2VPN, SAFI: cometv1alpha1.SAFIEVPN})
+			b.Spec.FamilySettings = []cometv1alpha1.BGPInstanceFamilySettings{{AFI: cometv1alpha1.AFIL2VPN, SAFI: cometv1alpha1.SAFIEVPN}}
+		}), []string{"family settings cover ipv4 or ipv6 unicast"}},
+		{"instance family settings for an inactive family", instance("leaf5-default", func(b *cometv1alpha1.BGPInstance) {
+			b.Spec.AddressFamilies = []cometv1alpha1.AddressFamily{ipv6}
+		}), []string{"every familySettings entry must be one of addressFamilies"}},
+
+		// BGPNeighbor and its shared types.
+		{"neighbor address not an IP", neighbor("nbr-address", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.Address = "spine1" }), []string{"address must be a valid IPv4 or IPv6 address"}},
+		{"holdTime of 2s", neighbor("nbr-hold", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.HoldTime = &metav1.Duration{Duration: 2 * time.Second} }), []string{"holdTime must be 0 or >= 3s"}},
+		{"keepaliveTime of 31s", neighbor("nbr-keepalive", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.KeepaliveTime = &metav1.Duration{Duration: 31 * time.Second}
+		}), []string{"keepaliveTime must be 0 or <= 30s"}},
+		{"no families and no peer group", neighbor("nbr-no-families", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.AddressFamilies, n.Spec.FamilySettings, n.Spec.PeerGroupRef = nil, nil, nil
+		}), []string{"addressFamilies is required unless peerGroupRef supplies them"}},
+		{"family settings for an inactive family", neighbor("nbr-inactive", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.AddressFamilies = []cometv1alpha1.AddressFamily{ipv6} }), []string{"every familySettings entry must be one of addressFamilies"}},
+		{"IPv4 with the evpn SAFI", neighbor("nbr-v4-evpn", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.AddressFamilies = []cometv1alpha1.AddressFamily{{AFI: cometv1alpha1.AFIIPv4, SAFI: cometv1alpha1.SAFIEVPN}}
+			n.Spec.FamilySettings = nil
+		}), []string{"IPv4 only supports unicast SAFI"}},
+		{"Restart without restartMinutes", neighbor("nbr-restart", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.FamilySettings[0].PrefixLimit.RestartMinutes = nil }), []string{"restartMinutes is required with, and only with, action Restart"}},
+		{"localAddress neither IP nor name", neighbor("nbr-local", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.Transport.LocalAddress = ptr.To("lo 0") }), []string{"localAddress must be an IP address or an interface name"}},
+		{"BFD detectMultiplier of 1", neighbor("nbr-bfd", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.BFD.DetectMultiplier = ptr.To[int32](1) }), []string{"spec.bfd.detectMultiplier"}},
+
+		// PolicyDefinition.
+		{"set on a deny term", policy("pol-deny-set", func(p *cometv1alpha1.PolicyDefinition) {
+			p.Spec.Terms[1].Set = &cometv1alpha1.PolicySetActions{Metric: ptr.To[int64](1)}
+		}), []string{"set actions are not permitted on deny terms"}},
+		{"any with another condition", policy("pol-any", func(p *cometv1alpha1.PolicyDefinition) {
+			p.Spec.Terms[1].Match.PrefixSetRef = &cometv1alpha1.LocalObjectRef{Name: "leaf1-local"}
+		}), []string{"any excludes every other match condition"}},
+		{"next hop self and address", policy("pol-nexthop", func(p *cometv1alpha1.PolicyDefinition) { p.Spec.Terms[0].Set.NextHop.Address = ptr.To("192.0.2.7") }), []string{"set either self: true or address, not both"}},
+		{"duplicate term sequence", policy("pol-dup-seq", func(p *cometv1alpha1.PolicyDefinition) { p.Spec.Terms[1].Sequence = 10 }), []string{"spec.terms[1]", "Duplicate value"}},
+		{"standard community out of range", policy("pol-community", func(p *cometv1alpha1.PolicyDefinition) {
+			p.Spec.Terms[0].Set.StandardCommunities.Values = []string{"70000:1"}
+		}), []string{"each value must be ASN:NN or a well-known community name"}},
+		{"large community with two parts", policy("pol-large", func(p *cometv1alpha1.PolicyDefinition) {
+			p.Spec.Terms[0].Set.LargeCommunities.Values = []string{"64496:1"}
+		}), []string{"each value must be ASN:NN:NN"}},
+
+		// PrefixSet.
+		{"prefix with host bits", prefixes("pfx-host-bits", func(p *cometv1alpha1.PrefixSet) { p.Spec.Prefixes[0].Prefix = "192.0.2.1/24" }), []string{"prefix must have no host bits set"}},
+		{"ge above 32 on IPv4", prefixes("pfx-ge-33", func(p *cometv1alpha1.PrefixSet) {
+			p.Spec.Prefixes[0].GE, p.Spec.Prefixes[0].LE = ptr.To[int32](33), nil
+		}), []string{"ge must not exceed 32 for IPv4 or 128 for IPv6"}},
+		{"le above 32 on IPv4", prefixes("pfx-le-33", func(p *cometv1alpha1.PrefixSet) {
+			p.Spec.Prefixes[0].GE, p.Spec.Prefixes[0].LE = nil, ptr.To[int32](33)
+		}), []string{"le must not exceed 32 for IPv4 or 128 for IPv6"}},
+		{"ge below the prefix length", prefixes("pfx-ge-short", func(p *cometv1alpha1.PrefixSet) { p.Spec.Prefixes[0].GE = ptr.To[int32](16) }), []string{"ge must be at least the prefix length"}},
+		{"le below ge", prefixes("pfx-le-short", func(p *cometv1alpha1.PrefixSet) {
+			p.Spec.Prefixes[0].GE, p.Spec.Prefixes[0].LE = ptr.To[int32](28), ptr.To[int32](26)
+		}), []string{"le must be at least ge"}},
+		{"IPv6 prefix in an IPv4 set", prefixes("pfx-mode", func(p *cometv1alpha1.PrefixSet) { p.Spec.Mode = cometv1alpha1.PrefixSetModeIPv4 }), []string{"every prefix must be in the set's mode"}},
+
+		// CommunitySet.
+		{"large entry in a standard set", communities("comm-standard", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"64496:1:1"} }), []string{"standard entries must be ASN:NN, IP:NN, or a well-known name"}},
+		{"standard entry in a large set", communities("comm-large", func(c *cometv1alpha1.CommunitySet) {
+			c.Spec.Type = cometv1alpha1.CommunitySetTypeLarge
+			c.Spec.Entries = []string{"64496:1"}
+		}), []string{"large entries must be ASN:NN:NN"}},
+
+		// BGPNetwork.
+		{"network prefix outside the family", network("net-family", func(n *cometv1alpha1.BGPNetwork) { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{"2001:db8::/32"} }), []string{"every prefix must be in addressFamily"}},
+		{"network prefix with host bits", network("net-host-bits", func(n *cometv1alpha1.BGPNetwork) { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{"198.51.100.1/24"} }), []string{"each prefix must have no host bits set"}},
+
+		// StaticRoute.
+		{"destination outside the family", route("sr-dest-family", func(r *cometv1alpha1.StaticRoute) { r.Spec.Destination = "192.0.2.0/24" }), []string{"destination must be in addressFamily"}},
+		{"destination with host bits", route("sr-host-bits", func(r *cometv1alpha1.StaticRoute) { r.Spec.Destination = "2001:db8::1/64" }), []string{"destination must have no host bits set"}},
+		{"NextHop without nextHop", route("sr-no-nexthop", func(r *cometv1alpha1.StaticRoute) { r.Spec.NextHop = nil }), []string{"nextHop is required with, and only with, action NextHop"}},
+		{"Discard with nextHop", route("sr-discard-nexthop", func(r *cometv1alpha1.StaticRoute) {
+			r.Spec.Action, r.Spec.Interface = cometv1alpha1.StaticRouteDiscard, nil
+		}), []string{"nextHop is required with, and only with, action NextHop"}},
+		{"nextHop outside the family", route("sr-nexthop-family", func(r *cometv1alpha1.StaticRoute) { r.Spec.NextHop, r.Spec.Interface = ptr.To("192.0.2.1"), nil }), []string{"nextHop must be in addressFamily"}},
+		{"Discard with interface", route("sr-discard-interface", func(r *cometv1alpha1.StaticRoute) {
+			r.Spec.Action, r.Spec.NextHop = cometv1alpha1.StaticRouteDiscard, nil
+		}), []string{"interface is allowed only with action NextHop"}},
+		{"link-local nextHop without interface", route("sr-ll-no-interface", func(r *cometv1alpha1.StaticRoute) { r.Spec.Interface = nil }), []string{"a link-local nextHop needs an interface"}},
 	}
 }
 
@@ -401,15 +530,29 @@ func TestIntentKinds(t *testing.T) {
 		}
 	})
 
-	t.Run("networkElementRef is immutable", func(t *testing.T) {
-		var vlan cometv1alpha1.VLAN
-		if err := c.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "leaf1-vlan100"}, &vlan); err != nil {
-			t.Fatal(err)
+	t.Run("immutable fields", func(t *testing.T) {
+		patches := []struct {
+			field, patch string
+		}{
+			{"networkElementRef", `{"spec":{"networkElementRef":{"name":"leaf2"}}}`},
 		}
-		vlan.Spec.NetworkElementRef.Name = "leaf2"
-		err := c.Update(ctx, &vlan)
-		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.networkElementRef") {
-			t.Errorf("update = %v, want Invalid naming spec.networkElementRef", err)
+		for _, obj := range validObjects() {
+			for _, p := range patches {
+				err := c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(p.patch)))
+				if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), p.field+" is immutable") {
+					t.Errorf("%T %s: changing %s = %v, want Invalid with %q", obj, obj.GetName(), p.field, err, p.field+" is immutable")
+				}
+			}
+		}
+		eth := validObjects()[0]
+		for field, patch := range map[string]string{
+			"name": `{"spec":{"name":"eth1/9"}}`,
+			"type": `{"spec":{"type":"Loopback","addresses":null}}`,
+		} {
+			err := c.Patch(ctx, eth, client.RawPatch(types.MergePatchType, []byte(patch)))
+			if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), field+" is immutable") {
+				t.Errorf("Interface: changing %s = %v, want Invalid with %q", field, err, field+" is immutable")
+			}
 		}
 	})
 }

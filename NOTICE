@@ -6957,9 +6957,9 @@ limitations under the License.
 
 ```
 
-## k8s.io/apiextensions-apiserver/pkg/apis/apiextensions
+## k8s.io/apiextensions-apiserver/pkg
 
-* Name: k8s.io/apiextensions-apiserver/pkg/apis/apiextensions
+* Name: k8s.io/apiextensions-apiserver/pkg
 * License: Apache-2.0
 
 ```

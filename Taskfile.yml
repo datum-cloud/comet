@@ -2,6 +2,12 @@ version: "3"
 
 vars:
   CONTROLLER_TOOLS_VERSION: v0.23.0
+  # setup-envtest is released with controller-runtime; keep it at go.mod's
+  # sigs.k8s.io/controller-runtime version. The Kubernetes minor must match
+  # k8s.io/api in go.mod, which the envtest task checks.
+  ENVTEST_VERSION: v0.25.3
+  ENVTEST_K8S_VERSION: 1.37.0
+  ENVTEST_BIN_DIR: "{{.ROOT_DIR}}/bin/envtest"
   GO_LICENSES_VERSION: v1.6.0
   GOLANGCI_LINT_VERSION: v2.15.0
   GOVULNCHECK_VERSION: v1.10.0
@@ -18,10 +24,31 @@ tasks:
     cmds:
       - go build -o bin/ ./cmd/...
 
-  test:
-    desc: Run unit tests with the race detector
+  envtest:
+    desc: Install the envtest API server and etcd binaries into bin/envtest
+    silent: true
     cmds:
-      - go test -race ./...
+      - |
+        api=$(go list -m k8s.io/api | awk '{print $2}')
+        want=$(echo "$api" | cut -d. -f2)
+        got=$(echo "{{.ENVTEST_K8S_VERSION}}" | cut -d. -f2)
+        if [ "$want" != "$got" ]; then
+          echo "ENVTEST_K8S_VERSION {{.ENVTEST_K8S_VERSION}} is not the Kubernetes minor of k8s.io/api $api; update it in Taskfile.yml"
+          exit 1
+        fi
+      - go run sigs.k8s.io/controller-runtime/tools/setup-envtest@{{.ENVTEST_VERSION}} use {{.ENVTEST_K8S_VERSION}} --bin-dir {{.ENVTEST_BIN_DIR}} -p path > /dev/null
+
+  test:
+    desc: Run unit and envtest tests with the race detector
+    cmds:
+      - task: envtest
+      # COMET_REQUIRE_ENVTEST makes internal/testenv fail rather than skip
+      # when the envtest binaries are missing.
+      - >-
+        KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@{{.ENVTEST_VERSION}}
+        use -i {{.ENVTEST_K8S_VERSION}} --bin-dir {{.ENVTEST_BIN_DIR}} -p path)"
+        COMET_REQUIRE_ENVTEST=1
+        go test -race ./...
 
   lint:
     desc: Check formatting, vet, and golangci-lint

@@ -1,0 +1,148 @@
+# Names that comet's CRDs must not use: the kind, plural, singular and short
+# names of every CRD that Galactic, network-services-operator and Fleet
+# define. api/v1alpha1/crd_names_test.go fails if a comet CRD's kind, plural,
+# singular or short name matches any of them, ignoring case.
+#
+# Each source records the repository, the commit read and the directories
+# whose CRD manifests were read (vendored third-party charts and test data
+# excluded). To refresh a source, read every CustomResourceDefinition under
+# those paths at the new commit, for example with
+#
+#   git show <revision>:<file> | yq -o json -I0 'select(.kind == "CustomResourceDefinition") |
+#     {"group": .spec.group, "kind": .spec.names.kind, "plural": .spec.names.plural,
+#      "singular": .spec.names.singular, "shortNames": (.spec.names.shortNames // [])}'
+#
+# then update revision and resources together.
+sources:
+  - project: Galactic
+    repository: github.com/datum-cloud/galactic
+    revision: f64f5b8f7bc0d05975c93149a37089358c86339e
+    paths:
+      - config/crd
+      - config/fabric-api/crd
+      - config/masque/managed-endpoints-crd
+    resources:
+      - {group: galactic.datumapis.com, kind: BGPAdvertisement, plural: bgpadvertisements, singular: bgpadvertisement, shortNames: [bgpadv]}
+      - {group: galactic.datumapis.com, kind: BGPCommunitySet, plural: bgpcommunitysets, singular: bgpcommunityset, shortNames: [bgpcs]}
+      - {group: galactic.datumapis.com, kind: BGPPeer, plural: bgppeers, singular: bgppeer, shortNames: [bgppr]}
+      - {group: galactic.datumapis.com, kind: BGPPeerProfile, plural: bgppeerprofiles, singular: bgppeerprofile, shortNames: [bgppp]}
+      - {group: galactic.datumapis.com, kind: BGPPolicy, plural: bgppolicies, singular: bgppolicy, shortNames: [bgpp]}
+      - {group: galactic.datumapis.com, kind: BGPPrefixList, plural: bgpprefixlists, singular: bgpprefixlist, shortNames: [bgppfx]}
+      - {group: galactic.datumapis.com, kind: BGPRouterClass, plural: bgprouterclasses, singular: bgprouterclass, shortNames: [bgprc]}
+      - {group: galactic.datumapis.com, kind: BGPRouter, plural: bgprouters, singular: bgprouter, shortNames: [bgpr]}
+      - {group: galactic.datumapis.com, kind: BGPStaticRoute, plural: bgpstaticroutes, singular: bgpstaticroute, shortNames: [bgpsr]}
+      - {group: galactic.datumapis.com, kind: BGPVRFInstance, plural: bgpvrfinstances, singular: bgpvrfinstance, shortNames: [bgpvrf]}
+      - {group: galactic.datumapis.com, kind: EdgeAttachment, plural: edgeattachments, singular: edgeattachment, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EdgeInstance, plural: edgeinstances, singular: edgeinstance, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EdgeListener, plural: edgelisteners, singular: edgelistener, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EdgeProviderApproval, plural: edgeproviderapprovals, singular: edgeproviderapproval, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EdgeProvider, plural: edgeproviders, singular: edgeprovider, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EdgeRouteIndex, plural: edgerouteindices, singular: edgerouteindex, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EdgeRoute, plural: edgeroutes, singular: edgeroute, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EdgeService, plural: edgeservices, singular: edgeservice, shortNames: []}
+      - {group: galactic.datumapis.com, kind: EgressShard, plural: egressshards, singular: egressshard, shortNames: [egressshard]}
+      - {group: galactic.datumapis.com, kind: ExternalTailnetPeer, plural: externaltailnetpeers, singular: externaltailnetpeer, shortNames: []}
+      - {group: galactic.datumapis.com, kind: ExternalTailnet, plural: externaltailnets, singular: externaltailnet, shortNames: []}
+      - {group: galactic.datumapis.com, kind: ExternalTailnetReport, plural: externaltailnetreports, singular: externaltailnetreport, shortNames: []}
+      - {group: galactic.datumapis.com, kind: FabricEndpoint, plural: fabricendpoints, singular: fabricendpoint, shortNames: [fep]}
+      - {group: galactic.datumapis.com, kind: FabricQuery, plural: fabricqueries, singular: fabricquery, shortNames: [fq]}
+      - {group: galactic.datumapis.com, kind: FabricReleaseAuthorization, plural: fabricreleaseauthorizations, singular: fabricreleaseauthorization, shortNames: [frauth]}
+      - {group: galactic.datumapis.com, kind: FabricRolloutPolicy, plural: fabricrolloutpolicies, singular: fabricrolloutpolicy, shortNames: [frpolicy]}
+      - {group: galactic.datumapis.com, kind: FabricRouterDeployment, plural: fabricrouterdeployments, singular: fabricrouterdeployment, shortNames: [frdep]}
+      - {group: galactic.datumapis.com, kind: FabricRouterRevision, plural: fabricrouterrevisions, singular: fabricrouterrevision, shortNames: [frrev]}
+      - {group: galactic.datumapis.com, kind: FabricTopology, plural: fabrictopologies, singular: fabrictopology, shortNames: [ftopo]}
+      - {group: galactic.datumapis.com, kind: FRRRouterParameters, plural: frrrouterparameters, singular: frrrouterparameters, shortNames: [frrparams]}
+      - {group: galactic.datumapis.com, kind: MASQUEAuthorizedKey, plural: masqueauthorizedkeys, singular: masqueauthorizedkey, shortNames: []}
+      - {group: galactic.datumapis.com, kind: MASQUEEndpoint, plural: masqueendpoints, singular: masqueendpoint, shortNames: []}
+      - {group: galactic.datumapis.com, kind: NetworkEgressPolicy, plural: networkegresspolicies, singular: networkegresspolicy, shortNames: [netegress]}
+      - {group: galactic.datumapis.com, kind: NetworkFabricIdentity, plural: networkfabricidentities, singular: networkfabricidentity, shortNames: []}
+      - {group: galactic.datumapis.com, kind: NetworkGateway, plural: networkgateways, singular: networkgateway, shortNames: [netgw]}
+      - {group: galactic.datumapis.com, kind: NetworkServiceAddress, plural: networkserviceaddresses, singular: networkserviceaddress, shortNames: [svcaddr]}
+      - {group: galactic.datumapis.com, kind: NetworkService, plural: networkservices, singular: networkservice, shortNames: [netsvc]}
+      - {group: galactic.datumapis.com, kind: ServiceEndpoint, plural: serviceendpoints, singular: serviceendpoint, shortNames: [svcendpoint]}
+      - {group: galactic.datumapis.com, kind: ServiceEndpointProducerReport, plural: serviceendpointproducerreports, singular: serviceendpointproducerreport, shortNames: [svcproducerreport]}
+      - {group: galactic.datumapis.com, kind: ServiceRoutePolicy, plural: serviceroutepolicies, singular: serviceroutepolicy, shortNames: [svcroute]}
+      - {group: galactic.datumapis.com, kind: ServiceVIPBinding, plural: servicevipbindings, singular: servicevipbinding, shortNames: [svcvip]}
+      - {group: galactic.datumapis.com, kind: TailnetAuthKey, plural: tailnetauthkeys, singular: tailnetauthkey, shortNames: []}
+      - {group: galactic.datumapis.com, kind: TailnetDevice, plural: tailnetdevices, singular: tailnetdevice, shortNames: []}
+      - {group: galactic.datumapis.com, kind: Tailnet, plural: tailnets, singular: tailnet, shortNames: []}
+      - {group: galactic.datumapis.com, kind: TrafficPolicyBinding, plural: trafficpolicybindings, singular: trafficpolicybinding, shortNames: [tpb]}
+      - {group: galactic.datumapis.com, kind: TrafficPolicy, plural: trafficpolicies, singular: trafficpolicy, shortNames: [tpol]}
+      - {group: galactic.datumapis.com, kind: VPCAttachment, plural: vpcattachments, singular: vpcattachment, shortNames: []}
+      - {group: galactic.datumapis.com, kind: VPC, plural: vpcs, singular: vpc, shortNames: []}
+  - project: network-services-operator
+    repository: github.com/datum-cloud/network-services-operator
+    revision: 12009ac79d1b623c95a83ae6e6a8a8d504c77096
+    paths:
+      - config/crd/bases
+    resources:
+      - {group: networking.datumapis.com, kind: ConnectorAdvertisement, plural: connectoradvertisements, singular: connectoradvertisement, shortNames: []}
+      - {group: networking.datumapis.com, kind: ConnectorClass, plural: connectorclasses, singular: connectorclass, shortNames: []}
+      - {group: networking.datumapis.com, kind: Connector, plural: connectors, singular: connector, shortNames: []}
+      - {group: networking.datumapis.com, kind: Domain, plural: domains, singular: domain, shortNames: []}
+      - {group: networking.datumapis.com, kind: EdgeReachability, plural: edgereachabilities, singular: edgereachability, shortNames: []}
+      - {group: networking.datumapis.com, kind: HTTPProxy, plural: httpproxies, singular: httpproxy, shortNames: []}
+      - {group: networking.datumapis.com, kind: LocationBinding, plural: locationbindings, singular: locationbinding, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkBinding, plural: networkbindings, singular: networkbinding, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkContext, plural: networkcontexts, singular: networkcontext, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkInterfaceClaim, plural: networkinterfaceclaims, singular: networkinterfaceclaim, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkInterface, plural: networkinterfaces, singular: networkinterface, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkLoadBalancerBackendHealth, plural: networkloadbalancerbackendhealths, singular: networkloadbalancerbackendhealth, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkLoadBalancerCellIntent, plural: networkloadbalancercellintents, singular: networkloadbalancercellintent, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkLoadBalancer, plural: networkloadbalancers, singular: networkloadbalancer, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkLoadBalancerRoute, plural: networkloadbalancerroutes, singular: networkloadbalancerroute, shortNames: []}
+      - {group: networking.datumapis.com, kind: Network, plural: networks, singular: network, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkPolicy, plural: networkpolicies, singular: networkpolicy, shortNames: []}
+      - {group: networking.datumapis.com, kind: NetworkService, plural: networkservices, singular: networkservice, shortNames: []}
+      - {group: networking.datumapis.com, kind: SubnetClaim, plural: subnetclaims, singular: subnetclaim, shortNames: []}
+      - {group: networking.datumapis.com, kind: Subnet, plural: subnets, singular: subnet, shortNames: []}
+      - {group: networking.datumapis.com, kind: TrafficProtectionPolicy, plural: trafficprotectionpolicies, singular: trafficprotectionpolicy, shortNames: [tpp]}
+  - project: Fleet
+    repository: github.com/datum-cloud/fleet
+    revision: f67abeda87c752b1c670fdb473af3327cd94a1e3
+    paths:
+      - config/base/crd
+      - config/components/boot-windows
+      - config/components/device-operations/crds
+      - config/components/inventory/crds
+      - config/multiplane/coordination
+    resources:
+      - {group: boot.fleet.datumapis.com, kind: BootWindow, plural: bootwindows, singular: bootwindow, shortNames: []}
+      - {group: coordination.fleet.datumapis.com, kind: MachineAllocationHandoff, plural: machineallocationhandoffs, singular: machineallocationhandoff, shortNames: []}
+      - {group: coordination.fleet.datumapis.com, kind: MachineAllocationPayload, plural: machineallocationpayloads, singular: machineallocationpayload, shortNames: []}
+      - {group: fleet.datumapis.com, kind: AssetNote, plural: assetnotes, singular: assetnote, shortNames: []}
+      - {group: fleet.datumapis.com, kind: Cable, plural: cables, singular: cable, shortNames: []}
+      - {group: fleet.datumapis.com, kind: CleaningPolicy, plural: cleaningpolicies, singular: cleaningpolicy, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceBMCReset, plural: devicebmcresets, singular: devicebmcreset, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceClaim, plural: deviceclaims, singular: deviceclaim, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceCommissioningPlanApproval, plural: devicecommissioningplanapprovals, singular: devicecommissioningplanapproval, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceCommissioningPlan, plural: devicecommissioningplans, singular: devicecommissioningplan, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceCommissioning, plural: devicecommissionings, singular: devicecommissioning, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceCustody, plural: devicecustodies, singular: devicecustody, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceDiskWipe, plural: devicediskwipes, singular: devicediskwipe, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceHostReport, plural: devicehostreports, singular: devicehostreport, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceInstallation, plural: deviceinstallations, singular: deviceinstallation, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceManagementSession, plural: devicemanagementsessions, singular: devicemanagementsession, shortNames: []}
+      - {group: fleet.datumapis.com, kind: Device, plural: devices, singular: device, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DevicePowerOperation, plural: devicepoweroperations, singular: devicepoweroperation, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceType, plural: devicetypes, singular: devicetype, shortNames: []}
+      - {group: fleet.datumapis.com, kind: DeviceWipe, plural: devicewipes, singular: devicewipe, shortNames: []}
+      - {group: fleet.datumapis.com, kind: Facility, plural: facilities, singular: facility, shortNames: []}
+      - {group: fleet.datumapis.com, kind: Manufacturer, plural: manufacturers, singular: manufacturer, shortNames: []}
+      - {group: fleet.datumapis.com, kind: PowerFeed, plural: powerfeeds, singular: powerfeed, shortNames: []}
+      - {group: fleet.datumapis.com, kind: PowerPanel, plural: powerpanels, singular: powerpanel, shortNames: []}
+      - {group: fleet.datumapis.com, kind: Rack, plural: racks, singular: rack, shortNames: []}
+      - {group: fleet.datumapis.com, kind: SealedPayload, plural: sealedpayloads, singular: sealedpayload, shortNames: []}
+      - {group: fleet.datumapis.com, kind: ServerStatus, plural: serverstatuses, singular: serverstatus, shortNames: []}
+      - {group: fleet.datumapis.com, kind: Site, plural: sites, singular: site, shortNames: []}
+      - {group: metal.datumapis.com, kind: Installation, plural: installations, singular: installation, shortNames: [install]}
+      - {group: metal.datumapis.com, kind: MachineAllocation, plural: machineallocations, singular: machineallocation, shortNames: [malloc]}
+      - {group: metal.datumapis.com, kind: MachineCapacity, plural: machinecapacities, singular: machinecapacity, shortNames: [mcap]}
+      - {group: metal.datumapis.com, kind: MachineClass, plural: machineclasses, singular: machineclass, shortNames: [mc]}
+      - {group: metal.datumapis.com, kind: MachineImage, plural: machineimages, singular: machineimage, shortNames: [mimg]}
+      - {group: metal.datumapis.com, kind: MachineImagePublication, plural: machineimagepublications, singular: machineimagepublication, shortNames: []}
+      - {group: metal.datumapis.com, kind: MachineManagementSession, plural: machinemanagementsessions, singular: machinemanagementsession, shortNames: [mms]}
+      - {group: metal.datumapis.com, kind: Machine, plural: machines, singular: machine, shortNames: []}
+      - {group: metal.datumapis.com, kind: MachineProfile, plural: machineprofiles, singular: machineprofile, shortNames: [mp]}
+      - {group: provider.metal.datumapis.com, kind: MachineOfferingAssignment, plural: machineofferingassignments, singular: machineofferingassignment, shortNames: []}
+      - {group: provider.metal.datumapis.com, kind: MachineOffering, plural: machineofferings, singular: machineoffering, shortNames: []}

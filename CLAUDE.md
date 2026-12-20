@@ -17,7 +17,7 @@ task ci             # lint, lint-fixtures, vuln, test, build (run before committ
 task lint           # gofmt -l, go vet, golangci-lint (pinned in Taskfile.yml, configured in .golangci.yaml)
 task lint-fixtures  # golangci-lint must report each lintfixture-tagged import-boundary violation under its depguard rule
 task vuln           # govulncheck (pinned in Taskfile.yml)
-task test           # go test -race ./...
+task test           # installs envtest binaries (task envtest), then go test -race ./... with KUBEBUILDER_ASSETS set
 task build          # writes bin/<name> for every ./cmd/* (comet, comet-ssh, comet-controller, comet-agent, comet-galactic, comet-inventory-fleet)
 task generate       # controller-gen (pinned in Taskfile.yml): deepcopy for api/..., CRDs, RBAC and webhooks under config/; buf, protoc-gen-go and protoc-gen-go-grpc (pinned too): Go from pkg/**/*.proto
 task notice         # regenerate NOTICE from the module graph (go-licenses, template .notice.tmpl)
@@ -25,7 +25,7 @@ task notice         # regenerate NOTICE from the module graph (go-licenses, temp
 go test -race ./internal/sshtool/cli -run TestLimit   # a single test
 ```
 
-Tests need no devices or network access. Running `comet-ssh` against real devices needs the system `ssh` on `PATH`.
+Tests need no devices. `task test` downloads the envtest kube-apiserver and etcd binaries into `bin/envtest` on first run; after that no test needs network access. Running `comet-ssh` against real devices needs the system `ssh` on `PATH`.
 
 The module is `go.datum.net/comet` and `go.mod` pins `toolchain go1.27.5`. `task lint` and `task vuln` run their tools with `go run` at the versions in `Taskfile.yml`, so they build with the module's toolchain; bump a tool by editing its version var there. gosec is off for `_test.go` files; a production `//nolint:gosec` needs the rule ID and a reason.
 
@@ -54,10 +54,12 @@ comet is AGPL-3.0-or-later. Every `.go` file starts with this header, followed b
 ### Layout
 
 - `cmd/`: one `main.go` per binary: `comet`, `comet-ssh`, `comet-controller`, `comet-agent`, `comet-galactic`, `comet-inventory-fleet`. `cmd/version_test.go` builds all six and checks `--version`; add a new binary to its list.
-- `api/v1alpha1`: the operator's API group, `comet.datumapis.com/v1alpha1`. It registers no kinds yet.
+- `api/v1alpha1`: the operator's API group, `comet.datumapis.com/v1alpha1`. It registers no kinds yet. `crd_names_test.go` checks every CRD in `config/crd/bases`: group `comet.datumapis.com`, namespaced, in the `comet` category, short names equal to `designShortNames` (the table in `docs/design.md#api`, which `TestDesignTableMatches` compares it with, so a kind change edits both), and no kind, plural, singular or short name listed in `testdata/reserved-names.yaml`, the names Galactic, network-services-operator and Fleet use, each source pinned to a commit. It fails if the package registers a kind but no CRDs load, so a moved CRD output path cannot switch the check off.
+- `internal/testenv`: the shared envtest harness. `testenv.Start(t)` starts an API server with the CRDs in `config/crd/bases` and the webhook manifests in `config/webhook` (when either exists), never an existing cluster whatever `USE_EXISTING_CLUSTER` says, and returns an `Env` whose `Client` uses a scheme with the built-in kinds and `api/v1alpha1`; `New`/`Stop` serve `TestMain`.
 - `internal/manager`: `manager.Run`, shared by the four operator binaries. It parses the manager flags (`--metrics-bind-address`, `--health-probe-bind-address`, `--leader-elect`, `--version` and the zap logging flags) and runs a controller-runtime manager with health and readiness probes.
 - `internal/buildinfo`: version resolution for every binary.
 - `pkg/provider/v1alpha1`: the platform provider contract, imported by providers in other repositories. `provider.proto` and the Go that `task generate-proto` generates from it (buf, with the gNMI protos at the `go.mod` version and `buf.gen.yaml`), plus `CanonicalJSON`, `Serve` (Unix socket, or TCP with mTLS only), and `Dial`/`NewClient`, whose `Client` refuses any response payload whose transport is not `gnmi`. `docs/provider-contract.md` holds its versioning and breaking-change rules; follow them when changing the proto or the helpers.
+- `pkg/gnmitest`: an in-memory fake gNMI target on a localhost TLS listener, for tests in comet and provider repositories, so it imports nothing under `internal/`. It holds a schema-less JSON config tree, reports subscriptions per leaf (an update per changed leaf, a delete per removed one), serves identity leaves, implements the commit-confirmed extension on a test-supplied `k8s.io/utils/clock`, and injects faults (refused last operation, dropped connection before or after a `Set`, stalled subscriptions, out-of-band changes, a different serial). `SetRequests` records every `Set` received.
 - `internal/agent`, `internal/controller`, `internal/gnmi`, `internal/galactic`, `internal/inventoryfleet`: package docs only, placeholders for the components in `docs/design.md`.
 - `internal/sshtool`: everything `comet-ssh` runs (see [comet-ssh](#comet-ssh) below).
 - `config/`: Kustomize manifests; `config/base` lists no resources yet. `task generate` writes deepcopy code next to the API types and the CRD, RBAC and webhook manifests under `config/` (output paths in `Taskfile.yml`); CI fails if it leaves the tree changed.
@@ -86,6 +88,7 @@ Its packages are wired together in `cmd/comet-ssh/main.go` (which also resolves 
 
 ## Testing patterns
 
+- envtest: `Taskfile.yml` pins `ENVTEST_VERSION` (setup-envtest, kept at go.mod's controller-runtime version) and `ENVTEST_K8S_VERSION`; `task envtest` fails if `ENVTEST_VERSION` differs from go.mod's controller-runtime or the Kubernetes minor differs from `k8s.io/api`. Without `KUBEBUILDER_ASSETS`, `testenv.Start` skips the test, so plain `go test` (and the required `ci / Build and test` check, which runs it) skips envtest; `task test` also sets `COMET_REQUIRE_ENVTEST=1`, which turns that skip into a failure. The `ci.yaml` test job runs `task test`.
 - CLI tests (`internal/sshtool/cli/cli_test.go`) inject a fake `newSession` through `globalOptions` and drive `newRootCommand` with captured stdout/stderr. The harness sets `COMET_PLATFORMS` to `internal/sshtool/cli/testdata/platforms.yaml` (platforms `router-os`, `switch-os`, `bad`) unless the test's env sets it. In the fake, a host starting with `fail` fails to `Open`, a host starting with `panic` panics in `Open`, a host starting with `garbled` fails `RunCommands` with an error holding control characters, and platform `bad` fails validation.
 - SSH driver tests replay synthetic device sessions from `internal/sshtool/driver/ssh/testdata/*.txt` through scrapligo's `FileTransport` (passed as extra options to the unexported `newSession`), driven by `examples/platform-definition.example.yaml`, so the fixtures must follow its prompts and on-open commands. `internal/sshtool/platforms` tests load the example platforms file and inventory together.
 - Code, fixtures, examples and docs name no network vendor or NOS; use generic platform names such as `router-os` and `switch-os`, and never add a scrapligo built-in name to the repository (`TestBuiltinPlatforms` iterates scrapligo's embedded files instead).

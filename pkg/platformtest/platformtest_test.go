@@ -271,3 +271,91 @@ func TestSetupRefusals(t *testing.T) {
 		})
 	}
 }
+
+// rewriting wraps a client and rewrites each Compile response, to model a
+// provider that breaks a rule the test provider has no option for.
+type rewriting struct {
+	providerv1alpha1.ProviderClient
+	rewrite func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse)
+}
+
+func (r rewriting) Compile(ctx context.Context, req *providerv1alpha1.CompileRequest, opts ...grpc.CallOption) (*providerv1alpha1.CompileResponse, error) {
+	resp, err := r.ProviderClient.Compile(ctx, req, opts...)
+	if err == nil {
+		r.rewrite(req, resp)
+	}
+	return resp, err
+}
+
+func names(req *providerv1alpha1.CompileRequest) string {
+	var n []string
+	for _, r := range req.GetResources() {
+		n = append(n, r.GetKind()+"/"+r.GetName())
+	}
+	return strings.Join(n, ",")
+}
+
+// TestRewrittenResponses checks rules that need a response the test
+// provider cannot give: each rewrite fails exactly the named checks.
+func TestRewrittenResponses(t *testing.T) {
+	var calls int
+	var mu sync.Mutex
+	for _, tc := range []struct {
+		name    string
+		rewrite func(*providerv1alpha1.CompileRequest, *providerv1alpha1.CompileResponse)
+		want    []string
+	}{{
+		name: "refusal of an ancestor that holds a covered field",
+		rewrite: func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse) {
+			if names(req) == "Interface/eth1" {
+				resp.Refusals = []*providerv1alpha1.Refusal{{Target: &providerv1alpha1.Refusal_Field{Field: "Interface/eth1.spec"}}}
+			}
+		},
+		want: []string{CheckDeclarationConsistency},
+	}, {
+		name: "path refusal in an uncovered case",
+		rewrite: func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse) {
+			if names(req) == "Interface/eth1" {
+				resp.Refusals = append(resp.Refusals, &providerv1alpha1.Refusal{Target: &providerv1alpha1.Refusal_Path{Path: MustParsePaths("/system/clock")[0]}})
+			}
+		},
+		want: []string{CheckDeclarationConsistency},
+	}, {
+		name: "never-owned case refused for another reason",
+		rewrite: func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse) {
+			if names(req) == "Interface/mgmt0" {
+				resp.Refusals = []*providerv1alpha1.Refusal{{Target: &providerv1alpha1.Refusal_Path{Path: MustParsePaths("/routes/route[name=r1]")[0]}}}
+			}
+		},
+		want: []string{CheckNeverOwnedPathRefusal},
+	}, {
+		name: "refusals that differ between calls",
+		rewrite: func(_ *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			for _, r := range resp.GetRefusals() {
+				r.Reason = fmt.Sprint(calls)
+			}
+		},
+		want: []string{CheckDeterminism},
+	}, {
+		name: "schema refusal path with a module prefix",
+		rewrite: func(_ *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse) {
+			for _, r := range resp.GetRefusals() {
+				if p := r.GetPath(); p != nil && p.GetElem()[0].GetName() == "routes" {
+					p.Elem[0].Name = "example-routes:routes"
+				}
+			}
+		},
+		want: nil,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := rewriting{bufconnClient(t, testprovider.New(testprovider.Conforming)), tc.rewrite}
+			log := record(t, client, fixtures, neverOwned())
+			if got := log.failedChecks(); !slices.Equal(got, tc.want) {
+				t.Fatalf("failed checks %q, want %q; failures:\n%s", got, tc.want, strings.Join(log.failures, "\n"))
+			}
+		})
+	}
+}

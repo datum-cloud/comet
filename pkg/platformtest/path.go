@@ -22,7 +22,7 @@ func ParsePath(s string) (*gnmi.Path, error) {
 	rest := s
 	if !strings.HasPrefix(rest, "/") {
 		origin, after, ok := strings.Cut(rest, ":")
-		if !ok || !strings.HasPrefix(after, "/") {
+		if !ok || !strings.HasPrefix(after, "/") || origin == "" || strings.ContainsAny(origin, `/[]=\`) {
 			return nil, fmt.Errorf("path %q: must start with / or <origin>:/", s)
 		}
 		p.Origin, rest = origin, after

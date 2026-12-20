@@ -61,11 +61,11 @@ Each check is a subtest named by a constant (`platformtest.Checks()` lists them)
 |---|---|---|
 | `ImportCompileParity` | `valid` | Each fixture imports with nothing refused. Compiling the imported resources gives replaces that, read as element config, `Normalize` to the same as the fixture and import back to the same resources |
 | `UncoveredFieldRefusal` | `uncovered` | `Compile` renders no payload, and refuses every field outside the coverage by name |
-| `NeverOwnedPathRefusal` | `never-owned`, `valid` | `Compile` refuses each `never-owned` case and renders no payload for it. No `valid` case's compiled config is at, under or above a never-owned path |
+| `NeverOwnedPathRefusal` | `never-owned`, `valid` | `Compile` refuses each `never-owned` case and renders no payload for it, and each refusal by path is at, under or above a never-owned path. No `valid` case's compiled config is at, under or above a never-owned path |
 | `NormalizeIdempotence` | `valid`, `normalize` | `Normalize` of `Normalize` output is unchanged |
-| `Determinism` | `valid` | 32 calls each of `Describe`, `Import`, `Compile` and `Normalize` with the same input give the same bytes, with deterministic proto marshaling |
+| `Determinism` | `valid`, `uncovered`, `never-owned`, `schema/*` | 32 calls each of `Describe`, and of `Import`, `Compile` and `Normalize` on each `valid` case, give the same bytes, with deterministic proto marshaling. So do 32 calls of `Compile` on each case it refuses |
 | `SchemaRefusal` | `schema/*` | `Compile` renders no payload, and refuses each path the case lists by path |
-| `DeclarationConsistency` | `valid`, `uncovered` | `valid` cases compile with nothing refused. Each refusal by name in an `uncovered` case names a field the request sets outside the coverage. Every emitted path is at or under a declared ownable path, and every emitted leaf matches a change-class pattern at or above it. The declared transports include `gnmi` |
+| `DeclarationConsistency` | `valid`, `uncovered` | `valid` cases compile with nothing refused. In an `uncovered` case every refusal is by name, and names a field the request sets outside the coverage. A refusal of an ancestor field fails if the resource sets a covered field under it. Every emitted path is at or under a declared ownable path, and every emitted leaf matches a change-class pattern at or above it. The declared transports include `gnmi` |
 
 A check with no fixture cases fails, so a provider cannot pass by leaving a directory empty.
 
@@ -145,4 +145,4 @@ Resources whose rendered config the platform's schema refuses, and the paths `Co
 
 ## The kit's own tests
 
-`internal/testprovider` is a minimal provider with a toy schema. It passes every check, and each of its broken variants fails exactly one, by name. `testdata/router-os` holds its fixtures, an example of the layout above.
+[`internal/testprovider`](internal/testprovider) (`pkg/platformtest/internal/testprovider`) is a minimal provider with a toy schema. It passes every check, and each of its broken variants fails exactly one, by name. `testdata/router-os` holds its fixtures, an example of the layout above.

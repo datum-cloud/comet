@@ -42,7 +42,7 @@ func TestParsePath(t *testing.T) {
 
 func TestParsePathRefuses(t *testing.T) {
 	for _, in := range []string{
-		"", "interfaces", "oc:interfaces", "/a/", "//a", "/a[k]", "/a[=v]", "/a[k=v", "/a[k=v]x", "/a[k=v][k=w]", `/a\`,
+		"", "interfaces", "oc:interfaces", "/a/", "//a", "/a[k]", "/a[=v]", "/a[k=v", "/a[k=v]x", "/a[k=v][k=w]", `/a\`, "foo/bar:/x", ":/x", "a[b]:/x",
 	} {
 		if p, err := ParsePath(in); err == nil {
 			t.Errorf("ParsePath(%q) = %v, want an error", in, p)

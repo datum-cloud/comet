@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -155,6 +156,13 @@ func checkNeverOwned(t tb, e *env) {
 			if len(resp.GetRefusals()) == 0 {
 				t.Errorf("Compile did not refuse config under a never-owned path")
 			}
+			// A path refusal elsewhere means the case broke some other rule,
+			// so it would pass without testing never-owned paths.
+			for _, r := range resp.GetRefusals() {
+				if r.GetPath() != nil && !slices.ContainsFunc(e.neverOwned, func(n *gnmi.Path) bool { return overlaps(r.GetPath(), n) }) {
+					t.Errorf("refusal of %s (%s) is not at, under or above a never-owned path", formatPath(r.GetPath()), r.GetReason())
+				}
+			}
 			if resp.GetPayload() != nil {
 				t.Errorf("Compile rendered a payload for config under a never-owned path, touching %q", e.touched(resp.GetPayload()))
 			}
@@ -229,6 +237,28 @@ func checkDeterminism(t tb, e *env) {
 			})
 		})
 	}
+	// Refusals must come out in the same order too.
+	refused := slices.Concat(prefixed(dirUncovered, e.fixtures.uncovered), prefixed(dirNeverOwned, e.fixtures.neverOwned))
+	for _, kind := range schemaKinds {
+		for _, c := range e.fixtures.schema[kind] {
+			refused = append(refused, resourceCase{name: dirSchema + "/" + kind + "/" + c.name, resources: c.resources})
+		}
+	}
+	for _, c := range refused {
+		t.Run(c.name, func(t tb) {
+			same(t, "Compile", func() (proto.Message, error) {
+				return e.client.Compile(t.Context(), &providerv1alpha1.CompileRequest{Target: e.target, Resources: c.resources, Parameters: e.fixtures.parameters})
+			})
+		})
+	}
+}
+
+func prefixed(dir string, cases []resourceCase) []resourceCase {
+	out := make([]resourceCase, len(cases))
+	for i, c := range cases {
+		out[i] = resourceCase{name: dir + "/" + c.name, resources: c.resources}
+	}
+	return out
 }
 
 func same(t tb, rpc string, call func() (proto.Message, error)) {
@@ -287,9 +317,19 @@ func refusedByPath(want *gnmi.Path, refusals []*providerv1alpha1.Refusal) bool {
 	return false
 }
 
+// samePath reports whether a and b name the same node, ignoring YANG module
+// prefixes on element names as under and overlaps do.
 func samePath(a, b *gnmi.Path) bool {
-	return origin(a) == origin(b) &&
-		formatPath(&gnmi.Path{Elem: a.GetElem()}) == formatPath(&gnmi.Path{Elem: b.GetElem()})
+	if origin(a) != origin(b) || len(a.GetElem()) != len(b.GetElem()) {
+		return false
+	}
+	for i, ea := range a.GetElem() {
+		eb := b.GetElem()[i]
+		if elemName(ea.GetName()) != elemName(eb.GetName()) || !maps.Equal(ea.GetKey(), eb.GetKey()) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkDeclaration checks Compile against the declaration: valid cases
@@ -318,6 +358,7 @@ func checkDeclaration(t tb, e *env) {
 			resp := e.compile(t, c.resources)
 			for _, r := range resp.GetRefusals() {
 				if r.GetField() == "" {
+					t.Errorf("refusal of %s by path (%s) in a case that only sets uncovered fields", formatPath(r.GetPath()), r.GetReason())
 					continue
 				}
 				if msg := e.badFieldRefusal(r.GetField(), c.resources); msg != "" {
@@ -380,12 +421,22 @@ func (e *env) badFieldRefusal(name string, resources []*providerv1alpha1.Resourc
 	if err != nil {
 		return err.Error()
 	}
+	// A refusal of an ancestor refuses every field under it, so each field
+	// the resource sets under it must be outside the coverage.
+	var under int
 	for _, s := range set {
-		if within(s, f.path) {
-			return ""
+		if !within(s, f.path) {
+			continue
 		}
+		if covered(e.decl.GetCoverage(), f.res.GetKind(), s) {
+			return fmt.Sprintf("refusal %q also refuses %s.%s, which the declared coverage includes", name, f.res.GetKind(), s)
+		}
+		under++
 	}
-	return fmt.Sprintf("refusal %q names a field the resource does not set", name)
+	if under == 0 {
+		return fmt.Sprintf("refusal %q names a field the resource does not set", name)
+	}
+	return ""
 }
 
 func underAny(p *gnmi.Path, patterns []*gnmi.Path) bool {

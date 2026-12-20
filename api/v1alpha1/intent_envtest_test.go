@@ -283,7 +283,7 @@ func variant[T client.Object](base, name string, mutate func(T)) client.Object {
 
 func refusals() []refusal {
 	vlan := func(id int32) *cometv1alpha1.VLANID { v := cometv1alpha1.VLANID(id); return &v }
-	ipv6 :=cometv1alpha1.AddressFamily{AFI: cometv1alpha1.AFIIPv6, SAFI: cometv1alpha1.SAFIUnicast}
+	ipv6 := cometv1alpha1.AddressFamily{AFI: cometv1alpha1.AFIIPv6, SAFI: cometv1alpha1.SAFIUnicast}
 	eth := func(name string, mutate func(*cometv1alpha1.Interface)) client.Object {
 		return variant("leaf1-eth1-1", name, mutate)
 	}

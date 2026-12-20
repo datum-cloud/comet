@@ -23,7 +23,7 @@ The module is `go.datum.net/comet` and `go.mod` pins `toolchain go1.27.4`. `task
 
 ## CI and releases
 
-- `.github/workflows/ci.yaml` runs lint, govulncheck, tests, a build for linux and darwin on amd64 and arm64, a NOTICE drift check (`task notice` must leave `NOTICE` unchanged; rerun it after any dependency change and commit the result) and `goreleaser check`.
+- `.github/workflows/ci.yaml` runs lint, govulncheck, tests, a build for linux and darwin on amd64 and arm64, a NOTICE drift check (`task notice` must leave `NOTICE` unchanged; rerun it after any dependency change and commit the result), `goreleaser check`, and an unsigned snapshot release that builds the `comet` and `comet-ssh` archives, `checksums.txt` and an SBOM per archive, then lists `dist/`.
 - `.github/workflows/update-notice.yaml` regenerates `NOTICE` and commits it to non-`main` branches whose push changes `go.mod` or `go.sum` (for example Renovate's). That commit is made with `GITHUB_TOKEN`, so it does not trigger CI itself; push again or re-run CI on the branch.
 - `.github/workflows/required-ci.yaml` reports `ci / Build and test`, the status check the datum-cloud organization ruleset requires on `main`. Don't rename its `ci` job.
 - `.github/workflows/release.yaml` runs on `vX.Y.Z` tags that point at a commit on `main`. It reruns CI, then GoReleaser (`.goreleaser.yaml`) publishes lowercase-named archives, `checksums.txt` signed with cosign, per-archive SBOMs and build provenance attestations.

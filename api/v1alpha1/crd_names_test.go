@@ -60,6 +60,7 @@ var designShortNames = map[string][]string{
 	"ActivationJournal":     {"ajournal"},
 	"RolloutPolicy":         {"rpol"},
 	"ReleaseAuthorization":  {"relauth"},
+	"Enrollment":            {"enroll"},
 }
 
 // reservedDesignNames are names the design reserves without a CRD. They

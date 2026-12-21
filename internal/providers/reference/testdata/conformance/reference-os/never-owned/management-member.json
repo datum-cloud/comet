@@ -1,0 +1,3 @@
+[
+  {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "Interface", "metadata": {"name": "leaf1-ae1"}, "spec": {"networkElementRef": {"name": "leaf1"}, "name": "ae1", "type": "Aggregate", "aggregate": {"members": ["mgmt0"]}}}
+]

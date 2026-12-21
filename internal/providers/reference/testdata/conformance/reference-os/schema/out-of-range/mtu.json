@@ -1,0 +1,8 @@
+{
+  "resources": [
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "Interface", "metadata": {"name": "leaf1-eth1"}, "spec": {"networkElementRef": {"name": "leaf1"}, "name": "eth1", "type": "Ethernet", "mtu": 70000}}
+  ],
+  "refused": [
+    "/interfaces/interface[name=eth1]/config/mtu"
+  ]
+}

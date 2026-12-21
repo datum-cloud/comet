@@ -1,0 +1,765 @@
+{
+  "declarations": [
+    {
+      "name": "reference-os",
+      "semanticsVersion": "1.0.0",
+      "elementModels": [
+        "reference"
+      ],
+      "osTrains": [
+        "1.0"
+      ],
+      "gnmiCapabilities": {
+        "models": [
+          {
+            "name": "openconfig-if-aggregate",
+            "organization": "OpenConfig working group",
+            "version": "2.4.6"
+          },
+          {
+            "name": "openconfig-if-ethernet",
+            "organization": "OpenConfig working group",
+            "version": "2.18.0"
+          },
+          {
+            "name": "openconfig-if-ip",
+            "organization": "OpenConfig working group",
+            "version": "3.12.0"
+          },
+          {
+            "name": "openconfig-interfaces",
+            "organization": "OpenConfig working group",
+            "version": "3.11.1"
+          },
+          {
+            "name": "openconfig-lacp",
+            "organization": "OpenConfig working group",
+            "version": "2.2.0"
+          },
+          {
+            "name": "openconfig-network-instance",
+            "organization": "OpenConfig working group",
+            "version": "4.9.0"
+          },
+          {
+            "name": "openconfig-routing-policy",
+            "organization": "OpenConfig working group",
+            "version": "3.5.0"
+          },
+          {
+            "name": "openconfig-vlan",
+            "organization": "OpenConfig working group",
+            "version": "3.2.2"
+          }
+        ],
+        "encodings": [
+          "JSON_IETF"
+        ],
+        "gnmiVersion": "0.10.0"
+      },
+      "coverage": [
+        "BGPInstance.spec.addressFamilies",
+        "BGPInstance.spec.familySettings.afi",
+        "BGPInstance.spec.familySettings.maximumPaths",
+        "BGPInstance.spec.familySettings.safi",
+        "BGPInstance.spec.localASN",
+        "BGPInstance.spec.networkElementRef",
+        "BGPInstance.spec.networkInstance",
+        "BGPInstance.spec.routerID",
+        "BGPNeighbor.spec.address",
+        "BGPNeighbor.spec.addressFamilies",
+        "BGPNeighbor.spec.bfd.detectMultiplier",
+        "BGPNeighbor.spec.bfd.enabled",
+        "BGPNeighbor.spec.bfd.receiveIntervalMilliseconds",
+        "BGPNeighbor.spec.bfd.transmitIntervalMilliseconds",
+        "BGPNeighbor.spec.description",
+        "BGPNeighbor.spec.familySettings.afi",
+        "BGPNeighbor.spec.familySettings.prefixLimit.action",
+        "BGPNeighbor.spec.familySettings.prefixLimit.maximum",
+        "BGPNeighbor.spec.familySettings.prefixLimit.warningThresholdPercent",
+        "BGPNeighbor.spec.familySettings.safi",
+        "BGPNeighbor.spec.familySettings.sendCommunity",
+        "BGPNeighbor.spec.holdTime",
+        "BGPNeighbor.spec.keepaliveTime",
+        "BGPNeighbor.spec.networkElementRef",
+        "BGPNeighbor.spec.peerASN",
+        "BGPNeighbor.spec.transport.advertisementIntervalSeconds",
+        "BGPNeighbor.spec.transport.connectRetrySeconds",
+        "BGPNeighbor.spec.transport.ebgpMultihopTTL",
+        "BGPNeighbor.spec.transport.extendedNextHop",
+        "BGPNeighbor.spec.transport.localAddress",
+        "Interface.spec.addresses",
+        "Interface.spec.adminState",
+        "Interface.spec.aggregate.lacpMode",
+        "Interface.spec.aggregate.lacpRate",
+        "Interface.spec.aggregate.members",
+        "Interface.spec.aggregate.minLinks",
+        "Interface.spec.description",
+        "Interface.spec.ipv6LinkLocalOnly",
+        "Interface.spec.mtu",
+        "Interface.spec.name",
+        "Interface.spec.networkElementRef",
+        "Interface.spec.subinterface.index",
+        "Interface.spec.subinterface.parent",
+        "Interface.spec.subinterface.vlanID",
+        "Interface.spec.switchport.accessVLAN",
+        "Interface.spec.switchport.mode",
+        "Interface.spec.switchport.nativeVLAN",
+        "Interface.spec.switchport.trunkVLANs",
+        "Interface.spec.type",
+        "PolicyDefinition.spec.networkElementRef",
+        "PolicyDefinition.spec.terms.action",
+        "PolicyDefinition.spec.terms.match.any",
+        "PolicyDefinition.spec.terms.match.prefixSetRef",
+        "PolicyDefinition.spec.terms.sequence",
+        "PrefixSet.spec.mode",
+        "PrefixSet.spec.networkElementRef",
+        "PrefixSet.spec.prefixes",
+        "StaticRoute.spec.action",
+        "StaticRoute.spec.addressFamily",
+        "StaticRoute.spec.destination",
+        "StaticRoute.spec.interface",
+        "StaticRoute.spec.networkElementRef",
+        "StaticRoute.spec.nextHop",
+        "StaticRoute.spec.preference",
+        "VLAN.spec.name",
+        "VLAN.spec.networkElementRef",
+        "VLAN.spec.vlanID"
+      ],
+      "ownablePaths": [
+        {
+          "elem": [
+            {
+              "name": "interfaces"
+            },
+            {
+              "name": "interface",
+              "key": {
+                "name": "*"
+              }
+            }
+          ]
+        },
+        {
+          "elem": [
+            {
+              "name": "lacp"
+            },
+            {
+              "name": "interfaces"
+            }
+          ]
+        },
+        {
+          "elem": [
+            {
+              "name": "network-instances"
+            },
+            {
+              "name": "network-instance",
+              "key": {
+                "name": "default"
+              }
+            },
+            {
+              "name": "protocols"
+            },
+            {
+              "name": "protocol",
+              "key": {
+                "identifier": "BGP",
+                "name": "BGP"
+              }
+            }
+          ]
+        },
+        {
+          "elem": [
+            {
+              "name": "network-instances"
+            },
+            {
+              "name": "network-instance",
+              "key": {
+                "name": "default"
+              }
+            },
+            {
+              "name": "protocols"
+            },
+            {
+              "name": "protocol",
+              "key": {
+                "identifier": "STATIC",
+                "name": "STATIC"
+              }
+            }
+          ]
+        },
+        {
+          "elem": [
+            {
+              "name": "network-instances"
+            },
+            {
+              "name": "network-instance",
+              "key": {
+                "name": "default"
+              }
+            },
+            {
+              "name": "vlans"
+            }
+          ]
+        },
+        {
+          "elem": [
+            {
+              "name": "routing-policy"
+            },
+            {
+              "name": "defined-sets"
+            },
+            {
+              "name": "prefix-sets"
+            }
+          ]
+        },
+        {
+          "elem": [
+            {
+              "name": "routing-policy"
+            },
+            {
+              "name": "policy-definitions"
+            }
+          ]
+        }
+      ],
+      "changeClasses": [
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "config"
+              },
+              {
+                "name": "description"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_NON_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "config"
+              },
+              {
+                "name": "enabled"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_INTERFACE_FLAP"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "config"
+              },
+              {
+                "name": "mtu"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_INTERFACE_FLAP"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "aggregation"
+              },
+              {
+                "name": "config"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_INTERFACE_FLAP"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "ethernet"
+              },
+              {
+                "name": "config"
+              },
+              {
+                "name": "aggregate-id"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_INTERFACE_FLAP"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "subinterfaces"
+              },
+              {
+                "name": "subinterface",
+                "key": {
+                  "index": "*"
+                }
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_INTERFACE_FLAP"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "subinterfaces"
+              },
+              {
+                "name": "subinterface",
+                "key": {
+                  "index": "*"
+                }
+              },
+              {
+                "name": "config"
+              },
+              {
+                "name": "description"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_NON_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "lacp"
+              },
+              {
+                "name": "interfaces"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_INTERFACE_FLAP"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "network-instances"
+              },
+              {
+                "name": "network-instance",
+                "key": {
+                  "name": "default"
+                }
+              },
+              {
+                "name": "vlans"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "network-instances"
+              },
+              {
+                "name": "network-instance",
+                "key": {
+                  "name": "default"
+                }
+              },
+              {
+                "name": "vlans"
+              },
+              {
+                "name": "vlan",
+                "key": {
+                  "vlan-id": "*"
+                }
+              },
+              {
+                "name": "config"
+              },
+              {
+                "name": "name"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_NON_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "network-instances"
+              },
+              {
+                "name": "network-instance",
+                "key": {
+                  "name": "default"
+                }
+              },
+              {
+                "name": "protocols"
+              },
+              {
+                "name": "protocol",
+                "key": {
+                  "identifier": "BGP",
+                  "name": "BGP"
+                }
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "network-instances"
+              },
+              {
+                "name": "network-instance",
+                "key": {
+                  "name": "default"
+                }
+              },
+              {
+                "name": "protocols"
+              },
+              {
+                "name": "protocol",
+                "key": {
+                  "identifier": "BGP",
+                  "name": "BGP"
+                }
+              },
+              {
+                "name": "bgp"
+              },
+              {
+                "name": "neighbors"
+              },
+              {
+                "name": "neighbor",
+                "key": {
+                  "neighbor-address": "*"
+                }
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_SESSION_RESET"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "network-instances"
+              },
+              {
+                "name": "network-instance",
+                "key": {
+                  "name": "default"
+                }
+              },
+              {
+                "name": "protocols"
+              },
+              {
+                "name": "protocol",
+                "key": {
+                  "identifier": "BGP",
+                  "name": "BGP"
+                }
+              },
+              {
+                "name": "bgp"
+              },
+              {
+                "name": "neighbors"
+              },
+              {
+                "name": "neighbor",
+                "key": {
+                  "neighbor-address": "*"
+                }
+              },
+              {
+                "name": "config"
+              },
+              {
+                "name": "description"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_NON_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "network-instances"
+              },
+              {
+                "name": "network-instance",
+                "key": {
+                  "name": "default"
+                }
+              },
+              {
+                "name": "protocols"
+              },
+              {
+                "name": "protocol",
+                "key": {
+                  "identifier": "STATIC",
+                  "name": "STATIC"
+                }
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "routing-policy"
+              },
+              {
+                "name": "defined-sets"
+              },
+              {
+                "name": "prefix-sets"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_NON_DISRUPTIVE"
+        },
+        {
+          "path": {
+            "elem": [
+              {
+                "name": "routing-policy"
+              },
+              {
+                "name": "policy-definitions"
+              }
+            ]
+          },
+          "class": "CHANGE_CLASS_NON_DISRUPTIVE"
+        }
+      ],
+      "health": [
+        {
+          "subject": "HEALTH_SUBJECT_PEER",
+          "path": {
+            "elem": [
+              {
+                "name": "network-instances"
+              },
+              {
+                "name": "network-instance",
+                "key": {
+                  "name": "default"
+                }
+              },
+              {
+                "name": "protocols"
+              },
+              {
+                "name": "protocol",
+                "key": {
+                  "identifier": "BGP",
+                  "name": "BGP"
+                }
+              },
+              {
+                "name": "bgp"
+              },
+              {
+                "name": "neighbors"
+              },
+              {
+                "name": "neighbor",
+                "key": {
+                  "neighbor-address": "*"
+                }
+              },
+              {
+                "name": "state"
+              },
+              {
+                "name": "session-state"
+              }
+            ]
+          },
+          "upValues": [
+            {
+              "stringVal": "ESTABLISHED"
+            }
+          ]
+        },
+        {
+          "subject": "HEALTH_SUBJECT_INTERFACE",
+          "path": {
+            "elem": [
+              {
+                "name": "interfaces"
+              },
+              {
+                "name": "interface",
+                "key": {
+                  "name": "*"
+                }
+              },
+              {
+                "name": "state"
+              },
+              {
+                "name": "oper-status"
+              }
+            ]
+          },
+          "upValues": [
+            {
+              "stringVal": "UP"
+            }
+          ]
+        }
+      ],
+      "unusedPort": {
+        "portPath": {
+          "elem": [
+            {
+              "name": "interfaces"
+            },
+            {
+              "name": "interface",
+              "key": {
+                "name": "*"
+              }
+            }
+          ]
+        },
+        "payload": {
+          "transport": "gnmi",
+          "gnmi": {
+            "setRequest": {
+              "replace": [
+                {
+                  "path": {},
+                  "val": {
+                    "jsonIetfVal": "eyJjb25maWciOnsiZW5hYmxlZCI6ZmFsc2UsInR5cGUiOiJpYW5hLWlmLXR5cGU6ZXRoZXJuZXRDc21hY2QifX0="
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "transports": [
+        "gnmi"
+      ]
+    }
+  ]
+}

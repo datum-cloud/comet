@@ -167,7 +167,7 @@ jobs:
       - name: Check NOTICE is up to date
         run: |
           if ! git diff --exit-code -- NOTICE; then
-            echo "::error file=NOTICE::NOTICE is out of date with go.mod. Run 'task notice' and commit the result."
+            echo "::error file=NOTICE::NOTICE is out of date with go.mod or the OpenConfig models. Run 'task notice' and commit the result."
             exit 1
           fi
 

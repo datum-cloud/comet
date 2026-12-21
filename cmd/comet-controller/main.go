@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Command comet-controller resolves comet intent into revisions and element
-// bindings and runs the rollout manager.
-// The rollout manager does not exist yet. The webhooks need the
+// bindings and runs the rollout manager. The webhooks need the
 // --writer-identity flags, and a serving certificate, which controller-runtime
 // reads from its default directory.
 package main

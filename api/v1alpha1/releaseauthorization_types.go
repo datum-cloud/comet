@@ -27,8 +27,7 @@ const (
 
 	// ReleaseTypeDriftRestore is a standing authorization to reactivate
 	// each selected deployment's committed revision at its committed
-	// digest. It never completes and does not count toward the one
-	// outstanding Release or EmergencyWithdrawal.
+	// digest. It never completes, and it holds back no other authorization.
 	ReleaseTypeDriftRestore ReleaseType = "DriftRestore"
 )
 
@@ -60,11 +59,74 @@ const (
 	DomainPhaseSplit      DomainPhase = "Split"
 )
 
+// ReleaseConditionProgressing is True while a release is Started, Unknown while
+// it is Unknown because an agent is silent, and False before it starts and once
+// it is over. Its reason and message say more.
+const ReleaseConditionProgressing = "Progressing"
+
+// Progressing condition reasons.
+const (
+	// ReleaseReasonWaitingForRelease means another release is outstanding.
+	ReleaseReasonWaitingForRelease = "WaitingForRelease"
+
+	// ReleaseReasonWaitingForPolicy means a target's RolloutPolicy does not
+	// exist.
+	ReleaseReasonWaitingForPolicy = "WaitingForPolicy"
+
+	// ReleaseReasonWaitingForStaging means the agent has not staged the next
+	// target's revision for the deployment's current generation, or does not
+	// report Staged as True for it.
+	ReleaseReasonWaitingForStaging = "WaitingForStaging"
+
+	// ReleaseReasonWaitingForActivation means a deployment that is not the
+	// release's own is still activating.
+	ReleaseReasonWaitingForActivation = "WaitingForActivation"
+
+	// ReleaseReasonNotSupported means the controller does not run this type
+	// of authorization yet.
+	ReleaseReasonNotSupported = "NotSupported"
+
+	ReleaseReasonStartDeadlinePassed = "StartDeadlinePassed"
+
+	// ReleaseReasonSuperseded means a release with the same or a higher
+	// sequence has already started.
+	ReleaseReasonSuperseded = "Superseded"
+
+	ReleaseReasonPromoting    = "Promoting"
+	ReleaseReasonAgentSilent  = "AgentSilent"
+	ReleaseReasonCompleted    = "Completed"
+	ReleaseReasonTargetFailed = "TargetFailed"
+)
+
+// Progressing condition reasons for a target that cannot be promoted. It
+// cancels a release that has not started, and fails one that has.
+const (
+	ReleaseReasonDeploymentNotFound    = "DeploymentNotFound"
+	ReleaseReasonDeploymentRecreated   = "DeploymentRecreated"
+	ReleaseReasonDeploymentNotManaged  = "DeploymentNotManaged"
+	ReleaseReasonDeploymentPaused      = "DeploymentPaused"
+	ReleaseReasonDeploymentRetired     = "DeploymentRetired"
+	ReleaseReasonElementNotActive      = "ElementNotActive"
+	ReleaseReasonRevisionNotFound      = "RevisionNotFound"
+	ReleaseReasonRevisionOfAnother     = "RevisionOfAnotherElement"
+	ReleaseReasonDigestMismatch        = "DigestMismatch"
+	ReleaseReasonRevokedPrefix         = "RevokedPrefix"
+	ReleaseReasonInputMismatch         = "InputMismatch"
+	ReleaseReasonNotCommitted          = "NotCommitted"
+	ReleaseReasonTooManyRequiredPeers  = "TooManyRequiredPeers"
+	ReleaseReasonFirstPromotionChanges = "FirstPromotionChanges"
+	ReleaseReasonPromotionInvalid      = "PromotionInvalid"
+)
+
 // ReleaseAuthorization permits the rollout manager to promote named
 // revisions, or, as a DriftRestore, to reactivate committed ones. Its spec
-// is immutable. At most one Release or EmergencyWithdrawal is outstanding
-// per installation, and sequences only rise; the controller enforces that.
-// It reaches the cluster only through the deployment repo.
+// is immutable. A Release starts only while no other started Release or
+// EmergencyWithdrawal is outstanding in the installation, and sequences only
+// rise; the controller enforces that. It reaches the cluster only through the
+// deployment repo.
+//
+// Admission refuses to delete a Release or EmergencyWithdrawal that has
+// started and is still outstanding.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -136,7 +198,10 @@ type ReleaseAuthorizationSpec struct {
 	FailureDomains []string `json:"failureDomains,omitempty"`
 
 	// InputManifest pins the inputs of a release that changes several
-	// mutable objects; a candidate whose inputs differ is not promoted.
+	// mutable objects; a candidate whose inputs differ is not promoted. It
+	// lists the inputs of every target's revision and no others. Only kind,
+	// name and digest are compared, because a revision that is used again
+	// keeps its first UIDs and generations.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=4096
@@ -171,7 +236,8 @@ type ReleaseTarget struct {
 
 	// Retire decommissions the element with this promotion: its revision
 	// is the last it runs, nothing is restored over it and no later release
-	// promotes it.
+	// promotes it. It promotes the revision even if it is already committed,
+	// and the element must still be Active.
 	// +optional
 	Retire bool `json:"retire,omitempty"`
 
@@ -210,7 +276,8 @@ type DeploymentSelector struct {
 // +kubebuilder:validation:XValidation:rule="oldSelf.?phase.orValue('None') == 'None' ? (!has(self.phase) || self.phase in ['Pending', 'Started']) : (has(self.phase) && (self.phase == oldSelf.?phase.orValue('None') || (oldSelf.?phase.orValue('None') == 'Pending' && self.phase in ['Started', 'Cancelled']) || (oldSelf.?phase.orValue('None') == 'Started' && self.phase in ['Completed', 'Failed', 'Unknown']) || (oldSelf.?phase.orValue('None') == 'Unknown' && self.phase in ['Started', 'Completed', 'Failed'])))",message="a release moves only forward: Pending to Started or Cancelled, Started to Completed, Failed or Unknown, Unknown to a known phase",optionalOldSelf=true
 type ReleaseAuthorizationStatus struct {
 	// Phase is the release's progress. A release is outstanding while
-	// Pending, Started or Unknown.
+	// Pending, Started or Unknown, and while Failed without
+	// recoveryVerified.
 	// +optional
 	Phase ReleasePhase `json:"phase,omitempty"`
 
@@ -220,8 +287,10 @@ type ReleaseAuthorizationStatus struct {
 	// +optional
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 
-	// RecoveryVerified is set on a Failed release once every touched
-	// element is confirmed back on its recovery target.
+	// RecoveryVerified is set on a Failed release once every target that
+	// failed is confirmed back on its recovery target. A target counts no
+	// more if nothing was applied to its element, if its deployment is gone
+	// or recreated, or if the agent reports that the element left Managed.
 	// +optional
 	RecoveryVerified bool `json:"recoveryVerified,omitempty"`
 

@@ -1,0 +1,146 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package controller
+
+import (
+	"fmt"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+)
+
+func testPolicy() *cometv1alpha1.RolloutPolicy {
+	stabilization := int32(0)
+
+	return &cometv1alpha1.RolloutPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: elementKey.Namespace, Name: "default"},
+		Spec:       cometv1alpha1.RolloutPolicySpec{StabilizationSeconds: &stabilization, ApplyTimeoutSeconds: 30, HeartbeatTimeoutSeconds: 60},
+	}
+}
+
+func TestActivationSettings(t *testing.T) {
+	peer := func(address string) cometv1alpha1.BGPNeighborSpec {
+		return cometv1alpha1.BGPNeighborSpec{Address: address}
+	}
+	port := func(name string) cometv1alpha1.InterfaceSpec {
+		return cometv1alpha1.InterfaceSpec{Name: cometv1alpha1.InterfaceName(name)}
+	}
+	rev := oldRevision(elementKey.Namespace, "a")
+	setResources(t, rev,
+		peer("192.0.2.9"), peer("192.0.2.1"), peer("192.0.2.2"), peer("192.0.2.3"), peer("192.0.2.1"), // a to e
+		port("uplink-2"), port("uplink-1"), port("access-1"), // f to h
+	)
+	policy := testPolicy()
+	policy.Spec.OptionalPeers = []cometv1alpha1.RolloutObjectReference{{Name: "object-c"}}
+	policy.Spec.MaintenancePeers = []cometv1alpha1.RolloutObjectReference{{Name: "object-d"}}
+	// The policy can name another element's interface.
+	policy.Spec.RequiredInterfaces = []string{"object-g", "object-f", "element-2-uplink"}
+	got, err := activationSettings(policy, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &cometv1alpha1.ActivationSettings{
+		ApplyTimeoutSeconds: 30, RequiredPeers: []string{"192.0.2.1", "192.0.2.9"}, RequiredInterfaces: []string{"uplink-1", "uplink-2"},
+	}
+	if !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("settings = %+v, want %+v", got, want)
+	}
+
+	var peers []any
+	for i := range maxRequiredPeers + 1 {
+		peers = append(peers, peer(fmt.Sprintf("192.0.2.%d", i+1)))
+	}
+	setResources(t, rev, peers[1:]...)
+	_, err = activationSettings(testPolicy(), rev)
+	wantRefusal(t, err, "")
+	setResources(t, rev, peers...)
+	_, err = activationSettings(testPolicy(), rev)
+	wantRefusal(t, err, cometv1alpha1.ReleaseReasonTooManyRequiredPeers)
+}
+
+// TestPromotionSpec promotes revision b over a commit of revision a.
+func TestPromotionSpec(t *testing.T) {
+	const revoked = "192.0.2.0/24"
+	type (
+		dep    = *cometv1alpha1.ConfigDeployment
+		target = *cometv1alpha1.ReleaseTarget
+		rev    = *cometv1alpha1.ConfigRevision
+	)
+	for name, tc := range map[string]struct {
+		change  func(dep, target, rev)
+		restore bool
+		// other is what the recovery holds beside its target.
+		other cometv1alpha1.Recovery
+	}{
+		"recovery to the commit": {func(dep, target, rev) {}, true, cometv1alpha1.Recovery{}},
+		"never committed":        {func(d dep, _ target, _ rev) { d.Status.AppliedEpoch = 0 }, false, cometv1alpha1.Recovery{}},
+		"committed before the element returned": {
+			func(d dep, _ target, _ rev) { d.Spec.ManagedFromEpoch = 1 }, false, cometv1alpha1.Recovery{},
+		},
+		"committed under another deployment": {func(d dep, _ target, _ rev) { d.Status.AppliedEpoch = 9 }, false, cometv1alpha1.Recovery{}},
+		"same revision":                      {func(d dep, tt target, _ rev) { d.Status.AppliedRevision = tt.Revision }, false, cometv1alpha1.Recovery{}},
+		"retire":                             {func(_ dep, tt target, _ rev) { tt.Retire = true }, false, cometv1alpha1.Recovery{Retired: true}},
+		"committed on replaced hardware": {
+			func(_ dep, _ target, previous rev) { previous.Spec.Target.Serial = "SN0000" }, false, cometv1alpha1.Recovery{},
+		},
+		"revoked prefixes stay": {func(d dep, _ target, _ rev) {
+			d.Spec.Recovery = &cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}
+		}, true, cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}},
+		"the commit originates a revoked prefix": {func(d dep, _ target, previous rev) {
+			d.Spec.Recovery = &cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}
+			setResources(t, previous, network(revoked))
+		}, false, cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := member("element-1")
+			previous := m.revision
+			m.commit(previous)
+			m.revision = revisionOf(m.element, "b")
+			stageRevision(m.deployment, m.revision, cometv1alpha1.ChangeClassDisruptive)
+			release := testRelease("release-1", 1, m)
+			target := &release.Spec.Deployments[0]
+			tc.change(m.deployment, target, previous)
+			settings, err := activationSettings(testPolicy(), m.revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restore, err := recoveryTarget(m.deployment, target, m.revision, previous)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := m.deployment.Spec.DeepCopy()
+			want.ActivationEpoch = 2
+			want.ActiveRevisionRef = revisionRef(m.revision)
+			want.ActivationDependencyDigest = m.revision.Spec.ActivationDependencyDigest
+			want.RenderedDigest = renderedDigest(m.revision.Name)
+			want.AuthorizationRef = &cometv1alpha1.ObjectIdentity{Name: "release-1", UID: "release-1-uid"}
+			want.Activation = settings
+			want.Recovery = &tc.other
+			if tc.restore {
+				want.Recovery.TargetRevisionRef = revisionRef(previous)
+				want.Recovery.TargetDependencyDigest = previous.Spec.ActivationDependencyDigest
+			}
+			if equality.Semantic.DeepEqual(want.Recovery, &cometv1alpha1.Recovery{}) {
+				want.Recovery = nil
+			}
+			if got := promotionSpec(m.deployment, release, target, settings, restore); !equality.Semantic.DeepEqual(got, want) {
+				t.Errorf("spec = %+v\nwant %+v\nrecovery = %+v, want %+v", got, want, got.Recovery, want.Recovery)
+			}
+		})
+	}
+
+	t.Run("commit's revision is gone", func(t *testing.T) {
+		m := member("element-1")
+		m.commit(revisionOf(m.element, "b"))
+		release := testRelease("release-1", 1, m)
+		if restore, err := recoveryTarget(m.deployment, &release.Spec.Deployments[0], m.revision, nil); restore != nil || err != nil {
+			t.Errorf("recovery target = %+v, %v, want none", restore, err)
+		}
+	})
+}

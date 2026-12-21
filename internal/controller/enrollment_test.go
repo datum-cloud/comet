@@ -265,7 +265,9 @@ func TestCandidate(t *testing.T) {
 			other.Name, other.UID = "router-os-2", "other-uid"
 			c := fakeClient(platform, other, rev)
 			held := revisionRef(oldRevision(elementKey.Namespace, "b"))
-			got, err := (&enrollmentReconciler{client: c, live: c}).candidate(t.Context(), element, held)
+			d := newDeployment(element)
+			d.Spec.CandidateRevisionRef = held
+			got, err := (&enrollmentReconciler{client: c, live: c}).candidate(t.Context(), element, d)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,6 +279,33 @@ func TestCandidate(t *testing.T) {
 				t.Errorf("candidate = %s, want %s", got.Name, want)
 			}
 		})
+	}
+}
+
+// TestCandidateHeldByRelease checks that a started release keeps its target's
+// candidate when the element's intent moves on.
+func TestCandidateHeldByRelease(t *testing.T) {
+	m := member(elementKey.Name)
+	platform := fakePlatform()
+	m.element.Status.Resolved = readyElement().Status.Resolved
+	current := currentOn(m.element, platform, "b")
+	release := testRelease("release-1", 1, m)
+	for phase, want := range map[cometv1alpha1.ReleasePhase]string{
+		cometv1alpha1.ReleasePhasePending:   current.Name,
+		cometv1alpha1.ReleasePhaseStarted:   m.revision.Name,
+		cometv1alpha1.ReleasePhaseCompleted: current.Name,
+	} {
+		release.Status.Phase = phase
+		c := fakeClient(platform, current, m.revision, release.DeepCopy())
+		// The deployment can have moved on before the release started.
+		m.deployment.Spec.CandidateRevisionRef = revisionRef(current)
+		got, err := (&enrollmentReconciler{client: c, live: c}).candidate(t.Context(), m.element, m.deployment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Name != want {
+			t.Errorf("candidate during %s = %s, want %s", phase, got.Name, want)
+		}
 	}
 }
 
@@ -292,6 +321,9 @@ func TestDeploymentChange(t *testing.T) {
 	for name, tc := range map[string]struct {
 		from, to cometv1alpha1.ConfigSource
 		handoff  *cometv1alpha1.SourceHandoff
+		// epoch is the deployment's activation epoch, and managedFrom the
+		// managedFromEpoch it is to have.
+		epoch, managedFrom int64
 		// candidate and staged are digits of revisions, or "".
 		candidate, staged string
 		class             cometv1alpha1.ChangeClass
@@ -311,6 +343,8 @@ func TestDeploymentChange(t *testing.T) {
 		"managed, candidate moves on":     {from: shadow, to: managed, candidate: earlier, staged: earlier, class: cometv1alpha1.ChangeClassNoChange, source: shadow, reason: awaiting, wantCandidate: current},
 		"managed, candidate set just now": {from: shadow, to: managed, candidate: earlier, staged: current, class: cometv1alpha1.ChangeClassNoChange, source: shadow, reason: awaiting, wantCandidate: current},
 		"managed, NoChange staged":        {from: shadow, to: managed, candidate: current, staged: current, class: cometv1alpha1.ChangeClassNoChange, source: managed, reason: accepted, wantCandidate: current},
+		"returned to managed":             {from: shadow, to: managed, epoch: 4, managedFrom: 4, candidate: current, staged: current, class: cometv1alpha1.ChangeClassNoChange, source: managed, reason: accepted, wantCandidate: current},
+		"managed stays, promoted":         {from: managed, to: managed, epoch: 4, candidate: earlier, source: managed, reason: accepted, wantCandidate: current},
 		"managed stays":                   {from: managed, to: managed, candidate: earlier, source: managed, reason: accepted, wantCandidate: current},
 		"managed to baseline":             {from: managed, to: baseline, handoff: handoff, candidate: earlier, source: baseline, reason: accepted},
 		"managed, no handoff":             {from: managed, to: baseline, candidate: earlier, source: managed, reason: conflict, wantCandidate: earlier},
@@ -321,7 +355,7 @@ func TestDeploymentChange(t *testing.T) {
 			element, platform := readyElement(), fakePlatform()
 			rev := currentOn(element, platform, current)
 			d := newDeployment(element)
-			d.Spec.Source = tc.from
+			d.Spec.Source, d.Spec.ActivationEpoch = tc.from, tc.epoch
 			if tc.candidate != "" {
 				d.Spec.CandidateRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: ref(tc.candidate)}
 			}
@@ -338,7 +372,7 @@ func TestDeploymentChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := d.DeepCopy()
-			want.Spec.Source = tc.source
+			want.Spec.Source, want.Spec.ManagedFromEpoch = tc.source, tc.managedFrom
 			want.Spec.CandidateRevisionRef = nil
 			if tc.wantCandidate != "" {
 				want.Spec.CandidateRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: ref(tc.wantCandidate)}

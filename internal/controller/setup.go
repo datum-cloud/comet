@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -35,6 +36,10 @@ func Setup(mgr ctrl.Manager, cfg *Config) error {
 	enrollments := &enrollmentReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader()}
 	if err := enrollments.setup(mgr); err != nil {
 		return fmt.Errorf("enrollment reconciler: %w", err)
+	}
+	releases := &releaseReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader(), clock: clock.RealClock{}}
+	if err := releases.setup(mgr); err != nil {
+		return fmt.Errorf("release reconciler: %w", err)
 	}
 	if err := setupWebhooks(mgr, cfg); err != nil {
 		return err

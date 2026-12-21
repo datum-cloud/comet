@@ -74,7 +74,8 @@ const (
 	ReleaseReasonWaitingForPolicy = "WaitingForPolicy"
 
 	// ReleaseReasonWaitingForStaging means the agent has not staged the next
-	// target's revision for the deployment's current generation.
+	// target's revision for the deployment's current generation, or does not
+	// report Staged as True for it.
 	ReleaseReasonWaitingForStaging = "WaitingForStaging"
 
 	// ReleaseReasonWaitingForActivation means a deployment that is not the

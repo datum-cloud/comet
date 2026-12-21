@@ -48,23 +48,32 @@ func revisionOf(element *cometv1alpha1.NetworkElement, digit string) *cometv1alp
 	return rev
 }
 
+// stageRevision reports rev as staged, as the agent does: in one write with the
+// generation of the deployment it was staged for.
 func stageRevision(d *cometv1alpha1.ConfigDeployment, rev *cometv1alpha1.ConfigRevision, class cometv1alpha1.ChangeClass) {
 	d.Status.Staged = &cometv1alpha1.StagedRevision{
-		Revision: rev.Name, Digest: rev.Spec.ActivationDependencyDigest, RenderedDigest: renderedDigest(rev.Name), Class: class,
+		Revision: rev.Name, Digest: rev.Spec.ActivationDependencyDigest, RenderedDigest: renderedDigest(rev.Name), Class: class, ValidatedAt: metav1.Now(),
 	}
 	d.Status.ObservedGeneration = d.Generation
+	setStaged(d, metav1.ConditionTrue, "Staged", "the candidate is staged")
+}
+
+// setStaged writes the Staged condition for the deployment's generation. The
+// agent takes it back when the element changes, and keeps status.staged.
+func setStaged(d *cometv1alpha1.ConfigDeployment, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
+		Type: cometv1alpha1.DeploymentConditionStaged, Status: status, Reason: reason, Message: message, ObservedGeneration: d.Generation,
+	})
 }
 
 func (o *targetObjects) list() []client.Object {
 	return []client.Object{o.deployment, o.enrollment, o.element, o.revision}
 }
 
-// commit has the agent commit rev as epoch, which is the active one.
-func (o *targetObjects) commit(rev *cometv1alpha1.ConfigRevision, epoch int64) *targetObjects {
-	activate(o.deployment, rev, epoch, "earlier-uid")
+// commit has the agent commit rev as epoch one, under an earlier release.
+func (o *targetObjects) commit(rev *cometv1alpha1.ConfigRevision) {
+	activate(o.deployment, rev, 1, "earlier-uid")
 	applied(o.deployment)
-
-	return o
 }
 
 func activate(d *cometv1alpha1.ConfigDeployment, rev *cometv1alpha1.ConfigRevision, epoch int64, authorization string) {
@@ -241,7 +250,7 @@ func TestActiveOutcome(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := member("element-1")
-			m.commit(m.revision, 1)
+			m.commit(m.revision)
 			d := m.deployment
 			activate(d, revisionOf(m.element, "b"), 2, "release-1-uid")
 			d.Spec.Recovery = &cometv1alpha1.Recovery{TargetRevisionRef: revisionRef(m.revision)}
@@ -279,7 +288,7 @@ func TestStateOf(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := member("element-1")
-			m.commit(m.revision, 1)
+			m.commit(m.revision)
 			release := testRelease("release-1", 1, m)
 			tc.change(m.deployment, &release.Spec.Deployments[0])
 			if got := stateOf(m.deployment, release, &release.Spec.Deployments[0]); got != tc.want {
@@ -360,8 +369,8 @@ func TestCheckTarget(t *testing.T) {
 		}, cometv1alpha1.ReleaseReasonRevisionOfAnother},
 		"digest mismatch":            {func(r rel, _ obj) { target(r).ActivationDependencyDigest = "c" }, cometv1alpha1.ReleaseReasonDigestMismatch},
 		"reactivate, never applied":  {func(r rel, _ obj) { target(r).Reactivate = true }, cometv1alpha1.ReleaseReasonNotCommitted},
-		"reactivate":                 {func(r rel, o obj) { target(r).Reactivate = true; o.commit(o.revision, 1) }, ""},
-		"reactivate another":         {func(r rel, o obj) { target(r).Reactivate = true; o.commit(revisionOf(o.element, "b"), 1) }, cometv1alpha1.ReleaseReasonNotCommitted},
+		"reactivate":                 {func(r rel, o obj) { target(r).Reactivate = true; o.commit(o.revision) }, ""},
+		"reactivate another":         {func(r rel, o obj) { target(r).Reactivate = true; o.commit(revisionOf(o.element, "b")) }, cometv1alpha1.ReleaseReasonNotCommitted},
 		"revoked prefix":             {revoke("192.0.2.128/25"), cometv1alpha1.ReleaseReasonRevokedPrefix},
 		"inside a revoked prefix":    {revoke("192.0.2.0/24"), cometv1alpha1.ReleaseReasonRevokedPrefix},
 		"part of its prefix revoked": {revoke("192.0.2.128/26"), ""},

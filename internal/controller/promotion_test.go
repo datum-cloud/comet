@@ -96,7 +96,7 @@ func TestPromotionSpec(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := member("element-1")
 			previous := m.revision
-			m.commit(previous, 1)
+			m.commit(previous)
 			m.revision = revisionOf(m.element, "b")
 			stageRevision(m.deployment, m.revision, cometv1alpha1.ChangeClassDisruptive)
 			release := testRelease("release-1", 1, m)
@@ -134,7 +134,7 @@ func TestPromotionSpec(t *testing.T) {
 
 	t.Run("commit's revision is gone", func(t *testing.T) {
 		m := member("element-1")
-		m.commit(revisionOf(m.element, "b"), 1)
+		m.commit(revisionOf(m.element, "b"))
 		release := testRelease("release-1", 1, m)
 		if restore, err := recoveryTarget(m.deployment, &release.Spec.Deployments[0], nil); restore != nil || err != nil {
 			t.Errorf("recovery target = %+v, %v, want none", restore, err)

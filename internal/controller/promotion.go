@@ -12,6 +12,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -87,13 +89,22 @@ func recoveryTarget(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.Rel
 	return c, nil
 }
 
-// staged reports whether the agent has staged the target's revision for the
-// deployment as it is. An older result can be from before the deployment last
-// changed.
-func staged(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) bool {
-	s := d.Status.Staged
+// awaitingStaging returns why the target's staged revision cannot be promoted
+// yet, or "" if it can. The result must be for the deployment's current
+// generation. The element can also change under it, and the agent then keeps the
+// result and takes back its Staged condition.
+func awaitingStaging(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) string {
+	s, cond := d.Status.Staged, meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionStaged)
+	current := cond != nil && cond.ObservedGeneration == d.Generation
+	if current && cond.Status != metav1.ConditionTrue {
+		return fmt.Sprintf("the agent reports %s as not staged: %s: %s", d.Name, cond.Reason, cond.Message)
+	}
+	if !current || d.Status.ObservedGeneration != d.Generation ||
+		s == nil || s.Revision != target.Revision || s.Digest != target.ActivationDependencyDigest {
+		return fmt.Sprintf("the agent has not staged revision %s for %s as it is now", target.Revision, d.Name)
+	}
 
-	return s != nil && s.Revision == target.Revision && s.Digest == target.ActivationDependencyDigest && d.Status.ObservedGeneration == d.Generation
+	return ""
 }
 
 // promotionSpec returns the deployment's spec with the target, which is staged,

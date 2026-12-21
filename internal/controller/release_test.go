@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,8 +331,14 @@ func TestNextPromotion(t *testing.T) {
 		"nothing staged":                {func(d dep) { d.Status.Staged = nil }, waits, false},
 		"another revision staged":       {func(d dep) { d.Status.Staged.Revision = "element-1-cccccccccc" }, waits, false},
 		"another digest staged":         {func(d dep) { d.Status.Staged.Digest = "c" }, waits, false},
-		"staged for an earlier version": {func(d dep) { d.Generation++ }, waits, false},
-		"first promotion not NoChange":  {nonDisruptive, cometv1alpha1.ReleaseReasonFirstPromotionChanges, true},
+		"staged for an earlier version": {func(d dep) { d.Generation++; setStaged(d, metav1.ConditionTrue, "Staged", "") }, waits, false},
+		"Staged is of an earlier version": {func(d dep) {
+			d.Generation++
+			d.Status.ObservedGeneration = d.Generation
+		}, waits, false},
+		"no Staged condition":          {func(d dep) { d.Status.Conditions = nil }, waits, false},
+		"Staged is false":              {func(d dep) { setStaged(d, metav1.ConditionFalse, "Drifted", "") }, waits, false},
+		"first promotion not NoChange": {nonDisruptive, cometv1alpha1.ReleaseReasonFirstPromotionChanges, true},
 		"first since it returned, not NoChange": {func(d dep) {
 			activate(d, oldRevision(d.Namespace, "b"), 1, "earlier-uid")
 			applied(d)
@@ -374,6 +381,25 @@ func TestNextPromotion(t *testing.T) {
 	}
 }
 
+// TestStagedTakenBack has the agent lose the element's session after it staged
+// the target. It keeps the staged pair, and the release says why it waits.
+func TestStagedTakenBack(t *testing.T) {
+	m := member("element-1")
+	setStaged(m.deployment, metav1.ConditionUnknown, "NoSession", "no session to the element")
+	release := testRelease("release-1", 1, m)
+	w := newRollout(append(members(m), release)...)
+	w.begin(t, release)
+	got := w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForStaging)
+	w.epoch(t, "element-1", 0)
+	message := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing).Message
+	if !strings.Contains(message, "element-1 as not staged: NoSession: no session to the element") {
+		t.Errorf("message = %q, want the Staged reason and message", message)
+	}
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { setStaged(d, metav1.ConditionTrue, "Staged", "") })
+	w.step(t, release)
+	w.epoch(t, "element-1", 1)
+}
+
 // TestReleaseWaitsForActivation checks that a release promotes nothing while
 // another deployment's epoch is in flight.
 func TestReleaseWaitsForActivation(t *testing.T) {
@@ -393,7 +419,7 @@ func TestReleaseWaitsForActivation(t *testing.T) {
 func TestReleaseRecovery(t *testing.T) {
 	one, two := member("element-1"), member("element-2")
 	previous := revisionOf(one.element, "b")
-	one.commit(previous, 1)
+	one.commit(previous)
 	stageRevision(one.deployment, one.revision, cometv1alpha1.ChangeClassDisruptive)
 	release := testRelease("release-1", 1, one, two)
 	w := newRollout(append(members(one, two), previous, release)...)

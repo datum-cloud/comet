@@ -375,14 +375,15 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 	if heartbeat != nil {
 		left = policyTimeout(policy) - r.clock.Since(heartbeat.Time)
 	}
+	unstaged := awaitingStaging(d, target)
 	switch {
 	case len(busy) > 0:
 		slices.Sort(busy)
 		waitFor(cometv1alpha1.ReleaseReasonWaitingForActivation, joinCapped(busy)+" is still activating")
 	case heartbeat != nil && left <= 0:
 		silent(release, d)
-	case !staged(d, target):
-		waitFor(cometv1alpha1.ReleaseReasonWaitingForStaging, fmt.Sprintf("the agent has not staged revision %s for %s as it is now", target.Revision, d.Name))
+	case unstaged != "":
+		waitFor(cometv1alpha1.ReleaseReasonWaitingForStaging, unstaged)
 
 		return left, nil
 	default:

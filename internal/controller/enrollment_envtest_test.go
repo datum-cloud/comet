@@ -158,24 +158,18 @@ func (f *fixture) stage(t *testing.T, name string, class cometv1alpha1.ChangeCla
 	f.stageOn(t, "element-1", name, class)
 }
 
-// stageOn reports a revision as staged for a deployment, as the agent does: in
-// one write with the generation of the deployment it was staged for.
+// stageOn reports a revision, which need not exist, as staged for a deployment.
 func (f *fixture) stageOn(t *testing.T, deployment, name string, class cometv1alpha1.ChangeClass) {
 	t.Helper()
-	digest := strings.Repeat("d", 64)
 	rev, err := find[cometv1alpha1.ConfigRevision](t.Context(), f, client.ObjectKey{Namespace: f.ns, Name: name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rev != nil {
-		digest = rev.Spec.ActivationDependencyDigest
+	if rev == nil {
+		rev = oldRevision(f.ns, "d")
+		rev.Name = name
 	}
-	f.report(t, deployment, func(d *cometv1alpha1.ConfigDeployment) {
-		d.Status.Staged = &cometv1alpha1.StagedRevision{
-			Revision: name, Digest: digest, RenderedDigest: renderedDigest(name), Class: class, ValidatedAt: metav1.Now(),
-		}
-		d.Status.ObservedGeneration = d.Generation
-	})
+	f.report(t, deployment, func(d *cometv1alpha1.ConfigDeployment) { stageRevision(d, rev, class) })
 }
 
 func renderedDigest(revision string) string { return hexDigest([]byte("rendered " + revision)) }

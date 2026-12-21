@@ -14,6 +14,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -223,6 +224,50 @@ func TestDialClientCertificate(t *testing.T) {
 	}
 	if got := len(target.GetRequests()); got != 0 {
 		t.Errorf("the target received %d Gets, want none", got)
+	}
+}
+
+// alertConn fails each write, and reads an alert only a while after that, or
+// nothing if it was closed first.
+type alertConn struct {
+	net.Conn
+	alert, closed chan struct{}
+}
+
+func (c *alertConn) Write([]byte) (int, error) {
+	time.AfterFunc(20*time.Millisecond, func() { close(c.alert) })
+
+	return 0, syscall.EPIPE
+}
+
+func (c *alertConn) Read([]byte) (int, error) {
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	case <-c.alert:
+		return 0, &net.OpError{Op: "remote error", Err: errors.New("tls: bad certificate")}
+	}
+}
+
+// An element that refuses the client certificate closes the connection right
+// after its alert, so a write can fail before the alert is read.
+func TestAlertAfterFailedWrite(t *testing.T) {
+	f := newFailure()
+	raw := &alertConn{alert: make(chan struct{}), closed: make(chan struct{})}
+	conn := &watchedConn{Conn: raw, failure: f}
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		_, _ = conn.Read(nil)
+	}()
+	if _, err := conn.Write(nil); !errors.Is(err, syscall.EPIPE) {
+		t.Errorf("write error = %v, want EPIPE", err)
+	}
+	// What gRPC does after a failed write.
+	close(raw.closed)
+	<-read
+	if err := f.cause(nil); !isTLSRefusal(err) {
+		t.Errorf("cause = %v, want the alert", err)
 	}
 }
 

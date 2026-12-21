@@ -34,6 +34,10 @@ const (
 	// Capabilities response.
 	openTimeout = 20 * time.Second
 
+	// alertTimeout bounds how long a failed write waits for the element's TLS
+	// alert.
+	alertTimeout = time.Second
+
 	// maxEncodings bounds the encodings Versions returns. gNMI defines five.
 	maxEncodings = 16
 )
@@ -169,7 +173,7 @@ func open(ctx context.Context, cfg Config, host, address string) (*Session, erro
 			Certificates: []tls.Certificate{cfg.Certificate},
 		}),
 		serverName: serverName,
-		failure:    &failure{},
+		failure:    newFailure(),
 	}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(watch),
@@ -323,13 +327,18 @@ func (callCredentials) RequireTransportSecurity() bool { return true }
 type failure struct {
 	mu  sync.Mutex
 	err error
+	// seen is closed when err is set.
+	seen chan struct{}
 }
+
+func newFailure() *failure { return &failure{seen: make(chan struct{})} }
 
 func (f *failure) record(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err == nil {
 		f.err = err
+		close(f.seen)
 	}
 }
 
@@ -388,6 +397,21 @@ func (c *watchedConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if err != nil {
 		c.failure.record(err)
+	}
+
+	return n, err
+}
+
+// Write holds back a failure until the read that is always pending has failed
+// too. gRPC closes the connection when a write fails, and an alert that says
+// why the element closed its side could then never be read.
+func (c *watchedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if err != nil {
+		select {
+		case <-c.failure.seen:
+		case <-time.After(alertTimeout):
+		}
 	}
 
 	return n, err

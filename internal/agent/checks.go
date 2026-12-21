@@ -93,7 +93,7 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 	}
 	// What an earlier session tells must not count for the element's current
 	// settings. A change to the element after this fails the status patch.
-	if current, err := r.current(ctx, &element, &opened); err != nil {
+	if current, err := r.elements.current(ctx, &element, &opened); err != nil {
 		return reconcile.Result{}, err
 	} else if !current {
 		setPending(&element)
@@ -136,7 +136,7 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 			result = outcome{metav1.ConditionUnknown, cometv1alpha1.ReasonGNMIFailed, err.Error()}
 		}
 		// A Secret can change during the check, which the patch does not notice.
-		if current, currentErr := r.current(ctx, &element, &opened); currentErr != nil {
+		if current, currentErr := r.elements.current(ctx, &element, &opened); currentErr != nil {
 			return reconcile.Result{}, currentErr
 		} else if !current {
 			setPending(&element)
@@ -153,11 +153,11 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 // current reports whether opened are the settings the element has now. They
 // can change without a new generation, through a binding or a Secret, and
 // status.resolved can be behind a new one.
-func (r *checkReconciler) current(ctx context.Context, element *cometv1alpha1.NetworkElement, opened *settings) (bool, error) {
+func (r *networkElementReconciler) current(ctx context.Context, element *cometv1alpha1.NetworkElement, opened *settings) (bool, error) {
 	if element.Status.ObservedGeneration != element.Generation {
 		return false, nil
 	}
-	want, err := loadSettings(ctx, r.elements.secrets, element)
+	want, err := loadSettings(ctx, r.secrets, element)
 	if _, invalid := errors.AsType[*settingsError](err); invalid {
 		// The session's reconciler closes the session.
 		return false, nil
@@ -238,9 +238,9 @@ func resolvedPlatform(element *cometv1alpha1.NetworkElement) string {
 }
 
 // platformElements maps a platform to the agent's elements that use it.
-func (r *checkReconciler) platformElements(ctx context.Context, platform client.Object) []reconcile.Request {
+func (r *networkElementReconciler) platformElements(ctx context.Context, platform client.Object) []reconcile.Request {
 	var elements cometv1alpha1.NetworkElementList
-	if err := r.elements.client.List(ctx, &elements, client.InNamespace(platform.GetNamespace())); err != nil {
+	if err := r.client.List(ctx, &elements, client.InNamespace(platform.GetNamespace())); err != nil {
 		log.FromContext(ctx).Error(err, "list elements for a platform", "platform", platform.GetName())
 
 		return nil
@@ -248,7 +248,7 @@ func (r *checkReconciler) platformElements(ctx context.Context, platform client.
 
 	var requests []reconcile.Request
 	for i := range elements.Items {
-		if element := &elements.Items[i]; r.elements.holds(element) && resolvedPlatform(element) == platform.GetName() {
+		if element := &elements.Items[i]; r.holds(element) && resolvedPlatform(element) == platform.GetName() {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(element)})
 		}
 	}

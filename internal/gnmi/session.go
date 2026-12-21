@@ -276,6 +276,10 @@ func (s *Session) RemoteAddr() netip.Addr { return s.remote }
 // the session's username and password out and bounds the rest.
 func (s *Session) Redact(text string) string { return s.cfg.scrub(text) }
 
+// RedactAll takes the session's username and password out of text that the
+// caller has bounded and made printable.
+func (s *Session) RedactAll(text string) string { return s.cfg.redact(text) }
+
 // Versions returns the gNMI version and the encodings, each once, that the
 // element reported when the session opened.
 func (s *Session) Versions() (gnmiVersion string, encodings []string) {

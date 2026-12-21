@@ -283,7 +283,7 @@ These follow the fabric kinds field for field wherever the semantics match.
 **Naming and digests.**
 
 - A revision's name is the element name plus the first ten hex digits of its **activation dependency digest**, which covers the target identity, the resolved configuration, the platform identity and the provider semantics version. Identical inputs always map to one object.
-- The **rendered digest** is the SHA-256 of the canonical gNMI `SetRequest`, computed by the agent at staging. The rollout manager copies it into the promotion, and the agent recomputes it before applying.
+- The **rendered digest** is the SHA-256 of the canonical gNMI `SetRequest`, computed by the agent at staging (see [Staging a candidate](#staging-a-candidate)). The rollout manager copies it into the promotion, and the agent recomputes it before applying.
 - Intent carries no secret material, so the rendered digest covers everything that is sent.
 - A revision's `configuration` is `{"resources": [...]}`, with one entry of `apiVersion`, `kind`, `name` and `spec` per intent object, sorted by kind and then name. `semanticsDigest` is the SHA-256 of its canonical JSON, as `CanonicalJSON` in the [provider contract](provider-contract.md) encodes it.
 - The activation dependency digest is the SHA-256 of the canonical JSON of an object with `target` (name, UID, serial), `platform` (name, UID, semantics version) and `semanticsDigest`.
@@ -328,7 +328,52 @@ The controller deletes a revision it created once nothing names it. These fields
 - The controller marks its revisions with the label `comet.datumapis.com/managed-by: comet-controller` and never deletes one without it.
 - Revisions have no owner references. Kubernetes would try to delete an owned revision together with its element, even one that is the recovery target of an activation in flight, and [admission](#admission) refuses deletes by the garbage collector. After an element is removed, the controller deletes its revisions by the same rules.
 
-**Staged status is bounded.** `ConfigDeployment.status.staged` carries the change class, the rendered digest, a per-path summary and a redacted diff truncated at 64 KiB. `comet element diff` shows the full diff.
+#### Staging a candidate
+
+While a deployment is on `Shadow` or `Managed`, the agent compares its candidate with the element and sends no `Set`. It does so when the candidate, the element, its platform's declaration or the element's own config changes.
+
+1. The agent reads the owned paths with gNMI `Get`.
+2. The provider compiles the revision. The agent adds an operation for each interface that intent does not name: the unused-port config for an Ethernet port, and a delete for any other interface with config. An interface that exists only as state gets no operation, so it does not change the digest.
+3. The agent refuses a request with a wildcard, an overlap, an `update` or `union_replace`, or a path that is never owned or not owned.
+4. The agent hashes the request. The provider normalizes it and the element's config, and the agent compares the two.
+
+**Digest form.** The rendered digest is the SHA-256, in hex, of canonical JSON: `{"operations":[{"op","path","encoding","value"}]}`, sorted by path. `op` is `replace` or `delete`, and a delete has no `encoding` or `value`. The form does not depend on the protobuf encoding. A change to it invalidates every digest in a promotion.
+
+**What the agent refuses.** A refused candidate has no staged result, and the `Staged` condition names each field, path or interface, the first 20 in full and the rest as a count.
+
+- **Owned config that no operation covers.** The request would leave it in place, so it could never appear in a diff. The condition names the subtree. The provider must render or delete it (see [provider-contract.md](provider-contract.md#owned-paths)), or the `Platform` must not own it.
+- **An interface with no reported type** that intent does not name. The agent cannot tell a port from a logical interface, so it cannot choose between the unused-port config and a delete.
+
+**The result and its generation change together.** One status update writes `status.staged` and `status.observedGeneration`, which is the generation that `staged` was computed for.
+
+| Situation | `staged` | `observedGeneration` | `Staged` condition |
+|---|---|---|---|
+| The candidate is staged | New result | Current | `True` |
+| Source `Baseline`, no candidate, or the candidate is refused | Cleared | Current | `False` |
+| Paused, element not ready, or platform not supported | Unchanged | Unchanged | `False` |
+| No session or subscription, a failed read or provider call, a missing revision, or config that keeps changing | Unchanged | Unchanged | `Unknown`; the agent tries again |
+
+The condition always carries the current generation. So `staged` describes the current candidate and the element as last compared only when `status.observedGeneration` equals `metadata.generation` and `Staged` is `True`. Otherwise it is an earlier result. The agent only reports this. What a release or an enrollment requires of a result is in [Running a release](#running-a-release) and [Enrolling an element](#enrolling-an-element).
+
+**A result stands for the element's current settings.** The agent stages only on a session that was opened with the address, serial and credentials the element has now. It checks this before it reads the element and again after the comparison, along with the element's readiness. If they changed, the result is dropped and the agent waits for a new session.
+
+**Staging needs an `ON_CHANGE` subscription.** The agent subscribes to the owned paths first and reads afterwards, so it sees a change that arrives during the comparison and compares again. An element that keeps changing is compared less and less often, from 1 to 100 seconds apart, and holds up no other element. If an element refuses the subscription, nothing is staged for it and the condition says so. The agent does not fall back to polling, so an element whose software lacks `ON_CHANGE` for an owned path is not supported.
+
+**Reading the diff.** The diff has one line per changed leaf: `+` for a leaf the request adds, `-` for one it removes and `~` for one it changes.
+
+- It shows a value only for a leaf that the request sets. Any other value came from the element and reads `(value withheld)`.
+- It shows a list key if the platform's owned paths or change classes name that key, as for a VLAN or a neighbor. If only the request names the key, the diff shows just the values the request has for it.
+- An interface that the agent deletes is one `-` line for the whole interface, also if its config holds only defaults, plus a line for each leaf that is not a default.
+- `[#=2]` is the second entry of a list whose entries have no key.
+- A leaf at its default, or one that repeats its list entry's key, is no difference.
+
+**Staged status is bounded.** `ConfigDeployment.status.staged` carries the change class, the rendered digest, a per-path summary and a redacted diff.
+
+- The summary has up to 512 paths and 128 KiB, the most disruptive first, each path up to 1024 bytes.
+- The diff has up to 64 KiB, cut at a line, and each value up to 1 KiB.
+- `diffTruncated` is set when anything was cut. The class covers every change, those cut included.
+
+`comet element diff` shows the full diff.
 
 ## Platform providers
 
@@ -572,7 +617,7 @@ sequenceDiagram
 ```
 
 - **Epochs.** A retry of the same revision is a new epoch, and a failed epoch is never retried silently. The agent binds its journal to the deployment UID. A recreated deployment gets `RecoveryConflict` until `spec.rebind` names the old UID. The rebind then binds the journal to the new UID and resets its high-water mark, so the new deployment's epochs start again from zero.
-- **Change class.** The core classifies the staged diff from the provider's declared table, as `NoChange`, `NonDisruptive` (descriptions, policy edits that soft-reconfigure), `SessionReset` (peer ASN, address, auth), `InterfaceFlap` (MTU, LAG membership, IP) or `Disruptive`. Authors see the class before a release is cut. A rollout policy can require releases containing `InterfaceFlap` or worse to name each failure domain explicitly.
+- **Change class.** The core classifies the staged diff from the provider's declared table, as `NoChange`, `NonDisruptive` (descriptions, policy edits that soft-reconfigure), `SessionReset` (peer ASN, address, auth), `InterfaceFlap` (MTU, LAG membership, IP) or `Disruptive`. The longest pattern that matches a changed path decides its class. Of equal matches the more disruptive one counts, and a path that no pattern matches is `Disruptive`. A changed path is at least `NonDisruptive`, even if its pattern says `NoChange`. Authors see the class before a release is cut. A rollout policy can require releases containing `InterfaceFlap` or worse to name each failure domain explicitly.
 - **Health.** Every required peer `ESTABLISHED`, every required interface oper-up, and no change on an owned path other than the one the agent made, all held for `stabilizationSeconds`. A newly added peer is not required until it has been `ESTABLISHED` once, so adding one end of a session does not fail while the other end does not exist yet. These signals come from `Subscribe` streams. The only timers are the stabilization window and the apply timeout.
 - **Recovery** restores a named revision, not a snapshot. Every revision of an element owns the same subtrees, including every interface, and each is replaced wholesale, so applying the recovery revision restores them exactly: a port the failed revision configured returns to the unused-port config, and a logical interface it added is removed. Where a commit-confirmed commit is still pending, the element refuses any other `Set` with `FAILED_PRECONDITION`, so the agent first sends the extension's cancel action, which restores the previous config itself. In every case the agent then reads the owned paths, sends `Set rev-a` only if they differ, and records `Recovered` only once a read matches `rev-a`. A recovery whose read does not match leaves the deployment `Degraded` with reason `RecoveryUnverified`. `revokedPrefixes` carries over from fabric, so a rollback can never re-originate a withdrawn prefix.
 - **Pausing.** `ConfigDeployment.spec.paused` stops staging, new promotions and drift restore for one element. It is the switch an operator uses during hands-on work, set through the element's `Enrollment`. A pause starts nothing new but does not abort the epoch in flight: an epoch the agent has already accepted runs to commit, or rolls back, through the normal health checks, and nothing is cut off mid-`Set`. Unpausing and promoting are separate writes, so a promotion never lands in the same update that lifts a pause. A pause that comes after a release has started, but before it promotes that element, fails the release, because the release can no longer finish as authorized.

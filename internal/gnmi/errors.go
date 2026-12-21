@@ -84,7 +84,9 @@ func (s *Session) rpcError(call string, err error) error {
 }
 
 // scrub removes the username and password from text and bounds it.
-func (c *Config) scrub(text string) string {
+func (c *Config) scrub(text string) string { return bound(c.redact(text)) }
+
+func (c *Config) redact(text string) string {
 	var pairs []string
 	for _, secret := range []string{c.Password, c.Username} {
 		if secret != "" {
@@ -92,7 +94,7 @@ func (c *Config) scrub(text string) string {
 		}
 	}
 
-	return bound(strings.NewReplacer(pairs...).Replace(text))
+	return strings.NewReplacer(pairs...).Replace(text)
 }
 
 // bound cuts text to maxText bytes of printable UTF-8.

@@ -135,9 +135,8 @@ func (r *platformReconciler) platformProvider(_ context.Context, platform *comet
 	return []reconcile.Request{providerRequest(platform.Spec.Provider)}
 }
 
-// publishable returns the declaration that platform names, in the form it is
-// published, or why there is none.
-func publishable(platform *cometv1alpha1.Platform, declarations []*providerv1alpha1.Declaration) (*cometv1alpha1.PlatformDeclaration, error) {
+// declared returns the declaration that platform names, or why there is none.
+func declared(platform *cometv1alpha1.Platform, declarations []*providerv1alpha1.Declaration) (*providerv1alpha1.Declaration, error) {
 	var named []*providerv1alpha1.Declaration
 	for _, d := range declarations {
 		if d.GetName() == platform.Spec.ProviderPlatform {
@@ -154,7 +153,17 @@ func publishable(platform *cometv1alpha1.Platform, declarations []*providerv1alp
 			named[0].GetSemanticsVersion(), platform.Spec.SemanticsVersion)
 	}
 
-	published, err := convertDeclaration(named[0])
+	return named[0], nil
+}
+
+// publishable returns the declaration that platform names, in the form it is
+// published, or why there is none.
+func publishable(platform *cometv1alpha1.Platform, declarations []*providerv1alpha1.Declaration) (*cometv1alpha1.PlatformDeclaration, error) {
+	named, err := declared(platform, declarations)
+	if err != nil {
+		return nil, err
+	}
+	published, err := convertDeclaration(named)
 	if err != nil {
 		return nil, err
 	}

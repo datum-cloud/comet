@@ -546,9 +546,9 @@ func sameStaged(a, b *cometv1alpha1.StagedRevision) bool {
 
 // providerElements maps a provider to the agent's elements whose platform it
 // serves.
-func (r *stagingReconciler) providerElements(ctx context.Context, provider string) []reconcile.Request {
+func (r *networkElementReconciler) providerElements(ctx context.Context, provider string) []reconcile.Request {
 	var platforms cometv1alpha1.PlatformList
-	if err := r.elements.client.List(ctx, &platforms, client.InNamespace(r.elements.namespace)); err != nil {
+	if err := r.client.List(ctx, &platforms, client.InNamespace(r.namespace)); err != nil {
 		log.FromContext(ctx).Error(err, "list platforms for a provider", "provider", provider)
 
 		return nil
@@ -556,7 +556,7 @@ func (r *stagingReconciler) providerElements(ctx context.Context, provider strin
 	var requests []reconcile.Request
 	for i := range platforms.Items {
 		if platforms.Items[i].Spec.Provider == provider {
-			requests = append(requests, r.elements.platformElements(ctx, &platforms.Items[i])...)
+			requests = append(requests, r.platformElements(ctx, &platforms.Items[i])...)
 		}
 	}
 

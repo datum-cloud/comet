@@ -490,9 +490,11 @@ func journalRuleCases() []ruleCase {
 		msgEpochs    = "no journaled epoch is above the high-water mark"
 		msgCommitted = "an epoch committed under the bound deployment is not above the high-water mark"
 		msgForeign   = "one from an earlier deployment is only carried over unchanged"
-		msgDrop      = "a rebind drops the old deployment's epochs"
+		msgDrop      = "a rebind drops the old deployment's epochs and refusal"
 		msgPending   = "a journal is not rebound while an epoch is pending"
-		msgElement   = "networkElementRef is immutable"
+		msgElement   = "networkElementRef changes only in a rebind, and keeps its name"
+		msgRefused   = "a refused epoch is not above the high-water mark"
+		msgRevoked   = "revoked prefixes are prefixes"
 		msgCluster   = "clusterID is immutable"
 		msgHighWater = "the high-water mark falls only when the journal is rebound"
 	)
@@ -537,6 +539,65 @@ func journalRuleCases() []ruleCase {
 			j.Spec.NetworkElementRef.UID = "uid-other"
 
 			return c.Update(ctx, j)
+		}},
+		{name: "journal element UID changes in a rebind", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			j.Spec.NetworkElementRef.UID = "uid-other"
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal element name changes in a rebind", want: msgElement, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			j.Spec.NetworkElementRef.Name = n + "-other"
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal refusal above the high-water mark", want: msgRefused, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(4)
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal refusal at the high-water mark", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(3)
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal rebound with the old refusal", want: msgDrop, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound drops the refusal", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			j.Spec.Refused = nil
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal epoch revokes a prefix", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].RevokedPrefixes = []string{"192.0.2.0/24", "2001:db8::/32"}
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal epoch revokes something not a prefix", want: msgRevoked, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].RevokedPrefixes = []string{"leaf1"}
+
+			return c.Create(ctx, j)
 		}},
 		{name: "journal cluster changes", want: msgCluster, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			j := journal(n)
@@ -966,6 +1027,10 @@ func journalEpoch(element string, epoch int64) v1alpha1.JournalEpoch {
 		Stage:                      v1alpha1.ActivationStageCommitted,
 		UpdatedAt:                  metav1.Now(),
 	}
+}
+
+func journalRefusal(epoch int64) *v1alpha1.JournalRefusal {
+	return &v1alpha1.JournalRefusal{Epoch: epoch, Reason: v1alpha1.DeploymentReasonPromotionRefused, Detail: "refused", RefusedAt: metav1.Now()}
 }
 
 func journalCommit(element string, epoch int64) *v1alpha1.JournalCommit {

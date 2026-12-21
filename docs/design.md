@@ -573,7 +573,7 @@ The agent writes the result to the element's `OutOfBandManagement` condition, an
 
 The agent runs the check once for each session, because a change of the management address ends the session. The result counts only while the element's current settings are the ones the session was opened with: the reach settings in `status.resolved`, the serial, the element's UID and the contents of the Secrets. The controller must also have resolved the current spec. Until then the agent reports `OutOfBandManagement` and `PlatformSupported` as `Unknown` with reason `CheckPending`.
 
-Two cases can leave `Ready` true for longer than the check allows. After a binding changes the address, the earlier result counts until the agent's next write, because the controller writes the new address and `Ready` together. An address that moves in band without ending the session keeps its earlier result. [#52](https://github.com/datum-cloud/comet/issues/52), which is not built yet, repeats the check on the live session before each activation, so that neither case reaches a `Set`.
+Two cases can leave `Ready` true for longer than the check allows. After a binding changes the address, the earlier result counts until the agent's next write, because the controller writes the new address and `Ready` together. An address that moves in band without ending the session keeps its earlier result. The agent therefore repeats the check on the live session before it accepts each epoch (see [Accepting an epoch](#accepting-an-epoch)), so that neither case reaches a `Set`.
 
 A failed read is retried. At most 16 elements are checked at once, for at most 30 seconds each, so a slow element does not hold up the others.
 
@@ -621,6 +621,39 @@ sequenceDiagram
 - **Health.** Every required peer `ESTABLISHED`, every required interface oper-up, and no change on an owned path other than the one the agent made, all held for `stabilizationSeconds`. A newly added peer is not required until it has been `ESTABLISHED` once, so adding one end of a session does not fail while the other end does not exist yet. These signals come from `Subscribe` streams. The only timers are the stabilization window and the apply timeout.
 - **Recovery** restores a named revision, not a snapshot. Every revision of an element owns the same subtrees, including every interface, and each is replaced wholesale, so applying the recovery revision restores them exactly: a port the failed revision configured returns to the unused-port config, and a logical interface it added is removed. Where a commit-confirmed commit is still pending, the element refuses any other `Set` with `FAILED_PRECONDITION`, so the agent first sends the extension's cancel action, which restores the previous config itself. In every case the agent then reads the owned paths, sends `Set rev-a` only if they differ, and records `Recovered` only once a read matches `rev-a`. A recovery whose read does not match leaves the deployment `Degraded` with reason `RecoveryUnverified`. `revokedPrefixes` carries over from fabric, so a rollback can never re-originate a withdrawn prefix.
 - **Pausing.** `ConfigDeployment.spec.paused` stops staging, new promotions and drift restore for one element. It is the switch an operator uses during hands-on work, set through the element's `Enrollment`. A pause starts nothing new but does not abort the epoch in flight: an epoch the agent has already accepted runs to commit, or rolls back, through the normal health checks, and nothing is cut off mid-`Set`. Unpausing and promoting are separate writes, so a promotion never lands in the same update that lifts a pause. A pause that comes after a release has started, but before it promotes that element, fails the release, because the release can no longer finish as authorized.
+
+### Accepting an epoch
+
+The agent decides on each deployment's active epoch before it sends anything, and reports the answer in the `Accepted` condition, whose `observedGeneration` is the generation it decided for. An epoch it accepts goes to the `Applier`, once. Until comet-agent has an `Applier`, it reports `ActivationNotSupported` for every promoted deployment and does nothing else.
+
+**The journal comes first.** One `ActivationJournal` per element, named after it and bound to a deployment UID and the cluster ID, the UID of the `kube-system` namespace.
+
+- With no journal, the agent creates one only for a deployment at epoch zero. A promoted deployment gets `JournalMissing` and waits for adoption, because an empty journal would accept a spent epoch again.
+- A journal bound to another cluster, or to another deployment UID that `spec.rebind` does not name, gives `RecoveryConflict=True`. A rebind is one write: it binds the new UID and the element the deployment names, resets `highWater`, and drops `epochs` and `refused`, and it carries `committed` over. While an epoch of the old deployment is pending, the agent writes nothing and says so in `RecoveryConflict`.
+- An epoch the journal holds is accepted, whatever its stage, and nothing is checked or applied again. So a pause does not stop it, and after a restart a committed or recovered epoch still reads as accepted.
+
+**Then the checks.** In this order, the first that fails decides:
+
+| Reason | Final | Meaning |
+|---|---|---|
+| `WaitingForPromotion` | no | Epoch zero |
+| `PromotionRefused`, `DigestMismatch` | yes | The journal's `refused` record for this epoch, reported again |
+| `EpochSpent` | no | At or below `highWater` with no record, such as after an adoption |
+| `EpochPending` | no | An earlier epoch has no outcome yet |
+| `NotManaged`, `Paused` | no | The source is not `Managed`, or the deployment is paused |
+| `PromotionRefused` | yes | At or below `spec.managedFromEpoch` |
+| `PromotionRefused` | yes | The authorization, read from the API server, is missing, has another UID, is a `DriftRestore`, or does not list this deployment's name and UID with the promoted revision and digest |
+| `DigestMismatch`, `PromotionRefused` | yes | The revision has another digest, or was made for another element UID or serial |
+| `RevisionNotFound`, `RevisionMismatch`, `ElementNotReady`, `PlatformNotSupported`, `NoSession`, `ProviderUnavailable`, `ReadFailed`, `CompileRefused`, `RequestRefused` | no | What staging reports for the same cause |
+| `DigestMismatch` | yes | The revision, rendered for the element as it is now with the same `render.Render` as staging, has another rendered digest than the promotion |
+| `InBandManagement` | no | The out-of-band check, repeated on the live session, fails |
+
+- **Final means never.** Before it reports `PromotionRefused` or `DigestMismatch`, the agent raises `highWater` to the epoch and records `refused` in the same journal write, so the epoch can never be accepted later. Every other reason can pass and leaves `highWater` alone. A missing authorization is final only after a read from the API server, not from a cache, finds none.
+- **A return under the same release.** A failure domain that rolls back (see [Failure domains](#failure-domains-one-at-a-time-all-or-nothing)) promotes a member's previous revision under the release that replaced it. The agent accepts that only from the journal's committed entry: an epoch of this deployment, committed since it last moved to `Managed`, under the same authorization, whose revision the release names and whose recovery target is the promoted revision.
+- **Two passes.** The agent reads the deployment, the authorization and the element from the API server before it reads the element over gNMI, renders and checks management, and again after. If either changed, or the session did, it starts over.
+- **One writer.** `Accepted` is an update of the journal as the agent read it, with `highWater` at the epoch, the epoch's revision, digests, authorization, recovery target and its own `revokedPrefixes`. Of two agents that check one epoch, the second update fails and that agent applies nothing.
+
+**What the deployment's status shows.** `boundDeploymentUID`, `clusterID`, `journalHighWater` and `epochs` come from the journal, the last two only while it is bound to this deployment. The `applied` fields come only from a commit recorded under this deployment's UID, so after a rebind they stay empty until the first commit, also when the carried commit has the same epoch number. The agent does not write `effectiveSource` yet.
 
 ### Running a release
 
@@ -696,6 +729,8 @@ Every enrollment step and every pause is therefore a reviewed change in the depl
 - **A rebind resets the journal's epochs.** Epochs count per deployment UID. When a recreated deployment's `spec.rebind` names the old UID, the agent binds the journal to the new UID, resets its high-water mark and drops its epoch entries in one write. The new deployment starts at epoch zero, and its first promotion is epoch one. The journal's schema allows the high-water mark to fall only in a write that changes the bound UID.
 - **A rebind keeps the committed revision.** The `committed` entry records the deployment UID it was committed under. The rebind carries it over unchanged, so adoption, drift comparison and restore, and repairs still have a revision to compare with. The high-water rule applies to it only while its UID is the bound one, and the schema refuses a new or changed entry under any other UID. The first commit under the new deployment replaces it.
 - **A pending epoch is finished before the rebind.** If the last epoch was still `Accepted`, `Applied` or `ApplyFailed`, the agent first completes its recovery from the journal and records `Recovered` or `Degraded` under the old UID. The schema refuses a rebind until then, so a recovery target is never lost.
+- **A refusal is journaled.** `spec.refused` holds the last epoch refused for good, its reason and detail, written with `highWater` at that epoch, so the agent reports the same refusal after a restart. An epoch at or below `highWater` with no entry and no record was spent elsewhere, and is not reported as refused.
+- **Each epoch keeps its own revoked prefixes.** A journal entry records the `revokedPrefixes` of the promotion it ran under. A later promotion can name fewer, because a reviewed release may drop one. Recovering an epoch restores no revision that originates a prefix in the entry's list or in the deployment's current list.
 - **Who guards against replay after a rebind.** The schema does not tie a change of the bound UID to an actual `spec.rebind`. `ReleaseTarget.deploymentUID` pins each authorization to one deployment UID, and the rollout manager, before it promotes, and the agent, before it applies or rebinds, own that check.
 - **One writer per epoch.** The agent writes the `Accepted` stage with an optimistic-concurrency update before it sends a `Set`, so two agent replicas can never both act on one epoch.
 - **Why the journal is in the API.** Fabric-router keeps its journal on the node's disk because FRR must restore its config at boot without the API. A network element keeps its own committed config across reboots, so the agent has no offline-boot duty. The cost is that the agent cannot start an activation while the API is down, which loses nothing, since promotions come from the API.

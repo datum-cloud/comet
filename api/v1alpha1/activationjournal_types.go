@@ -38,20 +38,23 @@ type ActivationJournal struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.epochs) || self.epochs.all(e, e.epoch <= self.highWater)",message="no journaled epoch is above the high-water mark"
 // +kubebuilder:validation:XValidation:rule="!has(self.committed) || self.committed.deploymentUID != self.deploymentUID || self.committed.epoch <= self.highWater",message="an epoch committed under the bound deployment is not above the high-water mark"
 // +kubebuilder:validation:XValidation:rule="!has(self.committed) || self.committed.deploymentUID == self.deploymentUID || (oldSelf.hasValue() && has(oldSelf.value().committed) && self.committed == oldSelf.value().committed)",message="a commit is recorded under the bound deployment; one from an earlier deployment is only carried over unchanged",optionalOldSelf=true
-// +kubebuilder:validation:XValidation:rule="self.networkElementRef == oldSelf.networkElementRef",message="networkElementRef is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.refused) || self.refused.epoch <= self.highWater",message="a refused epoch is not above the high-water mark"
+// +kubebuilder:validation:XValidation:rule="self.networkElementRef == oldSelf.networkElementRef || (self.deploymentUID != oldSelf.deploymentUID && self.networkElementRef.name == oldSelf.networkElementRef.name)",message="networkElementRef changes only in a rebind, and keeps its name"
 // +kubebuilder:validation:XValidation:rule="self.clusterID == oldSelf.clusterID",message="clusterID is immutable"
 // +kubebuilder:validation:XValidation:rule="self.highWater >= oldSelf.highWater || self.deploymentUID != oldSelf.deploymentUID",message="the high-water mark falls only when the journal is rebound to a new deployment UID"
-// +kubebuilder:validation:XValidation:rule="self.deploymentUID == oldSelf.deploymentUID || !has(self.epochs) || size(self.epochs) == 0",message="a rebind drops the old deployment's epochs"
+// +kubebuilder:validation:XValidation:rule="self.deploymentUID == oldSelf.deploymentUID || ((!has(self.epochs) || size(self.epochs) == 0) && !has(self.refused))",message="a rebind drops the old deployment's epochs and refusal"
 // +kubebuilder:validation:XValidation:rule="self.deploymentUID == oldSelf.deploymentUID || !has(oldSelf.epochs) || oldSelf.epochs.all(e, !(e.stage in ['Accepted', 'Applied', 'ApplyFailed']))",message="a journal is not rebound while an epoch is pending; record its outcome first"
 type ActivationJournalSpec struct {
 	// NetworkElementRef is the element this journal records, by name and
-	// UID.
+	// UID. Its UID changes only in a rebind, to the element the new
+	// deployment names, because a recreated deployment can belong to a
+	// recreated element.
 	NetworkElementRef ObjectIdentity `json:"networkElementRef"`
 
 	// DeploymentUID is the ConfigDeployment UID the journal is bound to. It
 	// changes only when the deployment's spec.rebind names this UID. In the
-	// same write the agent resets highWater, drops epochs and carries
-	// committed over unchanged.
+	// same write the agent resets highWater, drops epochs and refused, and
+	// carries committed over unchanged.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=36
 	DeploymentUID string `json:"deploymentUID"`
@@ -61,12 +64,26 @@ type ActivationJournalSpec struct {
 	// +kubebuilder:validation:MaxLength=36
 	ClusterID string `json:"clusterID"`
 
-	// HighWater is the highest epoch the journal accepted for
-	// deploymentUID. It falls only in the write that rebinds the journal to
-	// a new deployment UID.
+	// HighWater is the highest epoch of deploymentUID that the agent
+	// accepted or refused for good. The agent accepts no epoch at or below
+	// it. It falls only in the write that rebinds the journal to a new
+	// deployment UID.
+	//
+	// The agent raises it to an epoch before it reports that epoch refused
+	// with reason PromotionRefused or DigestMismatch, in the same write that
+	// records refused, so a refused epoch can never be accepted later. A
+	// refusal that can pass, such as a pause, leaves it as it is.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=9007199254740991
 	HighWater int64 `json:"highWater"`
+
+	// Refused is the last epoch of deploymentUID that the agent refused for
+	// good, so that it reports the same reason after a restart. An epoch at
+	// or below highWater with neither an entry in epochs nor this record was
+	// spent elsewhere, such as by an adoption, and is not reported as
+	// refused.
+	// +optional
+	Refused *JournalRefusal `json:"refused,omitempty"`
 
 	// Committed is the last epoch committed on the element: the revision
 	// the agent compares the element with after a restart or a drift. A
@@ -141,6 +158,17 @@ type JournalEpoch struct {
 	// +kubebuilder:validation:MaxLength=253
 	RecoveryTarget string `json:"recoveryTarget,omitempty"`
 
+	// RevokedPrefixes are the prefixes the epoch's promotion revoked. A
+	// recovery of the epoch restores no revision that originates one of
+	// them, or one that the deployment's current spec revokes. The list is
+	// the promotion's own: a later one can name fewer.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=43
+	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="revoked prefixes are prefixes"
+	RevokedPrefixes []string `json:"revokedPrefixes,omitempty"`
+
 	// Stage is the epoch's last journaled stage.
 	Stage ActivationStage `json:"stage"`
 
@@ -151,6 +179,25 @@ type JournalEpoch struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
 	Detail string `json:"detail,omitempty"`
+}
+
+// JournalRefusal is an epoch the agent refused for good.
+type JournalRefusal struct {
+	// +kubebuilder:validation:Minimum=1
+	Epoch int64 `json:"epoch"`
+
+	// Reason is the Accepted condition's reason: PromotionRefused or
+	// DigestMismatch.
+	// +kubebuilder:validation:Enum=PromotionRefused;DigestMismatch
+	Reason string `json:"reason"`
+
+	// Detail says why.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Detail string `json:"detail,omitempty"`
+
+	// RefusedAt is when the agent refused it.
+	RefusedAt metav1.Time `json:"refusedAt"`
 }
 
 // ActivationJournalList is a list of ActivationJournal resources.

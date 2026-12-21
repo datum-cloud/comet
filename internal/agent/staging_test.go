@@ -160,6 +160,15 @@ type stagingEnv struct {
 
 func newStagingEnv(t *testing.T) *stagingEnv {
 	t.Helper()
+
+	return newAgentsEnv(t, activationConfig{})
+}
+
+// newAgentsEnv is newStagingEnv with one agent for each activation config.
+// Each agent holds its own sessions, so all of them reach each element. The
+// env's sessions and secrets are the first agent's.
+func newAgentsEnv(t *testing.T, agents ...activationConfig) *stagingEnv {
+	t.Helper()
 	env := testenv.Start(t)
 	createNamespace(t, env)
 	watcher, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme})
@@ -175,16 +184,26 @@ func newStagingEnv(t *testing.T) *stagingEnv {
 	}
 	net := newProviderNet(t)
 	net.serveProvider(t, "provider-reference", "", e.provider)
-	mgr, err := ctrl.NewManager(asAgent(t, env).Config, ctrl.Options{
-		Scheme:     env.Scheme,
-		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
-	})
-	if err != nil {
-		t.Fatal(err)
+	agent := asAgent(t, env)
+	for i, activation := range agents {
+		mgr, err := ctrl.NewManager(agent.Config, ctrl.Options{
+			Scheme:     env.Scheme,
+			Metrics:    metricsserver.Options{BindAddress: "0"},
+			Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run ctrl.Manager = mgr
+		sessions := e.sessions
+		if i == 0 {
+			e.secrets = &changingSecrets{Manager: mgr, Reader: mgr.GetAPIReader()}
+			run = e.secrets
+		} else {
+			sessions = newSessions(clock.RealClock{})
+		}
+		runAgentWith(t, run, sessions, net.providers(clock.RealClock{}), activation, false)
 	}
-	e.secrets = &changingSecrets{Manager: mgr, Reader: mgr.GetAPIReader()}
-	runAgent(t, e.secrets, e.sessions, net.providers(clock.RealClock{}), false)
 
 	return e
 }
@@ -199,8 +218,15 @@ type stagingFixture struct {
 // interfaces.
 func (e *stagingEnv) element(t *testing.T, name, osVersion string, interfaces ...string) *stagingFixture {
 	t.Helper()
+
+	return e.elementWith(t, name, osVersion, interfaces, nil)
+}
+
+// elementWith is element with network instances too.
+func (e *stagingEnv) elementWith(t *testing.T, name, osVersion string, interfaces, instances []string) *stagingFixture {
+	t.Helper()
 	f := &stagingFixture{fixture: newFixture(t, e.Env, e.sessions, name), env: e}
-	f.config, f.osVersion = elementConfig(interfaces, nil), osVersion
+	f.config, f.osVersion = elementConfig(interfaces, instances), osVersion
 	f.startTarget(t, testSerial)
 	f.createSecret(t, f.secretData(t, f.ca))
 	resolved := f.resolved(t)

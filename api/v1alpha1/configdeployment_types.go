@@ -35,6 +35,43 @@ const (
 	DeploymentReasonPaused              = "Paused"
 )
 
+// Reasons of the Accepted condition, with WaitingForPromotion, Paused,
+// InBandManagement, RecoveryConflict and the Staged reasons for the element,
+// the revision and the provider above. The condition's observedGeneration is
+// the generation it describes.
+//
+// PromotionRefused and DigestMismatch are final: the agent has raised its
+// journal's high-water mark to the epoch first, so it never accepts that
+// epoch. Every other reason can pass.
+const (
+	// DeploymentReasonAccepted means the journal holds the active epoch, which
+	// the agent accepted.
+	DeploymentReasonAccepted = "Accepted"
+
+	// DeploymentReasonActivationNotSupported means this agent cannot apply a
+	// revision, so it accepts no epoch.
+	DeploymentReasonActivationNotSupported = "ActivationNotSupported"
+
+	// DeploymentReasonNotManaged means the source is not Managed.
+	DeploymentReasonNotManaged = "NotManaged"
+
+	// DeploymentReasonJournalMissing means the element has no journal and the
+	// deployment has been promoted, so an empty journal could accept a spent
+	// epoch again. The element waits for adoption.
+	DeploymentReasonJournalMissing = "JournalMissing"
+
+	// DeploymentReasonEpochSpent means the epoch is at or below the journal's
+	// high-water mark with no record of it, such as after an adoption.
+	DeploymentReasonEpochSpent = "EpochSpent"
+
+	// DeploymentReasonEpochPending means an earlier epoch has no outcome yet.
+	DeploymentReasonEpochPending = "EpochPending"
+)
+
+// DeploymentReasonJournalBound is the reason of RecoveryConflict=False: the
+// journal is bound to this deployment and this cluster.
+const DeploymentReasonJournalBound = "JournalBound"
+
 // Reasons of the Staged condition, with DeploymentReasonPaused above. The
 // condition's observedGeneration is the generation it describes.
 const (
@@ -354,7 +391,10 @@ type ConfigDeploymentStatus struct {
 	// +optional
 	Drift *DriftReport `json:"drift,omitempty"`
 
-	// AppliedEpoch is the last epoch the agent committed.
+	// AppliedEpoch is the last epoch the agent committed. The applied fields
+	// come only from a commit recorded under the deployment UID the journal
+	// is bound to, and are empty after a rebind until the first commit
+	// under this deployment.
 	// +optional
 	AppliedEpoch int64 `json:"appliedEpoch,omitempty"`
 
@@ -373,8 +413,8 @@ type ConfigDeploymentStatus struct {
 	// +kubebuilder:validation:Pattern=`^([0-9a-f]{64})?$`
 	AppliedRenderedDigest string `json:"appliedRenderedDigest,omitempty"`
 
-	// JournalHighWater is the highest epoch the agent's journal accepted
-	// for this deployment UID.
+	// JournalHighWater is the journal's highWater while it is bound to this
+	// deployment UID: the highest epoch accepted or refused for good.
 	// +optional
 	JournalHighWater int64 `json:"journalHighWater,omitempty"`
 
@@ -463,7 +503,9 @@ type StagedRevision struct {
 	// +optional
 	DiffTruncated bool `json:"diffTruncated,omitempty"`
 
-	// ValidatedAt is when the agent staged it.
+	// ValidatedAt is when the agent first staged this result. A later
+	// comparison that gives the same result keeps the time, so it does not
+	// tell how recent the last comparison is.
 	ValidatedAt metav1.Time `json:"validatedAt"`
 }
 

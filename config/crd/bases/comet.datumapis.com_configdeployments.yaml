@@ -446,7 +446,11 @@ spec:
                 pattern: ^([0-9a-f]{64})?$
                 type: string
               appliedEpoch:
-                description: AppliedEpoch is the last epoch the agent committed.
+                description: |-
+                  AppliedEpoch is the last epoch the agent committed. The applied fields
+                  come only from a commit recorded under the deployment UID the journal
+                  is bound to, and are empty after a rebind until the first commit
+                  under this deployment.
                 format: int64
                 type: integer
               appliedRenderedDigest:
@@ -618,8 +622,8 @@ spec:
                 type: string
               journalHighWater:
                 description: |-
-                  JournalHighWater is the highest epoch the agent's journal accepted
-                  for this deployment UID.
+                  JournalHighWater is the journal's highWater while it is bound to this
+                  deployment UID: the highest epoch accepted or refused for good.
                 format: int64
                 type: integer
               observedGeneration:
@@ -701,7 +705,10 @@ spec:
                     minLength: 1
                     type: string
                   validatedAt:
-                    description: ValidatedAt is when the agent staged it.
+                    description: |-
+                      ValidatedAt is when the agent first staged this result. A later
+                      comparison that gives the same result keeps the time, so it does not
+                      tell how recent the last comparison is.
                     format: date-time
                     type: string
                 required:

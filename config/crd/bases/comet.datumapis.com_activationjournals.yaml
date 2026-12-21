@@ -117,8 +117,8 @@ spec:
                 description: |-
                   DeploymentUID is the ConfigDeployment UID the journal is bound to. It
                   changes only when the deployment's spec.rebind names this UID. In the
-                  same write the agent resets highWater, drops epochs and carries
-                  committed over unchanged.
+                  same write the agent resets highWater, drops epochs and refused, and
+                  carries committed over unchanged.
                 maxLength: 36
                 minLength: 1
                 type: string
@@ -175,6 +175,21 @@ spec:
                       maxLength: 253
                       minLength: 1
                       type: string
+                    revokedPrefixes:
+                      description: |-
+                        RevokedPrefixes are the prefixes the epoch's promotion revoked. A
+                        recovery of the epoch restores no revision that originates one of
+                        them, or one that the deployment's current spec revokes. The list is
+                        the promotion's own: a later one can name fewer.
+                      items:
+                        maxLength: 43
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: set
+                      x-kubernetes-validations:
+                      - message: revoked prefixes are prefixes
+                        rule: self.all(p, isCIDR(p))
                     stage:
                       description: Stage is the epoch's last journaled stage.
                       enum:
@@ -203,9 +218,15 @@ spec:
                 x-kubernetes-list-type: map
               highWater:
                 description: |-
-                  HighWater is the highest epoch the journal accepted for
-                  deploymentUID. It falls only in the write that rebinds the journal to
-                  a new deployment UID.
+                  HighWater is the highest epoch of deploymentUID that the agent
+                  accepted or refused for good. The agent accepts no epoch at or below
+                  it. It falls only in the write that rebinds the journal to a new
+                  deployment UID.
+
+                  The agent raises it to an epoch before it reports that epoch refused
+                  with reason PromotionRefused or DigestMismatch, in the same write that
+                  records refused, so a refused epoch can never be accepted later. A
+                  refusal that can pass, such as a pause, leaves it as it is.
                 format: int64
                 maximum: 9007199254740991
                 minimum: 0
@@ -213,7 +234,9 @@ spec:
               networkElementRef:
                 description: |-
                   NetworkElementRef is the element this journal records, by name and
-                  UID.
+                  UID. Its UID changes only in a rebind, to the element the new
+                  deployment names, because a recreated deployment can belong to a
+                  recreated element.
                 properties:
                   name:
                     description: Name is the object's name.
@@ -228,6 +251,39 @@ spec:
                 required:
                 - name
                 - uid
+                type: object
+              refused:
+                description: |-
+                  Refused is the last epoch of deploymentUID that the agent refused for
+                  good, so that it reports the same reason after a restart. An epoch at
+                  or below highWater with neither an entry in epochs nor this record was
+                  spent elsewhere, such as by an adoption, and is not reported as
+                  refused.
+                properties:
+                  detail:
+                    description: Detail says why.
+                    maxLength: 1024
+                    type: string
+                  epoch:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  reason:
+                    description: |-
+                      Reason is the Accepted condition's reason: PromotionRefused or
+                      DigestMismatch.
+                    enum:
+                    - PromotionRefused
+                    - DigestMismatch
+                    type: string
+                  refusedAt:
+                    description: RefusedAt is when the agent refused it.
+                    format: date-time
+                    type: string
+                required:
+                - epoch
+                - reason
+                - refusedAt
                 type: object
             required:
             - clusterID
@@ -248,16 +304,19 @@ spec:
               rule: '!has(self.committed) || self.committed.deploymentUID == self.deploymentUID
                 || (oldSelf.hasValue() && has(oldSelf.value().committed) && self.committed
                 == oldSelf.value().committed)'
-            - message: networkElementRef is immutable
-              rule: self.networkElementRef == oldSelf.networkElementRef
+            - message: a refused epoch is not above the high-water mark
+              rule: '!has(self.refused) || self.refused.epoch <= self.highWater'
+            - message: networkElementRef changes only in a rebind, and keeps its name
+              rule: self.networkElementRef == oldSelf.networkElementRef || (self.deploymentUID
+                != oldSelf.deploymentUID && self.networkElementRef.name == oldSelf.networkElementRef.name)
             - message: clusterID is immutable
               rule: self.clusterID == oldSelf.clusterID
             - message: the high-water mark falls only when the journal is rebound
                 to a new deployment UID
               rule: self.highWater >= oldSelf.highWater || self.deploymentUID != oldSelf.deploymentUID
-            - message: a rebind drops the old deployment's epochs
-              rule: self.deploymentUID == oldSelf.deploymentUID || !has(self.epochs)
-                || size(self.epochs) == 0
+            - message: a rebind drops the old deployment's epochs and refusal
+              rule: self.deploymentUID == oldSelf.deploymentUID || ((!has(self.epochs)
+                || size(self.epochs) == 0) && !has(self.refused))
             - message: a journal is not rebound while an epoch is pending; record
                 its outcome first
               rule: self.deploymentUID == oldSelf.deploymentUID || !has(oldSelf.epochs)

@@ -43,17 +43,23 @@ func TestNetworkElementReconciler(t *testing.T) {
 func (f *fixture) element(t *testing.T, mutate func(*cometv1alpha1.NetworkElement)) *cometv1alpha1.NetworkElement {
 	t.Helper()
 	e := f.uncheckedElement(t, mutate)
-	f.setOutOfBand(t, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
+	f.setOutOfBandOf(t, e.Name, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
 
 	return e
 }
 
-// setOutOfBand writes the OutOfBandManagement condition as the agent does.
+// setOutOfBand writes element-1's OutOfBandManagement condition as the agent
+// does.
 func (f *fixture) setOutOfBand(t *testing.T, status metav1.ConditionStatus, reason, message string) {
+	t.Helper()
+	f.setOutOfBandOf(t, "element-1", status, reason, message)
+}
+
+func (f *fixture) setOutOfBandOf(t *testing.T, element string, status metav1.ConditionStatus, reason, message string) {
 	t.Helper()
 	eventually(t, func() error {
 		var e cometv1alpha1.NetworkElement
-		if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: "element-1"}, &e); err != nil {
+		if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: element}, &e); err != nil {
 			return err
 		}
 		before := e.DeepCopy()

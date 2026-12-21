@@ -25,7 +25,10 @@ const (
 )
 
 // RolloutPolicy sets how the rollout manager promotes and observes the
-// elements whose Enrollment names it.
+// elements whose Enrollment names it. maxUnavailable and the health
+// settings act per site and per failure domain, so every enrolled element
+// in one failure domain must name the same policy; a domain whose elements
+// disagree reports PolicyConflict on their Enrollments and does not start.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=rpol,categories=comet

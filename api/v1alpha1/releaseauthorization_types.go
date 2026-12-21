@@ -12,6 +12,7 @@ import (
 // ReleaseType is what a release authorizes.
 //
 // +kubebuilder:validation:Enum=Release;EmergencyWithdrawal;DriftRestore
+// +kubebuilder:validation:MaxLength=32
 type ReleaseType string
 
 const (
@@ -34,6 +35,7 @@ const (
 // ReleasePhase is a release's progress.
 //
 // +kubebuilder:validation:Enum=Pending;Started;Completed;Failed;Cancelled;Unknown
+// +kubebuilder:validation:MaxLength=32
 type ReleasePhase string
 
 const (
@@ -73,6 +75,8 @@ const (
 // +kubebuilder:printcolumn:name="PHASE",type="string",JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:validation:XValidation:rule="self.spec.type != 'DriftRestore' || !has(self.status) || !has(self.status.phase) || self.status.phase != 'Completed'",message="a DriftRestore authorization never completes"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.phase) || (has(self.status) && has(self.status.phase))",message="a release's status cannot be cleared once it has a phase"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.recoveryVerified) || !oldSelf.status.recoveryVerified || (has(self.status) && has(self.status.recoveryVerified) && self.status.recoveryVerified)",message="verified recovery stays verified"
 type ReleaseAuthorization struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -203,7 +207,6 @@ type DeploymentSelector struct {
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.phase) || !(self.phase in ['Started', 'Completed', 'Failed']) || has(self.startedAt)",message="a started release records when it started"
 // +kubebuilder:validation:XValidation:rule="!has(self.recoveryVerified) || !self.recoveryVerified || (has(self.phase) && self.phase == 'Failed')",message="only a failed release verifies recovery"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.recoveryVerified) || !oldSelf.recoveryVerified || (has(self.recoveryVerified) && self.recoveryVerified)",message="verified recovery stays verified"
 // +kubebuilder:validation:XValidation:rule="oldSelf.?phase.orValue('None') == 'None' ? (!has(self.phase) || self.phase in ['Pending', 'Started']) : (has(self.phase) && (self.phase == oldSelf.?phase.orValue('None') || (oldSelf.?phase.orValue('None') == 'Pending' && self.phase in ['Started', 'Cancelled']) || (oldSelf.?phase.orValue('None') == 'Started' && self.phase in ['Completed', 'Failed', 'Unknown']) || (oldSelf.?phase.orValue('None') == 'Unknown' && self.phase in ['Started', 'Completed', 'Failed'])))",message="a release moves only forward: Pending to Started or Cancelled, Started to Completed, Failed or Unknown, Unknown to a known phase",optionalOldSelf=true
 type ReleaseAuthorizationStatus struct {
 	// Phase is the release's progress. A release is outstanding while

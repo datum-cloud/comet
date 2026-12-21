@@ -142,6 +142,7 @@ There are 19 kinds and one reserved name. None of their names or short names is 
 
 - Each value maps to exactly one requesting identity: `deployment-repo` to the Flux ServiceAccount that applies the deployment repo, `fleet-sync` to the Fleet sync's credential, `comet-galactic` to that module's ServiceAccount, and `comet-controller` and `comet-agent` to their own.
 - Admission refuses a create whose label does not match the requester, an update or delete from any other identity, and any change to the label itself.
+- **Status is the exception.** A write to `status`, or to any other subresource, comes from the identity the API table names for status, which may differ from the label's owner. The agent writes `ConfigDeployment` status, and the controller writes `Enrollment` and `ReleaseAuthorization` status. Admission enforces that per kind, and that identity cannot change the spec or the label.
 
 So an authored object and one written by the Fleet sync or by `comet-galactic` never overwrite each other, and no writer can claim another's label.
 
@@ -457,11 +458,11 @@ sequenceDiagram
   end
 ```
 
-- **Epochs.** A retry of the same revision is a new epoch, and a failed epoch is never retried silently. The agent binds its journal to the deployment UID. A recreated deployment gets `RecoveryConflict` until `spec.rebind` names the old UID.
+- **Epochs.** A retry of the same revision is a new epoch, and a failed epoch is never retried silently. The agent binds its journal to the deployment UID. A recreated deployment gets `RecoveryConflict` until `spec.rebind` names the old UID. The rebind then binds the journal to the new UID and resets its high-water mark, so the new deployment's epochs start again from zero.
 - **Change class.** The core classifies the staged diff from the provider's declared table, as `NoChange`, `NonDisruptive` (descriptions, policy edits that soft-reconfigure), `SessionReset` (peer ASN, address, auth), `InterfaceFlap` (MTU, LAG membership, IP) or `Disruptive`. Authors see the class before a release is cut. A rollout policy can require releases containing `InterfaceFlap` or worse to name each failure domain explicitly.
 - **Health.** Every required peer `ESTABLISHED`, every required interface oper-up, and no change on an owned path other than the one the agent made, all held for `stabilizationSeconds`. A newly added peer is not required until it has been `ESTABLISHED` once, so adding one end of a session does not fail while the other end does not exist yet. These signals come from `Subscribe` streams. The only timers are the stabilization window and the apply timeout.
 - **Recovery** restores a named revision, not a snapshot. Every revision of an element owns the same subtrees, including every interface, and each is replaced wholesale, so applying the recovery revision restores them exactly: a port the failed revision configured returns to the unused-port config, and a logical interface it added is removed. Where a commit-confirmed commit is still pending, the element refuses any other `Set` with `FAILED_PRECONDITION`, so the agent first sends the extension's cancel action, which restores the previous config itself. In every case the agent then reads the owned paths, sends `Set rev-a` only if they differ, and records `Recovered` only once a read matches `rev-a`. A recovery whose read does not match leaves the deployment `Degraded` with reason `RecoveryUnverified`. `revokedPrefixes` carries over from fabric, so a rollback can never re-originate a withdrawn prefix.
-- **Pausing.** `ConfigDeployment.spec.paused` stops staging, activation and drift restore for one element. It is the switch an operator uses during hands-on work, set through the element's `Enrollment`.
+- **Pausing.** `ConfigDeployment.spec.paused` stops staging, new promotions and drift restore for one element. It is the switch an operator uses during hands-on work, set through the element's `Enrollment`. A pause starts nothing new but does not abort the epoch in flight: an epoch the agent has already accepted runs to commit, or rolls back, through the normal health checks, and nothing is cut off mid-`Set`. Unpausing and promoting are separate writes, so a promotion never lands in the same update that lifts a pause.
 
 ### Failure domains: one at a time, all or nothing
 
@@ -479,6 +480,7 @@ A failure domain is a set of elements that back each other up. A ToR pair is one
 - **Outcome.** `ReleaseAuthorization.status.domains[]` records each domain as `Pending`, `InProgress`, `Complete`, `RolledBack` or `Split`. A domain is `Complete` only when every member has committed the new revision.
 - **The limit of "atomic".** Members change in sequence, so the domain runs mixed revisions while it is in progress. That is intended. And a return can itself fail. The domain is then `Split`, the release stops for every remaining domain, an alert fires, and a person decides. comet does not retry a failed return on its own.
 - **Between domains.** `RolloutPolicy.maxUnavailable` counts domains in progress at one site, and defaults to 1.
+- **One policy per domain.** Each `Enrollment` names its element's `RolloutPolicy`, but `maxUnavailable` and the health settings act per site and per failure domain. Every enrolled element in a failure domain must therefore name the same policy. If they differ, the controller sets `Ready=False` with reason `PolicyConflict` on the domain's `Enrollment`s, and the rollout manager does not start that domain. This spans objects, so the controller enforces it, not the schema.
 
 An element with no partner is a domain of one, and behaves as before.
 
@@ -504,7 +506,7 @@ The way back is to set `source: Baseline` with a `sourceHandoff` naming the base
 
 **Who enrolls an element.** The operator's intent and the rollout manager's promotions live on separate objects, so each object keeps one `managed-by` writer:
 
-- **`Enrollment`**, one per element and named after it, is written by the deployment repo. Its spec holds `source`, `sourceHandoff`, `paused`, `rebind` and `rolloutPolicyRef`. The controller writes its status.
+- **`Enrollment`**, one per element and named after it, is written by the deployment repo. Its spec holds `source`, `sourceHandoff`, `paused`, `rebind` and `rolloutPolicyRef`. The controller writes its status. Every enrolled element in one failure domain must name the same `rolloutPolicyRef`, or the domain reports `PolicyConflict` and does not start (see [Failure domains](#failure-domains-one-at-a-time-all-or-nothing)).
 - **`ConfigDeployment`** has one spec writer, the controller. It creates the deployment only when an `Enrollment` exists, copies `source`, `sourceHandoff`, `paused` and `rebind` into it, and writes every promotion field itself. The agent writes its status.
 - **Moving to `Managed`.** The controller moves the deployment from `Shadow` to `Managed` only once the agent has staged a `NoChange` revision. Until then the `Enrollment` reports `Accepted=False` with reason `AwaitingNoChange`. The schemas of both kinds refuse a jump from `Baseline` to `Managed`, and a move out of `Managed` to anything but `Baseline` with `sourceHandoff`.
 - **Deleting an `Enrollment`** pauses the deployment. The controller never deletes a deployment, since the agent's journal is bound to its UID.
@@ -516,6 +518,7 @@ Every enrollment step and every pause is therefore a reviewed change in the depl
 
 - **The API** holds intent, revisions, deployments and release state. The controller is stateless and rebuilds everything from watches.
 - **The agent's journal** is one `ActivationJournal` object per element, bound to the deployment UID and the cluster ID. It records accepted, applied, committed and recovered epochs, so a restarted or failed-over agent never re-applies a spent epoch and can finish a pending recovery.
+- **A rebind resets the journal's epochs.** Epochs count per deployment UID. When a recreated deployment's `spec.rebind` names the old UID, the agent binds the journal to the new UID and resets its high-water mark in the same write, keeping the committed revision. The new deployment starts at epoch zero, and its first promotion is epoch one. The journal's schema allows the high-water mark to fall only in a write that changes the bound UID.
 - **One writer per epoch.** The agent writes the `Accepted` stage with an optimistic-concurrency update before it sends a `Set`, so two agent replicas can never both act on one epoch.
 - **Why the journal is in the API.** Fabric-router keeps its journal on the node's disk because FRR must restore its config at boot without the API. A network element keeps its own committed config across reboots, so the agent has no offline-boot duty. The cost is that the agent cannot start an activation while the API is down, which loses nothing, since promotions come from the API.
 - **A lost journal, or an element whose baseline was reloaded.** The agent reads the element's owned paths and compares them with the committed revision. An element that matches is adopted. One that does not is `Degraded` until a release reactivates it, the same contract as fabric's `Reactivate`.
@@ -538,7 +541,7 @@ A restore still respects pausing, the failure-domain budget and the health check
 - Changes outside owned paths are not watched.
 - `comet element diff <element>` runs the same comparison from a workstation.
 
-**Keeping a hands-on change.** An operator who changes an owned path during an incident pauses the element's `Enrollment`, makes the change, then runs `comet element import` to turn the element's state into an intent change for review. Once that is released the `Enrollment` is unpaused.
+**Keeping a hands-on change.** An operator who changes an owned path during an incident pauses the element's `Enrollment`, waits for any epoch in flight to commit or roll back, makes the change, then runs `comet element import` to turn the element's state into an intent change for review. Once that is released the `Enrollment` is unpaused.
 
 ## Galactic integration
 

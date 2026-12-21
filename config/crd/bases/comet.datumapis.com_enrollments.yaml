@@ -70,8 +70,10 @@ spec:
             description: EnrollmentSpec is the operator's intent for one element.
             properties:
               paused:
-                description: Paused stops staging, activation and drift restore for
-                  the element.
+                description: |-
+                  Paused stops staging, new promotions and drift restore for the
+                  element. An epoch the agent already accepted runs to commit, or rolls
+                  back, through the normal health checks; nothing is aborted mid-Set.
                 type: boolean
               rebind:
                 description: |-
@@ -103,7 +105,11 @@ spec:
               rolloutPolicyRef:
                 description: |-
                   RolloutPolicyRef names the RolloutPolicy the rollout manager applies
-                  to this element.
+                  to this element. Every enrolled element in one failure domain must
+                  name the same policy. Otherwise the controller sets Ready=False with
+                  reason PolicyConflict on the domain's Enrollments and the rollout
+                  manager does not start the domain. The controller enforces this, not
+                  the schema, since it spans objects.
                 properties:
                   name:
                     description: Name is the object's name.

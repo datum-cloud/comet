@@ -14,6 +14,10 @@ const (
 	// EnrollmentConditionAccepted is True when the controller copied the
 	// enrollment into the element's ConfigDeployment.
 	EnrollmentConditionAccepted = "Accepted"
+
+	// EnrollmentConditionReady is False when the element cannot take part
+	// in a rollout, for example because of a PolicyConflict.
+	EnrollmentConditionReady = "Ready"
 )
 
 // Enrollment condition reasons the controller reports.
@@ -27,6 +31,11 @@ const (
 	// as a recreated enrollment on Baseline for a Managed deployment. The
 	// deployment stays paused until the enrollment walks to its source.
 	EnrollmentReasonSourceConflict = "SourceConflict"
+
+	// EnrollmentReasonPolicyConflict means enrolled elements in this
+	// element's failure domain name different RolloutPolicies. The rollout
+	// manager does not start the domain until they agree.
+	EnrollmentReasonPolicyConflict = "PolicyConflict"
 
 	// EnrollmentReasonElementNotFound means no NetworkElement has the
 	// enrollment's name.
@@ -78,7 +87,9 @@ type EnrollmentSpec struct {
 	// +optional
 	SourceHandoff *SourceHandoff `json:"sourceHandoff,omitempty"`
 
-	// Paused stops staging, activation and drift restore for the element.
+	// Paused stops staging, new promotions and drift restore for the
+	// element. An epoch the agent already accepted runs to commit, or rolls
+	// back, through the normal health checks; nothing is aborted mid-Set.
 	// +optional
 	Paused bool `json:"paused,omitempty"`
 
@@ -88,7 +99,11 @@ type EnrollmentSpec struct {
 	Rebind *Rebind `json:"rebind,omitempty"`
 
 	// RolloutPolicyRef names the RolloutPolicy the rollout manager applies
-	// to this element.
+	// to this element. Every enrolled element in one failure domain must
+	// name the same policy. Otherwise the controller sets Ready=False with
+	// reason PolicyConflict on the domain's Enrollments and the rollout
+	// manager does not start the domain. The controller enforces this, not
+	// the schema, since it spans objects.
 	RolloutPolicyRef RolloutObjectReference `json:"rolloutPolicyRef"`
 }
 

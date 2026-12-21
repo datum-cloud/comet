@@ -55,9 +55,11 @@ const StagedDiffMaxLength = 65536
 // exists and covers this deployment, revision and digest: the rollout
 // manager checks that before writing, and the agent again before applying.
 //
-// The agent binds its journal to the deployment's UID. Deleting and
-// recreating a deployment does not reset its epochs: the agent refuses the
-// new UID with RecoveryConflict until spec.rebind names the old one.
+// The agent binds its journal to the deployment's UID. The agent refuses a
+// recreated deployment's UID with RecoveryConflict until spec.rebind names
+// the old one. On rebind the agent binds the journal to the new UID and
+// resets its high-water mark, so the new deployment's epochs start again
+// from zero.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -85,7 +87,9 @@ type ConfigDeployment struct {
 // Rules that hold on every write:
 // +kubebuilder:validation:XValidation:rule="has(self.activeRevisionRef) == has(self.activationDependencyDigest) && has(self.activeRevisionRef) == has(self.renderedDigest)",message="the active revision and its digests are set together"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == 0 ? !has(self.activeRevisionRef) : (has(self.activeRevisionRef) && has(self.authorizationRef) && has(self.activation))",message="an epoch above zero names the active revision, its authorization and its activation settings; epoch zero has no active revision"
-// +kubebuilder:validation:XValidation:rule="!has(self.activeRevisionRef) || !has(self.activationDependencyDigest) || self.activeRevisionRef.name.endsWith('-' + self.activationDependencyDigest.substring(0, 10))",message="the active revision's name carries its digest"
+// +kubebuilder:validation:XValidation:rule="!has(self.activeRevisionRef) || !has(self.activationDependencyDigest) || self.activeRevisionRef.name == self.networkElementRef.name + '-' + self.activationDependencyDigest.substring(0, 10)",message="the active revision is the element's own, named after the element and its digest"
+// +kubebuilder:validation:XValidation:rule="!has(self.candidateRevisionRef) || (self.candidateRevisionRef.name.startsWith(self.networkElementRef.name + '-') && size(self.candidateRevisionRef.name) == size(self.networkElementRef.name) + 11)",message="the candidate revision is the element's own, named after the element and a digest prefix"
+// +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.targetRevisionRef) || !has(self.recovery.targetDependencyDigest) || self.recovery.targetRevisionRef.name == self.networkElementRef.name + '-' + self.recovery.targetDependencyDigest.substring(0, 10)",message="the recovery target is the element's own, named after the element and its digest"
 // +kubebuilder:validation:XValidation:rule="!has(self.sourceHandoff) || self.source == 'Baseline'",message="sourceHandoff applies only to the Baseline source"
 // +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.targetRevisionRef) || !has(self.activeRevisionRef) || self.recovery.targetRevisionRef.name != self.activeRevisionRef.name",message="the recovery target is not the revision it recovers from"
 // Transition rules:
@@ -96,7 +100,7 @@ type ConfigDeployment struct {
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.authorizationRef) ? (has(oldSelf.authorizationRef) && self.authorizationRef == oldSelf.authorizationRef) : !has(oldSelf.authorizationRef))",message="authorizationRef changes only with a new epoch"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.activation) ? (has(oldSelf.activation) && self.activation == oldSelf.activation) : !has(oldSelf.activation))",message="activation changes only with a new epoch"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.recovery) ? (has(oldSelf.recovery) && self.recovery == oldSelf.recovery) : !has(oldSelf.recovery))",message="recovery changes only with a new epoch"
-// +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || (oldSelf.source == 'Managed' && self.source == 'Managed' && !(has(self.paused) && self.paused))",message="a promotion needs a deployment already on the Managed source and not paused"
+// +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || (oldSelf.source == 'Managed' && self.source == 'Managed' && !(has(self.paused) && self.paused) && !(has(oldSelf.paused) && oldSelf.paused))",message="a promotion needs a deployment already on the Managed source, and not paused before or after the write"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || !has(oldSelf.recovery) || !has(oldSelf.recovery.retired) || !oldSelf.recovery.retired",message="a retired element is not promoted after its retiring epoch"
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Baseline' || self.source != 'Managed'",message="an element reaches Managed only through Shadow"
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Managed' || self.source == 'Managed' || (self.source == 'Baseline' && has(self.sourceHandoff))",message="an element leaves Managed only for Baseline, naming the baseline in sourceHandoff"
@@ -117,9 +121,11 @@ type ConfigDeploymentSpec struct {
 	// +optional
 	SourceHandoff *SourceHandoff `json:"sourceHandoff,omitempty"`
 
-	// Paused stops staging, activation and drift restore for this element,
-	// copied from the element's Enrollment. The agent keeps running what it
-	// has.
+	// Paused stops staging, new promotions and drift restore for this
+	// element, copied from the element's Enrollment. An epoch the agent
+	// already accepted runs to commit, or rolls back, through the normal
+	// health checks; nothing is aborted mid-Set. A promotion and an unpause
+	// are separate writes.
 	// +optional
 	Paused bool `json:"paused,omitempty"`
 
@@ -211,7 +217,6 @@ type ActivationSettings struct {
 // Recovery is what a failed activation may fall back to.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.targetRevisionRef) == has(self.targetDependencyDigest)",message="a recovery target names its digest"
-// +kubebuilder:validation:XValidation:rule="!has(self.targetRevisionRef) || !has(self.targetDependencyDigest) || self.targetRevisionRef.name.endsWith('-' + self.targetDependencyDigest.substring(0, 10))",message="the recovery target's name carries its digest"
 type Recovery struct {
 	// TargetRevisionRef is the revision the agent restores on a confirmed
 	// failure of this activation. Unset means no rollback: the agent

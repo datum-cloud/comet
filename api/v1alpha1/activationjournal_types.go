@@ -39,14 +39,15 @@ type ActivationJournal struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.committed) || self.committed.epoch <= self.highWater",message="the committed epoch is not above the high-water mark"
 // +kubebuilder:validation:XValidation:rule="self.networkElementRef == oldSelf.networkElementRef",message="networkElementRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.clusterID == oldSelf.clusterID",message="clusterID is immutable"
-// +kubebuilder:validation:XValidation:rule="self.highWater >= oldSelf.highWater",message="the high-water mark never falls"
+// +kubebuilder:validation:XValidation:rule="self.highWater >= oldSelf.highWater || self.deploymentUID != oldSelf.deploymentUID",message="the high-water mark falls only when the journal is rebound to a new deployment UID"
 type ActivationJournalSpec struct {
 	// NetworkElementRef is the element this journal records, by name and
 	// UID.
 	NetworkElementRef ObjectIdentity `json:"networkElementRef"`
 
 	// DeploymentUID is the ConfigDeployment UID the journal is bound to. It
-	// changes only when the deployment's spec.rebind names this UID.
+	// changes only when the deployment's spec.rebind names this UID, and
+	// the agent resets highWater in the same write.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=36
 	DeploymentUID string `json:"deploymentUID"`
@@ -56,7 +57,9 @@ type ActivationJournalSpec struct {
 	// +kubebuilder:validation:MaxLength=36
 	ClusterID string `json:"clusterID"`
 
-	// HighWater is the highest epoch the journal accepted. It never falls.
+	// HighWater is the highest epoch the journal accepted for
+	// deploymentUID. It falls only in the write that rebinds the journal to
+	// a new deployment UID.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=9007199254740991
 	HighWater int64 `json:"highWater"`

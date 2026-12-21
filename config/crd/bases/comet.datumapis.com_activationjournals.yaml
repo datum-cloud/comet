@@ -106,7 +106,8 @@ spec:
               deploymentUID:
                 description: |-
                   DeploymentUID is the ConfigDeployment UID the journal is bound to. It
-                  changes only when the deployment's spec.rebind names this UID.
+                  changes only when the deployment's spec.rebind names this UID, and
+                  the agent resets highWater in the same write.
                 maxLength: 36
                 minLength: 1
                 type: string
@@ -187,8 +188,10 @@ spec:
                 - epoch
                 x-kubernetes-list-type: map
               highWater:
-                description: HighWater is the highest epoch the journal accepted.
-                  It never falls.
+                description: |-
+                  HighWater is the highest epoch the journal accepted for
+                  deploymentUID. It falls only in the write that rebinds the journal to
+                  a new deployment UID.
                 format: int64
                 maximum: 9007199254740991
                 minimum: 0
@@ -227,8 +230,9 @@ spec:
               rule: self.networkElementRef == oldSelf.networkElementRef
             - message: clusterID is immutable
               rule: self.clusterID == oldSelf.clusterID
-            - message: the high-water mark never falls
-              rule: self.highWater >= oldSelf.highWater
+            - message: the high-water mark falls only when the journal is rebound
+                to a new deployment UID
+              rule: self.highWater >= oldSelf.highWater || self.deploymentUID != oldSelf.deploymentUID
         required:
         - spec
         type: object

@@ -60,9 +60,11 @@ spec:
           exists and covers this deployment, revision and digest: the rollout
           manager checks that before writing, and the agent again before applying.
 
-          The agent binds its journal to the deployment's UID. Deleting and
-          recreating a deployment does not reset its epochs: the agent refuses the
-          new UID with RecoveryConflict until spec.rebind names the old one.
+          The agent binds its journal to the deployment's UID. The agent refuses a
+          recreated deployment's UID with RecoveryConflict until spec.rebind names
+          the old one. On rebind the agent binds the journal to the new UID and
+          resets its high-water mark, so the new deployment's epochs start again
+          from zero.
         properties:
           apiVersion:
             description: |-
@@ -217,9 +219,11 @@ spec:
                 type: object
               paused:
                 description: |-
-                  Paused stops staging, activation and drift restore for this element,
-                  copied from the element's Enrollment. The agent keeps running what it
-                  has.
+                  Paused stops staging, new promotions and drift restore for this
+                  element, copied from the element's Enrollment. An epoch the agent
+                  already accepted runs to commit, or rolls back, through the normal
+                  health checks; nothing is aborted mid-Set. A promotion and an unpause
+                  are separate writes.
                 type: boolean
               rebind:
                 description: |-
@@ -295,10 +299,6 @@ spec:
                 x-kubernetes-validations:
                 - message: a recovery target names its digest
                   rule: has(self.targetRevisionRef) == has(self.targetDependencyDigest)
-                - message: the recovery target's name carries its digest
-                  rule: '!has(self.targetRevisionRef) || !has(self.targetDependencyDigest)
-                    || self.targetRevisionRef.name.endsWith(''-'' + self.targetDependencyDigest.substring(0,
-                    10))'
               renderedDigest:
                 description: |-
                   RenderedDigest is the SHA-256, in hex, of the canonical gNMI
@@ -344,10 +344,22 @@ spec:
                 and its activation settings; epoch zero has no active revision
               rule: 'self.activationEpoch == 0 ? !has(self.activeRevisionRef) : (has(self.activeRevisionRef)
                 && has(self.authorizationRef) && has(self.activation))'
-            - message: the active revision's name carries its digest
+            - message: the active revision is the element's own, named after the element
+                and its digest
               rule: '!has(self.activeRevisionRef) || !has(self.activationDependencyDigest)
-                || self.activeRevisionRef.name.endsWith(''-'' + self.activationDependencyDigest.substring(0,
-                10))'
+                || self.activeRevisionRef.name == self.networkElementRef.name + ''-''
+                + self.activationDependencyDigest.substring(0, 10)'
+            - message: the candidate revision is the element's own, named after the
+                element and a digest prefix
+              rule: '!has(self.candidateRevisionRef) || (self.candidateRevisionRef.name.startsWith(self.networkElementRef.name
+                + ''-'') && size(self.candidateRevisionRef.name) == size(self.networkElementRef.name)
+                + 11)'
+            - message: the recovery target is the element's own, named after the element
+                and its digest
+              rule: '!has(self.recovery) || !has(self.recovery.targetRevisionRef)
+                || !has(self.recovery.targetDependencyDigest) || self.recovery.targetRevisionRef.name
+                == self.networkElementRef.name + ''-'' + self.recovery.targetDependencyDigest.substring(0,
+                10)'
             - message: sourceHandoff applies only to the Baseline source
               rule: '!has(self.sourceHandoff) || self.source == ''Baseline'''
             - message: the recovery target is not the revision it recovers from
@@ -381,11 +393,11 @@ spec:
             - message: recovery changes only with a new epoch
               rule: 'self.activationEpoch != oldSelf.activationEpoch || (has(self.recovery)
                 ? (has(oldSelf.recovery) && self.recovery == oldSelf.recovery) : !has(oldSelf.recovery))'
-            - message: a promotion needs a deployment already on the Managed source
-                and not paused
+            - message: a promotion needs a deployment already on the Managed source,
+                and not paused before or after the write
               rule: self.activationEpoch == oldSelf.activationEpoch || (oldSelf.source
                 == 'Managed' && self.source == 'Managed' && !(has(self.paused) &&
-                self.paused))
+                self.paused) && !(has(oldSelf.paused) && oldSelf.paused))
             - message: a retired element is not promoted after its retiring epoch
               rule: self.activationEpoch == oldSelf.activationEpoch || !has(oldSelf.recovery)
                 || !has(oldSelf.recovery.retired) || !oldSelf.recovery.retired

@@ -231,7 +231,7 @@ func TestRolloutKinds(t *testing.T) {
 		mustUpdate(ctx, t, c, dep)
 
 		promote(dep)
-		wantInvalid(t, c.Update(ctx, dep), "on the Managed source and not paused")
+		wantInvalid(t, c.Update(ctx, dep), "a promotion needs a deployment already on the Managed source")
 
 		if err := c.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
 			t.Fatal(err)
@@ -411,6 +411,10 @@ func TestRolloutKinds(t *testing.T) {
 		}
 	})
 
+	t.Run("rules", func(t *testing.T) {
+		testRolloutRules(ctx, t, c)
+	})
+
 	t.Run("ActivationJournal high-water mark never falls", func(t *testing.T) {
 		j := &v1alpha1.ActivationJournal{
 			ObjectMeta: metav1.ObjectMeta{Name: "el-journal", Namespace: namespace},
@@ -423,7 +427,7 @@ func TestRolloutKinds(t *testing.T) {
 		}
 		mustCreate(ctx, t, c, j)
 		j.Spec.HighWater = 2
-		wantInvalid(t, c.Update(ctx, j), "never falls")
+		wantInvalid(t, c.Update(ctx, j), "falls only when the journal is rebound")
 	})
 }
 

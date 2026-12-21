@@ -257,6 +257,7 @@ spec:
                 - Release
                 - EmergencyWithdrawal
                 - DriftRestore
+                maxLength: 32
                 type: string
               withdrawnPrefixes:
                 description: |-
@@ -401,6 +402,7 @@ spec:
                 - Failed
                 - Cancelled
                 - Unknown
+                maxLength: 32
                 type: string
               recoveryVerified:
                 description: |-
@@ -418,9 +420,6 @@ spec:
             - message: only a failed release verifies recovery
               rule: '!has(self.recoveryVerified) || !self.recoveryVerified || (has(self.phase)
                 && self.phase == ''Failed'')'
-            - message: verified recovery stays verified
-              rule: '!has(oldSelf.recoveryVerified) || !oldSelf.recoveryVerified ||
-                (has(self.recoveryVerified) && self.recoveryVerified)'
             - message: 'a release moves only forward: Pending to Started or Cancelled,
                 Started to Completed, Failed or Unknown, Unknown to a known phase'
               optionalOldSelf: true
@@ -438,6 +437,13 @@ spec:
         - message: a DriftRestore authorization never completes
           rule: self.spec.type != 'DriftRestore' || !has(self.status) || !has(self.status.phase)
             || self.status.phase != 'Completed'
+        - message: a release's status cannot be cleared once it has a phase
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.phase) || (has(self.status)
+            && has(self.status.phase))'
+        - message: verified recovery stays verified
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.recoveryVerified) ||
+            !oldSelf.status.recoveryVerified || (has(self.status) && has(self.status.recoveryVerified)
+            && self.status.recoveryVerified)'
     served: true
     storage: true
     subresources:

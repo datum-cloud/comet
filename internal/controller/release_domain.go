@@ -66,9 +66,7 @@ func (r *releaseReconciler) advanceDomains(ctx context.Context, release *cometv1
 		case cometv1alpha1.DomainPhaseComplete:
 			continue
 		case cometv1alpha1.DomainPhasePending:
-			result, err := r.startDomain(ctx, release, domain, deployments, authorizations, progress)
-
-			return true, result, err
+			return true, reconcile.Result{}, r.startDomain(ctx, release, domain, deployments, authorizations, progress)
 		case cometv1alpha1.DomainPhaseInProgress:
 			result, err := r.runDomain(ctx, release, domain, deployments, authorizations, progress)
 
@@ -85,18 +83,18 @@ func (r *releaseReconciler) advanceDomains(ctx context.Context, release *cometv1
 // startDomain starts a domain once every member can take the change. It waits
 // while one cannot yet, and fails the release if one never can.
 func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, domain *cometv1alpha1.DomainStatus,
-	deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization, progress string) (reconcile.Result, error) {
+	deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization, progress string) error {
 	waitFor := waiter(release, progress)
 	// An emergency withdrawal goes first.
 	if withdrawal := outstandingWithdrawal(authorizations); withdrawal != nil {
 		waitFor(cometv1alpha1.ReleaseReasonWaitingForRelease, "waiting for emergency withdrawal "+withdrawal.Name)
 
-		return reconcile.Result{}, nil
+		return nil
 	}
 
 	live, err := r.domainMembers(ctx, release)
 	if err != nil {
-		return reconcile.Result{}, err
+		return err
 	}
 	never := membershipChange(release.Status.Domains, live)
 	if never == nil {
@@ -106,7 +104,7 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 	if errors.As(never, &refused) {
 		fail(release, r.clock.Now(), deployments, refused.reason, refused.message)
 
-		return reconcile.Result{}, nil
+		return nil
 	}
 
 	targets := targetsByName(release)
@@ -116,7 +114,7 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 		target := targets[member]
 		objects, err := r.targetObjects(ctx, release.Namespace, target)
 		if err != nil {
-			return reconcile.Result{}, err
+			return err
 		}
 		// A member that has the release's revision, or that an emergency
 		// withdrawal took over, is not promoted. It still has to be Ready and
@@ -124,11 +122,11 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 		if memberPhaseOf(objects.deployment, release, target, authorizations) != memberCommitted {
 			if err := checkTarget(release, target, objects); err != nil {
 				if !errors.As(err, &refused) {
-					return reconcile.Result{}, err
+					return err
 				}
 				fail(release, r.clock.Now(), deployments, refused.reason, refused.message)
 
-				return reconcile.Result{}, nil
+				return nil
 			}
 		}
 		enrollments = append(enrollments, objects.enrollment)
@@ -145,13 +143,13 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 		}
 		waitFor(reason, why)
 
-		return reconcile.Result{}, nil
+		return nil
 	}
 
 	domain.Phase = cometv1alpha1.DomainPhaseInProgress
 	promoting(release, fmt.Sprintf("%s; failure domain %s started", progress, domain.Name))
 
-	return reconcile.Result{}, nil
+	return nil
 }
 
 // runDomain moves a domain in progress on by at most one promotion. Members

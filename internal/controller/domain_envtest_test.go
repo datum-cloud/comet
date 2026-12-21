@@ -51,9 +51,13 @@ func TestFailureDomains(t *testing.T) {
 	}
 }
 
-// waitDomain waits until the release records the domain in this phase.
-func (f *fixture) waitDomain(t *testing.T, r *cometv1alpha1.ReleaseAuthorization, domain string, phase cometv1alpha1.DomainPhase) *cometv1alpha1.DomainStatus {
+// pairDomain is the failure domain of the pairs the tests roll out.
+const pairDomain = "rack-1"
+
+// waitDomain waits until the release records the pair's domain in this phase.
+func (f *fixture) waitDomain(t *testing.T, r *cometv1alpha1.ReleaseAuthorization, phase cometv1alpha1.DomainPhase) *cometv1alpha1.DomainStatus {
 	t.Helper()
+	domain := pairDomain
 	var got *cometv1alpha1.DomainStatus
 	eventually(t, func() error {
 		var release cometv1alpha1.ReleaseAuthorization
@@ -115,14 +119,12 @@ func (f *fixture) network(t *testing.T, element string) *cometv1alpha1.BGPNetwor
 
 // newCandidate changes the element's intent, waits for the candidate that
 // follows, and has the agent stage it.
-func (f *fixture) newCandidate(t *testing.T, element string, change func()) string {
+func (f *fixture) newCandidate(t *testing.T, element string, change func()) {
 	t.Helper()
 	before := candidateName(f.deploymentOf(t, element))
 	change()
 	d := f.waitDeploymentOf(t, element, "a new candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != before })
 	f.stageOn(t, element, candidateName(d), cometv1alpha1.ChangeClassNonDisruptive)
-
-	return candidateName(d)
 }
 
 // committedPair takes element-1 and element-2 in rack-1, each with a VLAN, to
@@ -149,11 +151,11 @@ func (f *fixture) committedPair(t *testing.T) map[string]string {
 	return committed
 }
 
-// setHealth writes the deployment's Ready condition as the agent does once a
+// setHealth writes element-1's Ready condition as the agent does once a
 // revision has committed.
-func (f *fixture) setHealth(t *testing.T, element string, status metav1.ConditionStatus, reason string) {
+func (f *fixture) setHealth(t *testing.T, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	f.report(t, element, func(d *cometv1alpha1.ConfigDeployment) {
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
 		meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
 			Type: cometv1alpha1.DeploymentConditionReady, Status: status, Reason: reason, ObservedGeneration: d.Generation,
 		})
@@ -167,9 +169,10 @@ func reportRecovered(d *cometv1alpha1.ConfigDeployment) {
 }
 
 // waitReturn waits until the member's candidate is its previous revision, has
-// the agent stage it, and returns the return's epoch once promoted.
-func (f *fixture) waitReturn(t *testing.T, r *cometv1alpha1.ReleaseAuthorization, element, previous string, epoch int64) {
+// the agent stage it, and waits for its promotion as the next epoch.
+func (f *fixture) waitReturn(t *testing.T, r *cometv1alpha1.ReleaseAuthorization, element, previous string) {
 	t.Helper()
+	epoch := f.deploymentOf(t, element).Spec.ActivationEpoch + 1
 	f.waitDeploymentOf(t, element, "candidate "+previous, func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) == previous })
 	// Nothing is promoted before the agent has staged it.
 	f.wantEpoch(t, element, epoch-1)
@@ -184,7 +187,7 @@ func testDomainInOrder(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.memberOf(t, "rack-1", "element-2")
 	f.memberOf(t, "rack-1", "element-1")
 	r := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-2", "element-1"))
-	if got := f.waitDomain(t, r, "rack-1", cometv1alpha1.DomainPhaseInProgress); !slices.Equal(got.Members, []string{"element-1", "element-2"}) {
+	if got := f.waitDomain(t, r, cometv1alpha1.DomainPhaseInProgress); !slices.Equal(got.Members, []string{"element-1", "element-2"}) {
 		t.Errorf("members = %v, want element-1 and element-2", got.Members)
 	}
 	f.waitEpoch(t, "element-1", 1)
@@ -197,14 +200,16 @@ func testDomainInOrder(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.waitEpoch(t, "element-2", 1)
 	f.report(t, "element-2", applied)
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
-	f.waitDomain(t, r, "rack-1", cometv1alpha1.DomainPhaseComplete)
+	f.waitDomain(t, r, cometv1alpha1.DomainPhaseComplete)
 }
 
-// pair takes element-1 and element-2 in rack-1 to Managed.
-func (f *fixture) pair(t *testing.T) (*cometv1alpha1.Enrollment, *cometv1alpha1.Enrollment) {
+// pair takes element-1 and element-2 in rack-1 to Managed, and returns
+// element-2's enrollment.
+func (f *fixture) pair(t *testing.T) *cometv1alpha1.Enrollment {
 	t.Helper()
+	f.memberOf(t, pairDomain, "element-1")
 
-	return f.memberOf(t, "rack-1", "element-1"), f.memberOf(t, "rack-1", "element-2")
+	return f.memberOf(t, pairDomain, "element-2")
 }
 
 // wantNotStarted waits for the release to show the reason, and checks that
@@ -217,7 +222,7 @@ func (f *fixture) wantNotStarted(t *testing.T, r *cometv1alpha1.ReleaseAuthoriza
 }
 
 func testDomainNotStartedPaused(t *testing.T, f *fixture, _ *controllerEnv) {
-	_, two := f.pair(t)
+	two := f.pair(t)
 	f.patch(t, two, func() { two.Spec.Paused = true })
 	f.waitDeploymentOf(t, "element-2", "paused", func(d *cometv1alpha1.ConfigDeployment) bool { return d.Spec.Paused })
 	r := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1", "element-2"))
@@ -268,7 +273,7 @@ func testDomainRolledBack(t *testing.T, f *fixture, _ *controllerEnv) {
 	}
 
 	f.report(t, "element-2", reportRecovered)
-	f.waitReturn(t, r, "element-1", previous["element-1"], 3)
+	f.waitReturn(t, r, "element-1", previous["element-1"])
 	f.wantEpoch(t, "element-2", 2)
 	f.report(t, "element-1", applied)
 	got := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
@@ -287,34 +292,34 @@ func testCommittedMemberUnhealthy(t *testing.T, f *fixture, _ *controllerEnv) {
 	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2"))
 	f.waitEpoch(t, "element-1", 2)
 	f.report(t, "element-1", applied)
-	f.setHealth(t, "element-1", metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	f.setHealth(t, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	f.waitEpoch(t, "element-2", 2)
 
 	// A lost session is not a loss of health.
-	f.setHealth(t, "element-1", metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoSession)
+	f.setHealth(t, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoSession)
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonPromoting)
-	if got := f.waitDomain(t, r, "rack-1", cometv1alpha1.DomainPhaseInProgress); got.FailedMember != "" {
+	if got := f.waitDomain(t, r, cometv1alpha1.DomainPhaseInProgress); got.FailedMember != "" {
 		t.Fatalf("domain failed on a lost session: %+v", got)
 	}
 
-	f.setHealth(t, "element-1", metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	f.setHealth(t, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
 	eventually(t, func() error {
-		got := f.waitDomain(t, r, "rack-1", cometv1alpha1.DomainPhaseInProgress)
+		got := f.waitDomain(t, r, cometv1alpha1.DomainPhaseInProgress)
 		if got.FailedMember != "element-1" {
 			return fmt.Errorf("failed member = %q, want element-1", got.FailedMember)
 		}
 
 		return nil
 	})
-	f.setHealth(t, "element-1", metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	f.setHealth(t, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 
 	// element-2's epoch runs to its end and commits; then both return, the
 	// last first.
 	f.report(t, "element-2", applied)
-	f.waitReturn(t, r, "element-2", previous["element-2"], 3)
+	f.waitReturn(t, r, "element-2", previous["element-2"])
 	f.wantEpoch(t, "element-1", 2)
 	f.report(t, "element-2", applied)
-	f.waitReturn(t, r, "element-1", previous["element-1"], 3)
+	f.waitReturn(t, r, "element-1", previous["element-1"])
 	f.report(t, "element-1", applied)
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
 }
@@ -336,7 +341,7 @@ func testDomainSplitFailedReturn(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.report(t, "element-2", func(d *cometv1alpha1.ConfigDeployment) {
 		reportRefusal(d, cometv1alpha1.DeploymentReasonPromotionRefused)
 	})
-	f.waitReturn(t, r, "element-1", previous["element-1"], 3)
+	f.waitReturn(t, r, "element-1", previous["element-1"])
 	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageDegraded) })
 	wantSplit(t, f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainSplit), "rack-1")
 	f.wantEpoch(t, "element-3", 1)
@@ -380,7 +385,7 @@ func testMembershipChanged(t *testing.T, f *fixture, _ *controllerEnv) {
 	first := f.authorize(t, f.releaseOf(t, "release-0", 1, "element-3"))
 	f.waitEpoch(t, "element-3", 1)
 	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2"))
-	if got := f.waitDomain(t, r, "rack-1", cometv1alpha1.DomainPhasePending); !slices.Equal(got.Members, []string{"element-1", "element-2"}) {
+	if got := f.waitDomain(t, r, cometv1alpha1.DomainPhasePending); !slices.Equal(got.Members, []string{"element-1", "element-2"}) {
 		t.Fatalf("members = %v, want element-1 and element-2", got.Members)
 	}
 
@@ -460,7 +465,7 @@ func testReleaseFinishesDomainBesideWithdrawal(t *testing.T, f *fixture, _ *cont
 	f.report(t, "element-1", applied)
 	f.waitEpoch(t, "element-2", 1)
 	f.report(t, "element-2", applied)
-	f.waitDomain(t, r, "rack-1", cometv1alpha1.DomainPhaseComplete)
+	f.waitDomain(t, r, cometv1alpha1.DomainPhaseComplete)
 	f.waitRelease(t, w, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForStaging)
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForRelease)
 	f.wantEpoch(t, "element-3", 0)

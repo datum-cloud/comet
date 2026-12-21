@@ -182,17 +182,17 @@ func (r resolution) readyCondition(generation int64) metav1.Condition {
 	return c
 }
 
-// maxNamedBindings bounds the bindings a message names per field. A binding
-// name is at most 253 characters and there are 8 fields, so a message stays
-// within the 32768 characters a condition allows.
-const maxNamedBindings = 10
+// maxNamed bounds the items a message lists. A condition message holds at
+// most 32768 characters. The longest here name 10 bindings of 253 characters
+// for each of 8 fields, or 10 paths of 1024.
+const maxNamed = 10
 
 func joinCapped(names []string) string {
-	if len(names) <= maxNamedBindings {
+	if len(names) <= maxNamed {
 		return strings.Join(names, ", ")
 	}
 
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:maxNamedBindings], ", "), len(names)-maxNamedBindings)
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:maxNamed], ", "), len(names)-maxNamed)
 }
 
 // selects reports whether binding selects the element with this name and

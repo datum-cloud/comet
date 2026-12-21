@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package testenv starts a local Kubernetes API server with envtest for
-// tests. It installs comet's CRDs from config/crd/bases and, when they exist,
-// the webhook manifests in config/webhook, and returns a client whose scheme
-// holds the Kubernetes built-in kinds and api/v1alpha1.
+// tests. It installs comet's CRDs from config/crd/bases and returns a client
+// whose scheme holds the Kubernetes built-in kinds and api/v1alpha1. A test
+// that serves the webhooks also installs config/webhook, with WithWebhooks.
 //
 // envtest needs the kube-apiserver and etcd binaries in the directory that
 // KUBEBUILDER_ASSETS names; `task test` installs them and sets it. Without
@@ -27,6 +27,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
@@ -59,12 +60,26 @@ type Env struct {
 	Environment *envtest.Environment
 }
 
+// An Option changes what New and Start install.
+type Option func(*options)
+
+type options struct {
+	webhooks bool
+}
+
+// WithWebhooks installs the webhook manifests in config/webhook. The API
+// server then calls them, and refuses the writes they match while nothing
+// serves them, so the test must run a manager with Env.WebhookServer.
+func WithWebhooks() Option {
+	return func(o *options) { o.webhooks = true }
+}
+
 // Start starts an Env for one test and stops it when the test ends. It skips
 // the test when the envtest binaries are not configured, as New describes.
-func Start(tb testing.TB) *Env {
+func Start(tb testing.TB, opts ...Option) *Env {
 	tb.Helper()
 
-	env, err := New()
+	env, err := New(opts...)
 	if errors.Is(err, ErrNoAssets) {
 		tb.Skip(err)
 
@@ -87,7 +102,11 @@ func Start(tb testing.TB) *Env {
 // New starts an Env. The caller stops it with Stop; TestMain uses this, and
 // a single test uses Start. New returns ErrNoAssets when AssetsEnv is unset
 // and RequireEnv is not 1, and a different error when RequireEnv is 1.
-func New() (*Env, error) {
+func New(opts ...Option) (*Env, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if os.Getenv(AssetsEnv) == "" {
 		if os.Getenv(RequireEnv) == "1" {
 			return nil, fmt.Errorf("%s=1 but %s is unset", RequireEnv, AssetsEnv)
@@ -120,14 +139,9 @@ func New() (*Env, error) {
 			ErrorIfPathMissing: false,
 		},
 	}
-	webhookDir := filepath.Join(root, "config", "webhook")
-	hasWebhooks, err := hasManifests(webhookDir)
-	if err != nil {
-		return nil, err
-	}
-	if hasWebhooks {
+	if o.webhooks {
 		environment.WebhookInstallOptions = envtest.WebhookInstallOptions{
-			Paths:                    []string{webhookDir},
+			Paths:                    []string{filepath.Join(root, "config", "webhook")},
 			IgnoreErrorIfPathMissing: false,
 		}
 	}
@@ -149,6 +163,18 @@ func (e *Env) Stop() error {
 	return e.Environment.Stop()
 }
 
+// WebhookServer returns a webhook server that listens where the API server
+// calls the webhooks WithWebhooks installed, with the certificate it expects.
+func (e *Env) WebhookServer() webhook.Server {
+	o := &e.Environment.WebhookInstallOptions
+
+	return webhook.NewServer(webhook.Options{
+		Host:    o.LocalServingHost,
+		Port:    o.LocalServingPort,
+		CertDir: o.LocalServingCertDir,
+	})
+}
+
 // moduleRoot returns the nearest directory at or above the working directory
 // that holds go.mod. go test runs each package in its own directory, so this
 // finds the repository root from any package.
@@ -167,21 +193,4 @@ func moduleRoot() (string, error) {
 		}
 		dir = parent
 	}
-}
-
-// hasManifests reports whether dir exists and holds at least one YAML file.
-// envtest reads only the webhook configurations among them and skips other
-// kinds, such as a kustomization.yaml.
-func hasManifests(dir string) (bool, error) {
-	for _, pattern := range []string{"*.yaml", "*.yml"} {
-		matches, err := filepath.Glob(filepath.Join(dir, pattern))
-		if err != nil {
-			return false, fmt.Errorf("list %s: %w", dir, err)
-		}
-		if len(matches) > 0 {
-			return true, nil
-		}
-	}
-
-	return false, nil
 }

@@ -29,6 +29,14 @@ Two versions identify what a provider speaks:
 | Contract version | The package path and proto package, such as `v1alpha1` | The contract changes in a way that breaks either side |
 | Semantics version | `Declaration.semantics_version`, per platform | The provider's output changes for the same input |
 
+## Coverage
+
+A coverage entry is `<Kind>.<json path>`, such as `Interface.spec.mtu`, and covers its field and every field under it.
+
+`spec.networkElementRef` is not part of coverage. It names the element an object belongs to, and no provider renders it. A declaration may list it, and the entry has no effect. A provider must not refuse the field for a kind it covers any other field of.
+
+`v1alpha1` first asked for every field a resource sets, this one included. The rule changed inside `v1alpha1`, although changing what a field means otherwise needs a new contract version, for two reasons: no release has carried the contract, and a declaration that lists the field is still accepted.
+
 ## Contract version
 
 The contract version follows Kubernetes API versioning: `v1alpha1`, then `v1alpha2` and so on, then `v1beta1`, then `v1`.

@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -16,6 +15,7 @@ import (
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 
+	"go.datum.net/comet/pkg/declaration"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
@@ -138,7 +138,7 @@ func refusedByName(f field, refusals []*providerv1alpha1.Refusal, resources []*p
 			continue
 		}
 		got, ok := refusedField(r.GetField(), resources)
-		if ok && got.res == f.res && within(f.path, got.path) {
+		if ok && got.res == f.res && declaration.Within(f.path, got.path) {
 			return true
 		}
 	}
@@ -168,8 +168,8 @@ func checkNeverOwned(t tb, e *env) {
 						where = "no resource in the request"
 					}
 					t.Errorf("refusal by field %q (%s), which names %s: config under a never-owned path must be refused by a path at, under or above it", r.GetField(), r.GetReason(), where)
-				case !slices.ContainsFunc(e.neverOwned, func(n *gnmi.Path) bool { return overlaps(r.GetPath(), n) }):
-					t.Errorf("refusal of %s (%s) is not at, under or above a never-owned path", formatPath(r.GetPath()), r.GetReason())
+				case !slices.ContainsFunc(e.neverOwned, func(n *gnmi.Path) bool { return declaration.Overlaps(r.GetPath(), n) }):
+					t.Errorf("refusal of %s (%s) is not at, under or above a never-owned path", declaration.FormatPath(r.GetPath()), r.GetReason())
 				}
 			}
 			if resp.GetPayload() != nil {
@@ -193,8 +193,8 @@ func (e *env) touched(p *providerv1alpha1.Payload) []string {
 	var out []string
 	for _, u := range emitted(p) {
 		for _, n := range e.neverOwned {
-			if overlaps(u.path, n) {
-				out = append(out, formatPath(u.path))
+			if declaration.Overlaps(u.path, n) {
+				out = append(out, declaration.FormatPath(u.path))
 				break
 			}
 		}
@@ -308,7 +308,7 @@ func checkSchema(t tb, e *env) {
 					}
 					for _, want := range c.refused {
 						if !refusedByPath(want, resp.GetRefusals()) {
-							t.Errorf("%s is not refused by path; refusals: %s", formatPath(want), refusalsString(resp.GetRefusals()))
+							t.Errorf("%s is not refused by path; refusals: %s", declaration.FormatPath(want), refusalsString(resp.GetRefusals()))
 						}
 					}
 				})
@@ -319,26 +319,11 @@ func checkSchema(t tb, e *env) {
 
 func refusedByPath(want *gnmi.Path, refusals []*providerv1alpha1.Refusal) bool {
 	for _, r := range refusals {
-		if r.GetPath() != nil && samePath(r.GetPath(), want) {
+		if r.GetPath() != nil && declaration.SamePath(r.GetPath(), want) {
 			return true
 		}
 	}
 	return false
-}
-
-// samePath reports whether a and b name the same node, ignoring YANG module
-// prefixes on element names as under and overlaps do.
-func samePath(a, b *gnmi.Path) bool {
-	if origin(a) != origin(b) || len(a.GetElem()) != len(b.GetElem()) {
-		return false
-	}
-	for i, ea := range a.GetElem() {
-		eb := b.GetElem()[i]
-		if elemName(ea.GetName()) != elemName(eb.GetName()) || !maps.Equal(ea.GetKey(), eb.GetKey()) {
-			return false
-		}
-	}
-	return true
 }
 
 // checkDeclaration checks Compile against the declaration: valid cases
@@ -358,7 +343,7 @@ func checkDeclaration(t tb, e *env) {
 		t.Run(dirValid+"/"+c.name, func(t tb) {
 			res := e.importValid(t, c)
 			for _, r := range res {
-				fields, err := specFields(r)
+				fields, err := declaration.SpecFields(r.GetJson())
 				if err != nil {
 					t.Fatalf("%v", err)
 				}
@@ -382,7 +367,10 @@ func checkDeclaration(t tb, e *env) {
 		t.Run("coverage", func(t tb) {
 			for _, entry := range e.decl.GetCoverage() {
 				kind, path, ok := strings.Cut(entry, ".")
-				if !ok || !slices.ContainsFunc(set[kind], func(f string) bool { return within(f, path) }) {
+				if ok && isElementRef(path) {
+					continue // Never rendered, so the entry has no effect.
+				}
+				if !ok || !slices.ContainsFunc(set[kind], func(f string) bool { return declaration.Within(f, path) }) {
 					t.Errorf("declared coverage entry %q is set by no valid fixture", entry)
 				}
 			}
@@ -393,7 +381,7 @@ func checkDeclaration(t tb, e *env) {
 			resp := e.compile(t, c.resources)
 			for _, r := range resp.GetRefusals() {
 				if r.GetField() == "" {
-					t.Errorf("refusal of %s by path (%s) in a case that only sets uncovered fields", formatPath(r.GetPath()), r.GetReason())
+					t.Errorf("refusal of %s by path (%s) in a case that only sets uncovered fields", declaration.FormatPath(r.GetPath()), r.GetReason())
 					continue
 				}
 				if msg := e.badFieldRefusal(r.GetField(), c.resources); msg != "" {
@@ -424,7 +412,7 @@ func checkImportRefusal(t tb, e *env) {
 				t.Fatalf("refused leaves: %v", err)
 			}
 			for _, p := range valueless {
-				t.Errorf("refused leaf %s comes back without its value", formatPath(p))
+				t.Errorf("refused leaf %s comes back without its value", declaration.FormatPath(p))
 			}
 			var compiled []*gnmi.Path
 			if len(resp.GetResources()) > 0 {
@@ -437,14 +425,14 @@ func checkImportRefusal(t tb, e *env) {
 				}
 			}
 			for _, l := range want {
-				if !slices.ContainsFunc(got, func(g *gnmi.Path) bool { return samePath(g, l) }) {
-					t.Errorf("leaf %s is not in the refused leaves", formatPath(l))
+				if !slices.ContainsFunc(got, func(g *gnmi.Path) bool { return declaration.SamePath(g, l) }) {
+					t.Errorf("leaf %s is not in the refused leaves", declaration.FormatPath(l))
 				}
 				if !refusedAtOrAbove(l, resp.GetRefusals()) {
-					t.Errorf("leaf %s has no refusal with a reason by a path at or above it; refusals: %s", formatPath(l), refusalsString(resp.GetRefusals()))
+					t.Errorf("leaf %s has no refusal with a reason by a path at or above it; refusals: %s", declaration.FormatPath(l), refusalsString(resp.GetRefusals()))
 				}
-				if slices.ContainsFunc(compiled, func(p *gnmi.Path) bool { return under(p, l) }) {
-					t.Errorf("leaf %s is in the typed resources Import returned: compiling them emits it", formatPath(l))
+				if slices.ContainsFunc(compiled, func(p *gnmi.Path) bool { return declaration.Under(p, l) }) {
+					t.Errorf("leaf %s is in the typed resources Import returned: compiling them emits it", declaration.FormatPath(l))
 				}
 			}
 		})
@@ -468,13 +456,13 @@ func configLeavesUnder(p *providerv1alpha1.Payload, paths []*gnmi.Path) ([]*gnmi
 	for _, want := range paths {
 		var found bool
 		for _, l := range all {
-			if under(l, want) {
+			if declaration.Under(l, want) {
 				out = append(out, l)
 				found = true
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("refused path %s names no leaf of the fixture's config", formatPath(want))
+			return nil, fmt.Errorf("refused path %s names no leaf of the fixture's config", declaration.FormatPath(want))
 		}
 	}
 	return out, nil
@@ -520,7 +508,7 @@ func emittedLeaves(p *providerv1alpha1.Payload) ([]*gnmi.Path, error) {
 // or above leaf.
 func refusedAtOrAbove(leaf *gnmi.Path, refusals []*providerv1alpha1.Refusal) bool {
 	for _, r := range refusals {
-		if r.GetPath() != nil && r.GetReason() != "" && under(leaf, r.GetPath()) {
+		if r.GetPath() != nil && r.GetReason() != "" && declaration.Under(leaf, r.GetPath()) {
 			return true
 		}
 	}
@@ -544,7 +532,7 @@ func (e *env) declarationErrors(p *providerv1alpha1.Payload) []string {
 	}
 	for _, u := range emitted(p) {
 		if !underAny(u.path, e.decl.GetOwnablePaths()) {
-			add(fmt.Sprintf("emitted path %s is under no declared ownable path", formatPath(u.path)))
+			add(fmt.Sprintf("emitted path %s is under no declared ownable path", declaration.FormatPath(u.path)))
 		}
 		leafPaths := []*gnmi.Path{u.path}
 		if u.val != nil {
@@ -556,7 +544,7 @@ func (e *env) declarationErrors(p *providerv1alpha1.Payload) []string {
 		}
 		for _, l := range leafPaths {
 			if !underAny(l, rules) {
-				add(fmt.Sprintf("emitted leaf %s matches no change-class pattern", formatPath(l)))
+				add(fmt.Sprintf("emitted leaf %s matches no change-class pattern", declaration.FormatPath(l)))
 			}
 		}
 	}
@@ -572,10 +560,19 @@ func (e *env) badFieldRefusal(name string, resources []*providerv1alpha1.Resourc
 	if !ok {
 		return fmt.Sprintf("refusal %q names no resource in the request", name)
 	}
-	if covered(e.decl.GetCoverage(), f.res.GetKind(), f.path) {
+	// Every intent object names its element, so a provider that refuses the
+	// reference on a kind it covers would refuse every object of that kind.
+	// On a kind it does not cover, every field is refused anyway.
+	if isElementRef(f.path) {
+		if coversKind(e.decl.GetCoverage(), f.res.GetKind()) {
+			return fmt.Sprintf("refusal %q names the reference to the network element, which is not part of coverage", name)
+		}
+		return ""
+	}
+	if declaration.Covered(e.decl.GetCoverage(), f.res.GetKind(), f.path) {
 		return fmt.Sprintf("refusal %q names a field the declared coverage includes", name)
 	}
-	set, err := specFields(f.res)
+	set, err := declaration.SpecFields(f.res.GetJson())
 	if err != nil {
 		return err.Error()
 	}
@@ -583,10 +580,10 @@ func (e *env) badFieldRefusal(name string, resources []*providerv1alpha1.Resourc
 	// the resource sets under it must be outside the coverage.
 	var under int
 	for _, s := range set {
-		if !within(s, f.path) {
+		if !declaration.Within(s, f.path) {
 			continue
 		}
-		if covered(e.decl.GetCoverage(), f.res.GetKind(), s) {
+		if declaration.Covered(e.decl.GetCoverage(), f.res.GetKind(), s) {
 			return fmt.Sprintf("refusal %q also refuses %s.%s, which the declared coverage includes", name, f.res.GetKind(), s)
 		}
 		under++
@@ -599,7 +596,7 @@ func (e *env) badFieldRefusal(name string, resources []*providerv1alpha1.Resourc
 
 func underAny(p *gnmi.Path, patterns []*gnmi.Path) bool {
 	for _, pat := range patterns {
-		if under(p, pat) {
+		if declaration.Under(p, pat) {
 			return true
 		}
 	}
@@ -657,7 +654,7 @@ func refusalsString(refusals []*providerv1alpha1.Refusal) string {
 	for _, r := range refusals {
 		target := r.GetField()
 		if r.GetPath() != nil {
-			target = formatPath(r.GetPath())
+			target = declaration.FormatPath(r.GetPath())
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", target, r.GetReason()))
 	}

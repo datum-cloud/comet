@@ -55,7 +55,8 @@ message Declaration {
   // The gNMI capabilities the platform needs from an element.
   GNMICapabilities gnmi_capabilities = 5;
   // Every typed field the provider can render, as `<Kind>.<json path>`, such
-  // as `Interface.spec.mtu`. Admission refuses any other field.
+  // as `Interface.spec.mtu`. Admission refuses any other field, except
+  // `spec.networkElementRef`, which is never rendered and need not be listed.
   repeated string coverage = 6;
   // Every subtree the provider can render in full. A Platform's ownedPaths
   // must be a subset.

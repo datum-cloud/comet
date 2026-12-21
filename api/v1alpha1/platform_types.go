@@ -36,9 +36,26 @@ const (
 
 // Platform condition types.
 const (
-	// PlatformReady is true once the platform's provider has published a
-	// declaration for it.
+	// PlatformReady is true while the published declaration has the
+	// semantics version the platform pins and can own every owned path.
 	PlatformReady = "Ready"
+)
+
+// Reasons of the Platform's Ready condition.
+const (
+	// ReasonDeclarationMissing means no declaration has been published.
+	ReasonDeclarationMissing = "DeclarationMissing"
+
+	// ReasonSemanticsVersionMismatch means the declaration has another
+	// semantics version than the platform pins.
+	ReasonSemanticsVersionMismatch = "SemanticsVersionMismatch"
+
+	// ReasonPathsNotOwnable means an owned path is not at or under a path
+	// the declaration says the provider can own.
+	ReasonPathsNotOwnable = "PathsNotOwnable"
+
+	// ReasonDeclarationMatches means the declaration fits the platform.
+	ReasonDeclarationMatches = "DeclarationMatches"
 )
 
 // PlatformSpec is the compile target for one network OS family and train.

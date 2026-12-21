@@ -1,0 +1,46 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Setup registers every comet-controller reconciler and webhook with mgr.
+func Setup(mgr ctrl.Manager) error {
+	if err := (&networkElementReconciler{client: mgr.GetClient()}).setup(mgr); err != nil {
+		return fmt.Errorf("network element reconciler: %w", err)
+	}
+	if err := (&platformReconciler{client: mgr.GetClient()}).setup(mgr); err != nil {
+		return fmt.Errorf("platform reconciler: %w", err)
+	}
+	if err := setupCoverage(mgr); err != nil {
+		return err
+	}
+	if err := setupWebhooks(mgr); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// patchStatus writes the status after holds, where before is the object as it
+// was read.
+//
+// A merge patch replaces the whole condition list, and other components write
+// conditions of their own. The lock makes a patch from a stale read fail, and
+// be retried, instead of undoing theirs.
+func patchStatus(ctx context.Context, c client.Client, before, after client.Object) error {
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := c.Status().Patch(ctx, after, patch); err != nil {
+		return client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
+	}
+
+	return nil
+}

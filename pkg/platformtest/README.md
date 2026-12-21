@@ -153,9 +153,10 @@ Resources whose rendered config the platform's schema refuses, and the paths `Co
 
 ## How the kit reads the contract
 
-- **Paths** are written `[origin:]/elem[key=value]/elem`. A backslash escapes `/`, `[`, `]`, `=` or `\`. A path with no origin is an OpenConfig path, and a YANG module prefix on an element name (`openconfig-interfaces:interfaces`) is ignored when paths are compared. `platformtest.ParsePath` and `MustParsePaths` read this form.
+- **Paths** are written `[origin:]/elem[key=value]/elem`. A backslash escapes `/`, `[`, `]`, `=` or `\`. A path with no origin is an OpenConfig path, and a YANG module prefix on an element name (`openconfig-interfaces:interfaces`) is ignored when paths are compared. `platformtest.ParsePath` and `MustParsePaths` read this form. The parsing and matching live in `pkg/declaration`, which comet's admission checks use too.
 - **Patterns.** In an ownable path, a change-class pattern or a never-owned path, an element named `*` or a key value `*` matches anything. A path is under a pattern when the pattern matches its first elements.
 - **Fields** are JSON paths from the object's root, such as `spec.mtu`. Only fields under `spec` are checked against coverage. Array items are not indexed, so a leaf in an item of `spec.addresses` is `spec.addresses.ip`. A coverage entry `<Kind>.<path>` covers its field and every field under it. A refusal by name, `<Kind>/<name>.<path>`, refuses its field and every field under it.
+- **The element reference.** `spec.networkElementRef` is never rendered, so it is not part of coverage. A declaration may list it, and no `valid` case has to set it. A provider may refuse it only for a kind it covers no other field of.
 - **Emitted leaves.** The kit has no schema, so it finds the leaves of a `JSON` or `JSON_IETF` value by walking it: object members are elements, and each object in an array is a list entry keyed by its scalar members. A pattern that names a key matches an entry whose member of that name has the key's value.
 - **Never owned.** A compiled path touches a never-owned path when one is at, under or above the other, since a replace above a never-owned path would overwrite it.
 

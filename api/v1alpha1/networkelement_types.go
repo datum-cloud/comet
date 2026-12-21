@@ -44,7 +44,7 @@ const (
 
 	// NetworkElementOutOfBandManagement is true when the agent's session
 	// reaches the element at an address on a never-owned interface, in a
-	// network instance other than the default one.
+	// never-owned network instance other than the default one.
 	NetworkElementOutOfBandManagement = "OutOfBandManagement"
 
 	// NetworkElementPlatformSupported is true when the OS version the element
@@ -131,14 +131,15 @@ const (
 	// ReasonManagementOutOfBand means the element is managed out of band.
 	ReasonManagementOutOfBand = "ManagementOutOfBand"
 
-	// ReasonInBandManagement means the session's address is on an interface
-	// comet could own, or is not in a network instance of its own. On the
+	// ReasonInBandManagement means the session's address is on an interface or
+	// in a network instance that comet could own, or in no instance. On the
 	// Ready condition it means that OutOfBandManagement is not true, and the
 	// message says whether the check failed or could not run.
 	ReasonInBandManagement = "InBandManagement"
 
-	// ReasonCheckPending means the agent has a new session and is still
-	// reading what OutOfBandManagement needs on it.
+	// ReasonCheckPending means the agent has no session yet that was opened
+	// with the element's current settings, or is still reading what
+	// OutOfBandManagement needs on it.
 	ReasonCheckPending = "CheckPending"
 
 	// ReasonManagementAddressNotFound means no interface of the element holds

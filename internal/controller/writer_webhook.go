@@ -15,6 +15,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -30,7 +31,7 @@ const writerWebhookPath = "/validate-comet-datumapis-com-writer"
 
 // writerValidator refuses a write to a comet object by any identity but the
 // one its managed-by label names, or for status, the ones its kind names. It
-// makes no API calls.
+// also refuses to delete a release that is under way. It makes no API calls.
 type writerValidator struct {
 	config *Config
 }
@@ -97,8 +98,26 @@ func (v *writerValidator) check(req *admissionv1.AdmissionRequest, before, after
 			return fmt.Errorf("label %s cannot change from %q to %q", cometv1alpha1.ManagedByLabel, owner, label)
 		}
 	}
+	if req.Operation == admissionv1.Delete && req.Kind.Kind == "ReleaseAuthorization" {
+		return checkReleaseDelete(before)
+	}
 
 	return nil
+}
+
+// checkReleaseDelete refuses to delete a release that has started and is still
+// outstanding. The agent accepts no promotion whose authorization is gone, so a
+// release deleted partway could be neither finished nor undone.
+func checkReleaseDelete(stored *unstructured.Unstructured) error {
+	var release cometv1alpha1.ReleaseAuthorization
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(stored.Object, &release); err != nil {
+		return fmt.Errorf("decode release authorization: %w", err)
+	}
+	if !started(&release) || !release.Outstanding() {
+		return nil
+	}
+
+	return fmt.Errorf("release authorization %s is %s; it can be deleted once it is Completed, or Failed with recoveryVerified", release.Name, release.Status.Phase)
 }
 
 // checkIdentity refuses a username that is not the identity of owner.

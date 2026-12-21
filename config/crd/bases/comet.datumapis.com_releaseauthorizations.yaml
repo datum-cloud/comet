@@ -40,9 +40,13 @@ spec:
         description: |-
           ReleaseAuthorization permits the rollout manager to promote named
           revisions, or, as a DriftRestore, to reactivate committed ones. Its spec
-          is immutable. At most one Release or EmergencyWithdrawal is outstanding
-          per installation, and sequences only rise; the controller enforces that.
-          It reaches the cluster only through the deployment repo.
+          is immutable. A Release starts only while no other started Release or
+          EmergencyWithdrawal is outstanding in the installation, and sequences only
+          rise; the controller enforces that. It reaches the cluster only through the
+          deployment repo.
+
+          Admission refuses to delete a Release or EmergencyWithdrawal that has
+          started and is still outstanding.
         properties:
           apiVersion:
             description: |-
@@ -166,7 +170,8 @@ spec:
                       description: |-
                         Retire decommissions the element with this promotion: its revision
                         is the last it runs, nothing is restored over it and no later release
-                        promotes it.
+                        promotes it. It promotes the revision even if it is already committed,
+                        and the element must still be Active.
                       type: boolean
                     revision:
                       description: Revision is the ConfigRevision to activate.
@@ -195,7 +200,10 @@ spec:
               inputManifest:
                 description: |-
                   InputManifest pins the inputs of a release that changes several
-                  mutable objects; a candidate whose inputs differ is not promoted.
+                  mutable objects; a candidate whose inputs differ is not promoted. It
+                  lists the inputs of every target's revision and no others. Only kind,
+                  name and digest are compared, because a revision that is used again
+                  keeps its first UIDs and generations.
                 items:
                   description: RevisionInput is one source object of a revision.
                   properties:
@@ -394,7 +402,8 @@ spec:
               phase:
                 description: |-
                   Phase is the release's progress. A release is outstanding while
-                  Pending, Started or Unknown.
+                  Pending, Started or Unknown, and while Failed without
+                  recoveryVerified.
                 enum:
                 - Pending
                 - Started
@@ -406,8 +415,10 @@ spec:
                 type: string
               recoveryVerified:
                 description: |-
-                  RecoveryVerified is set on a Failed release once every touched
-                  element is confirmed back on its recovery target.
+                  RecoveryVerified is set on a Failed release once every target that
+                  failed is confirmed back on its recovery target. A target counts no
+                  more if nothing was applied to its element, if its deployment is gone
+                  or recreated, or if the agent reports that the element left Managed.
                 type: boolean
               startedAt:
                 format: date-time

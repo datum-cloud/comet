@@ -153,7 +153,9 @@ type ConfigDeployment struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.targetRevisionRef) || !has(self.recovery.targetDependencyDigest) || self.recovery.targetRevisionRef.name == self.networkElementRef.name + '-' + self.recovery.targetDependencyDigest.substring(0, 10)",message="the recovery target is the element's own, named after the element and its digest"
 // +kubebuilder:validation:XValidation:rule="!has(self.sourceHandoff) || self.source == 'Baseline'",message="sourceHandoff applies only to the Baseline source"
 // +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.targetRevisionRef) || !has(self.activeRevisionRef) || self.recovery.targetRevisionRef.name != self.activeRevisionRef.name",message="the recovery target is not the revision it recovers from"
+// +kubebuilder:validation:XValidation:rule="!has(self.managedFromEpoch) || self.managedFromEpoch <= self.activationEpoch",message="managedFromEpoch is not above the activation epoch"
 // Transition rules:
+// +kubebuilder:validation:XValidation:rule="(has(self.managedFromEpoch) ? self.managedFromEpoch : 0) == (self.source == 'Managed' && oldSelf.source != 'Managed' ? self.activationEpoch : (has(oldSelf.managedFromEpoch) ? oldSelf.managedFromEpoch : 0))",message="managedFromEpoch is set to the activation epoch when the source becomes Managed, and changes at no other time"
 // +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || (self.activationEpoch == 0 && self.source != 'Managed')",message="a deployment is created at epoch zero and not on the Managed source",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="self.networkElementRef == oldSelf.networkElementRef",message="networkElementRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || self.activationEpoch == oldSelf.activationEpoch + 1",message="activationEpoch rises by one per promotion"
@@ -177,6 +179,19 @@ type ConfigDeploymentSpec struct {
 	// +kubebuilder:default=Baseline
 	Source ConfigSource `json:"source,omitempty"`
 
+	// ManagedFromEpoch is the activation epoch at which the deployment last
+	// moved to the Managed source. The controller sets it in that write, and
+	// the schema allows no other change. Unset means zero.
+	//
+	// The baseline can change the element while it is not Managed. So an
+	// epoch committed at or below this one says nothing about what the
+	// element runs now: it is no recovery target, and it does not make a
+	// revision count as committed.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=9007199254740991
+	ManagedFromEpoch int64 `json:"managedFromEpoch,omitempty"`
+
 	// SourceHandoff names the baseline the element returns to when it
 	// leaves Managed, copied from the element's Enrollment.
 	// +optional
@@ -186,7 +201,8 @@ type ConfigDeploymentSpec struct {
 	// element, copied from the element's Enrollment. An epoch the agent
 	// already accepted runs to commit, or rolls back, through the normal
 	// health checks; nothing is aborted mid-Set. A promotion and an unpause
-	// are separate writes.
+	// are separate writes. A started release that has not promoted this
+	// deployment yet fails.
 	// +optional
 	Paused bool `json:"paused,omitempty"`
 

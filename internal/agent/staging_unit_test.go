@@ -374,7 +374,7 @@ func TestStagingSessionEnds(t *testing.T) {
 	rig := newStagingRig(t, nil, "leaf1")
 	rig.subscribe("leaf1")
 	before := rig.deployment("leaf1").ResourceVersion
-	st, _ := rig.elements.sessions.verified(rigKey("leaf1"))
+	st, _, _ := rig.elements.sessions.verified(rigKey("leaf1"))
 	rig.provider.onNormalize(func(context.Context, *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
 		st.session.Close()
 

@@ -1,0 +1,575 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package controller
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+)
+
+// +kubebuilder:rbac:groups=comet.datumapis.com,resources=releaseauthorizations/status,verbs=get;patch
+// +kubebuilder:rbac:groups=comet.datumapis.com,resources=rolloutpolicies,verbs=get;list;watch
+
+// releaseReconciler runs Release authorizations: it starts one at a time,
+// promotes its targets one deployment at a time in name order, and records the
+// outcome. It does not run an EmergencyWithdrawal yet.
+//
+// It decides everything on live reads, because a promotion or a start that the
+// cache does not show yet would be made twice. That needs one worker, which is
+// the default.
+type releaseReconciler struct {
+	client client.Client
+	// live reads from the API server, past the cache.
+	live  client.Reader
+	clock clock.PassiveClock
+}
+
+func (r *releaseReconciler) setup(mgr ctrl.Manager) error {
+	outstanding := handler.EnqueueRequestsFromMapFunc(r.outstandingReleases)
+	specChanged := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, recreated))
+
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("release").
+		For(&cometv1alpha1.ReleaseAuthorization{}).
+		// The end of one release lets the next start.
+		Watches(&cometv1alpha1.ReleaseAuthorization{}, outstanding, builder.WithPredicates(changed(releaseProgress))).
+		// Every report matters, because a heartbeat ends a silence.
+		Watches(&cometv1alpha1.ConfigDeployment{}, outstanding).
+		Watches(&cometv1alpha1.Enrollment{}, outstanding, specChanged).
+		Watches(&cometv1alpha1.RolloutPolicy{}, outstanding, specChanged).
+		Complete(r)
+}
+
+// releaseState is what other objects' reconcilers read from a release's status.
+type releaseState struct {
+	phase    cometv1alpha1.ReleasePhase
+	verified bool
+}
+
+func releaseProgress(release *cometv1alpha1.ReleaseAuthorization) releaseState {
+	return releaseState{release.Status.Phase, release.Status.RecoveryVerified}
+}
+
+func (r *releaseReconciler) outstandingReleases(ctx context.Context, obj client.Object) []reconcile.Request {
+	var releases cometv1alpha1.ReleaseAuthorizationList
+	if err := r.client.List(ctx, &releases, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "list release authorizations")
+
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range releases.Items {
+		if releases.Items[i].Outstanding() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&releases.Items[i])})
+		}
+	}
+
+	return requests
+}
+
+// Reconcile advances one release by at most one start or one promotion.
+func (r *releaseReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	release, err := find[cometv1alpha1.ReleaseAuthorization](ctx, r.live, req.NamespacedName)
+	if err != nil || release == nil {
+		return reconcile.Result{}, err
+	}
+	// A started release is deleted only together with its namespace.
+	if !release.Outstanding() || !release.DeletionTimestamp.IsZero() {
+		return reconcile.Result{}, nil
+	}
+
+	before := release.DeepCopy()
+	var result reconcile.Result
+	switch {
+	case release.Status.Phase == "":
+		// The schema lets a release be cancelled only once it is Pending. This
+		// write triggers another run.
+		release.Status.Phase = cometv1alpha1.ReleasePhasePending
+	case release.Spec.Type != cometv1alpha1.ReleaseTypeRelease:
+		progressing(release, metav1.ConditionFalse, cometv1alpha1.ReleaseReasonNotSupported, "the controller does not run emergency withdrawals yet")
+	case release.Status.Phase == cometv1alpha1.ReleasePhasePending:
+		result, err = r.start(ctx, release)
+	case running(release):
+		result, err = r.advance(ctx, release)
+	default:
+		err = r.verifyRecovery(ctx, release)
+	}
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	if equality.Semantic.DeepEqual(before.Status, release.Status) {
+		return result, nil
+	}
+
+	return result, patchStatus(ctx, r.client, before, release)
+}
+
+// start starts a pending release if nothing holds it back, and cancels it if it
+// can never start.
+func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) (reconcile.Result, error) {
+	var wait reconcile.Result
+	if deadline := release.Spec.StartDeadline; deadline != nil {
+		left := deadline.Sub(r.clock.Now())
+		if left <= 0 {
+			cancel(release, cometv1alpha1.ReleaseReasonStartDeadlinePassed, "the start deadline "+deadline.UTC().Format(time.RFC3339)+" has passed")
+
+			return reconcile.Result{}, nil
+		}
+		wait.RequeueAfter = left
+	}
+
+	var releases cometv1alpha1.ReleaseAuthorizationList
+	if err := r.live.List(ctx, &releases, client.InNamespace(release.Namespace)); err != nil {
+		return reconcile.Result{}, fmt.Errorf("list release authorizations: %w", err)
+	}
+	if other := supersededBy(release, releases.Items); other != nil {
+		cancel(release, cometv1alpha1.ReleaseReasonSuperseded,
+			fmt.Sprintf("%s, with sequence %d, has already started, and sequences only rise", other.Name, other.Spec.Sequence))
+
+		return reconcile.Result{}, nil
+	}
+	if other := heldBackBy(release, releases.Items); other != nil {
+		progressing(release, metav1.ConditionFalse, cometv1alpha1.ReleaseReasonWaitingForRelease, "waiting for "+other.Name)
+
+		return wait, nil
+	}
+
+	err := r.checkRelease(ctx, release)
+	var refused *targetError
+	var missing *missingPolicyError
+	switch {
+	case errors.As(err, &refused):
+		cancel(release, refused.reason, refused.message)
+
+		return reconcile.Result{}, nil
+	case errors.As(err, &missing):
+		progressing(release, metav1.ConditionFalse, cometv1alpha1.ReleaseReasonWaitingForPolicy, missing.Error())
+
+		return wait, nil
+	case err != nil:
+		return reconcile.Result{}, err
+	}
+
+	now := metav1.NewTime(r.clock.Now())
+	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
+	release.Status.StartedAt = &now
+	progressing(release, metav1.ConditionTrue, cometv1alpha1.ReleaseReasonPromoting, committedOf(0, release))
+
+	return reconcile.Result{}, nil
+}
+
+// supersededBy returns a release that has started with the same or a higher
+// sequence, or nil.
+func supersededBy(release *cometv1alpha1.ReleaseAuthorization, others []cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.ReleaseAuthorization {
+	for i := range others {
+		other := &others[i]
+		if other.UID != release.UID && other.Spec.Type != cometv1alpha1.ReleaseTypeDriftRestore && started(other) && other.Spec.Sequence >= release.Spec.Sequence {
+			return other
+		}
+	}
+
+	return nil
+}
+
+// heldBackBy returns an authorization that the release has to wait for, or nil.
+// Pending releases go in sequence order, since each is outstanding for the
+// other. A pending emergency withdrawal holds back nothing, because it cannot
+// start yet.
+func heldBackBy(release *cometv1alpha1.ReleaseAuthorization, others []cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.ReleaseAuthorization {
+	for i := range others {
+		other := &others[i]
+		if other.UID == release.UID || !other.Outstanding() {
+			continue
+		}
+		if started(other) || other.Spec.Type == cometv1alpha1.ReleaseTypeRelease && other.Spec.Sequence < release.Spec.Sequence {
+			return other
+		}
+	}
+
+	return nil
+}
+
+// checkRelease returns a targetError if a target cannot be promoted, and a
+// missingPolicyError if one has no rollout policy.
+func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) error {
+	var revisions []*cometv1alpha1.ConfigRevision
+	var missing error
+	for _, target := range sortedTargets(release) {
+		objects, err := r.targetObjects(ctx, release.Namespace, target)
+		if err != nil {
+			return err
+		}
+		if err := checkTarget(release, target, objects); err != nil {
+			return err
+		}
+		revisions = append(revisions, objects.revision)
+
+		policy, err := r.policy(ctx, objects.enrollment)
+		var none *missingPolicyError
+		if errors.As(err, &none) {
+			missing = err
+
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := activationSettings(policy, objects.revision); err != nil {
+			return err
+		}
+	}
+	if len(release.Spec.InputManifest) > 0 {
+		if err := checkManifest(release, revisions); err != nil {
+			return err
+		}
+	}
+
+	return missing
+}
+
+// advance records where a running release's targets stand, and promotes the
+// next one if it can.
+func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) (reconcile.Result, error) {
+	deployments, err := r.deployments(ctx, release.Namespace)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	var waiting, inProgress *cometv1alpha1.ReleaseTarget
+	done := 0
+	for _, target := range sortedTargets(release) {
+		d := deployments[target.Deployment]
+		switch stateOf(d, release, target) {
+		case targetFailed:
+			fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(d, target))
+
+			return reconcile.Result{}, nil
+		case targetCommitted:
+			done++
+		case targetActivating:
+			inProgress = cmp.Or(inProgress, target)
+		case targetWaiting:
+			waiting = cmp.Or(waiting, target)
+		}
+	}
+
+	switch {
+	case inProgress != nil:
+		return r.watchAgent(ctx, release, deployments[inProgress.Deployment], done)
+	case waiting != nil:
+		return r.next(ctx, release, waiting, deployments, done)
+	default:
+		now := metav1.NewTime(r.clock.Now())
+		release.Status.Phase = cometv1alpha1.ReleasePhaseCompleted
+		release.Status.FinishedAt = &now
+		progressing(release, metav1.ConditionFalse, cometv1alpha1.ReleaseReasonCompleted, committedOf(done, release))
+
+		return reconcile.Result{}, nil
+	}
+}
+
+// watchAgent handles a release whose target is activating: the release is
+// Unknown while the agent is silent.
+func (r *releaseReconciler) watchAgent(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment, done int) (reconcile.Result, error) {
+	timeout, err := r.heartbeatTimeout(ctx, d)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	// An agent that writes no heartbeat is taken to have reported last when
+	// the release started. Its epochs still move the release on.
+	last := release.Status.StartedAt
+	if d.Status.HeartbeatTime != nil {
+		last = d.Status.HeartbeatTime
+	}
+	var left time.Duration
+	if last != nil {
+		left = timeout - r.clock.Since(last.Time)
+	}
+	if left <= 0 {
+		silent(release, d)
+
+		return reconcile.Result{}, nil
+	}
+	promoting(release, fmt.Sprintf("%s; %s is activating", committedOf(done, release), d.Name))
+
+	return reconcile.Result{RequeueAfter: left}, nil
+}
+
+// next promotes the target, or says what it waits for.
+func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
+	deployments map[string]*cometv1alpha1.ConfigDeployment, done int) (reconcile.Result, error) {
+	waitFor := func(reason, message string) {
+		release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
+		progressing(release, metav1.ConditionTrue, reason, committedOf(done, release)+"; "+message)
+	}
+
+	var result reconcile.Result
+	objects, err := r.targetObjects(ctx, release.Namespace, target)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	err = checkTarget(release, target, objects)
+	if err == nil {
+		result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, deployments, waitFor)
+	}
+	var refused *targetError
+	var missing *missingPolicyError
+	switch {
+	case errors.As(err, &refused):
+		fail(release, r.clock.Now(), deployments, refused.reason, refused.message)
+
+		return reconcile.Result{}, nil
+	case errors.As(err, &missing):
+		waitFor(cometv1alpha1.ReleaseReasonWaitingForPolicy, missing.Error())
+
+		return reconcile.Result{}, nil
+	case err != nil:
+		return reconcile.Result{}, err
+	default:
+		return result, nil
+	}
+}
+
+// promoteNext promotes a target that checkTarget accepts once nothing else is
+// activating, its agent reports and it is staged. It returns when to look at
+// the heartbeat again, or zero.
+func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
+	objects *targetObjects, deployments map[string]*cometv1alpha1.ConfigDeployment, waitFor func(reason, message string)) (time.Duration, error) {
+	policy, err := r.policy(ctx, objects.enrollment)
+	if err != nil {
+		return 0, err
+	}
+	settings, err := activationSettings(policy, objects.revision)
+	if err != nil {
+		return 0, err
+	}
+	busy, err := r.inFlight(ctx, release.Namespace, deployments)
+	if err != nil {
+		return 0, err
+	}
+	d := objects.deployment
+	heartbeat := d.Status.HeartbeatTime
+	var left time.Duration
+	if heartbeat != nil {
+		left = policyTimeout(policy) - r.clock.Since(heartbeat.Time)
+	}
+	unstaged := awaitingStaging(d, target)
+	switch {
+	case len(busy) > 0:
+		waitFor(cometv1alpha1.ReleaseReasonWaitingForActivation, joinCapped(busy)+" is still activating")
+	case heartbeat != nil && left <= 0:
+		silent(release, d)
+	case unstaged != "":
+		waitFor(cometv1alpha1.ReleaseReasonWaitingForStaging, unstaged)
+
+		return left, nil
+	default:
+		if err := r.promote(ctx, release, target, objects, settings); err != nil {
+			return 0, err
+		}
+		// The write triggers another run, which sets the heartbeat timer.
+		waitFor(cometv1alpha1.ReleaseReasonPromoting, d.Name+" is activating")
+	}
+
+	return 0, nil
+}
+
+// inFlight names the deployments with an epoch in flight, in order. An epoch
+// whose authorization is over is not in flight: it ended, or the agent refused
+// it, and no longer says so once the deployment has a new generation.
+func (r *releaseReconciler) inFlight(ctx context.Context, namespace string, deployments map[string]*cometv1alpha1.ConfigDeployment) ([]string, error) {
+	var releases cometv1alpha1.ReleaseAuthorizationList
+	if err := r.live.List(ctx, &releases, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list release authorizations: %w", err)
+	}
+	var names []string
+	for name, d := range deployments {
+		if d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight() && slices.ContainsFunc(releases.Items, func(release cometv1alpha1.ReleaseAuthorization) bool {
+			return promotedUnder(d, &release) && (release.Outstanding() || release.Spec.Type == cometv1alpha1.ReleaseTypeDriftRestore)
+		}) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+
+	return names, nil
+}
+
+// verifyRecovery looks again at a failed release.
+func (r *releaseReconciler) verifyRecovery(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) error {
+	deployments, err := r.deployments(ctx, release.Namespace)
+	if err != nil {
+		return err
+	}
+	release.Status.RecoveryVerified = allRecovered(release, deployments)
+
+	return nil
+}
+
+func allRecovered(release *cometv1alpha1.ReleaseAuthorization, deployments map[string]*cometv1alpha1.ConfigDeployment) bool {
+	return !slices.ContainsFunc(release.Spec.Deployments, func(target cometv1alpha1.ReleaseTarget) bool {
+		return !recovered(deployments[target.Deployment], release, &target)
+	})
+}
+
+// deployments returns the namespace's deployments by name.
+func (r *releaseReconciler) deployments(ctx context.Context, namespace string) (map[string]*cometv1alpha1.ConfigDeployment, error) {
+	var list cometv1alpha1.ConfigDeploymentList
+	if err := r.live.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list deployments: %w", err)
+	}
+	deployments := make(map[string]*cometv1alpha1.ConfigDeployment, len(list.Items))
+	for i := range list.Items {
+		deployments[list.Items[i].Name] = &list.Items[i]
+	}
+
+	return deployments, nil
+}
+
+func (r *releaseReconciler) targetObjects(ctx context.Context, namespace string, target *cometv1alpha1.ReleaseTarget) (*targetObjects, error) {
+	// A deployment, its enrollment and its element share one name.
+	key := client.ObjectKey{Namespace: namespace, Name: target.Deployment}
+	var o targetObjects
+	var err error
+	if o.deployment, err = find[cometv1alpha1.ConfigDeployment](ctx, r.live, key); err != nil {
+		return nil, err
+	}
+	if o.enrollment, err = find[cometv1alpha1.Enrollment](ctx, r.live, key); err != nil {
+		return nil, err
+	}
+	if o.element, err = find[cometv1alpha1.NetworkElement](ctx, r.live, key); err != nil {
+		return nil, err
+	}
+	if o.revision, err = find[cometv1alpha1.ConfigRevision](ctx, r.live, client.ObjectKey{Namespace: namespace, Name: target.Revision}); err != nil {
+		return nil, err
+	}
+
+	return &o, nil
+}
+
+// missingPolicyError is an enrollment whose rollout policy does not exist.
+type missingPolicyError struct{ enrollment, policy string }
+
+func (e *missingPolicyError) Error() string {
+	return fmt.Sprintf("rollout policy %s of enrollment %s does not exist", e.policy, e.enrollment)
+}
+
+func (r *releaseReconciler) policy(ctx context.Context, enrollment *cometv1alpha1.Enrollment) (*cometv1alpha1.RolloutPolicy, error) {
+	name := enrollment.Spec.RolloutPolicyRef.Name
+	policy, err := find[cometv1alpha1.RolloutPolicy](ctx, r.live, client.ObjectKey{Namespace: enrollment.Namespace, Name: name})
+	if err == nil && policy == nil {
+		return nil, &missingPolicyError{enrollment.Name, name}
+	}
+
+	return policy, err
+}
+
+func policyTimeout(policy *cometv1alpha1.RolloutPolicy) time.Duration {
+	return time.Duration(policy.Spec.HeartbeatTimeoutSeconds) * time.Second
+}
+
+// defaultHeartbeatTimeout is the schema's default.
+const defaultHeartbeatTimeout = time.Minute
+
+// heartbeatTimeout returns the timeout for a deployment that is activating,
+// whose enrollment or policy can be gone by now.
+func (r *releaseReconciler) heartbeatTimeout(ctx context.Context, d *cometv1alpha1.ConfigDeployment) (time.Duration, error) {
+	enrollment, err := find[cometv1alpha1.Enrollment](ctx, r.live, client.ObjectKeyFromObject(d))
+	if err != nil {
+		return 0, err
+	}
+	if enrollment == nil {
+		return defaultHeartbeatTimeout, nil
+	}
+	policy, err := r.policy(ctx, enrollment)
+	var missing *missingPolicyError
+	if errors.As(err, &missing) {
+		return defaultHeartbeatTimeout, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	return policyTimeout(policy), nil
+}
+
+// sortedTargets returns the release's targets in name order.
+func sortedTargets(release *cometv1alpha1.ReleaseAuthorization) []*cometv1alpha1.ReleaseTarget {
+	targets := make([]*cometv1alpha1.ReleaseTarget, len(release.Spec.Deployments))
+	for i := range release.Spec.Deployments {
+		targets[i] = &release.Spec.Deployments[i]
+	}
+	slices.SortFunc(targets, func(a, b *cometv1alpha1.ReleaseTarget) int { return strings.Compare(a.Deployment, b.Deployment) })
+
+	return targets
+}
+
+func describeFailure(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) string {
+	if d == nil || string(d.UID) != target.DeploymentUID {
+		return fmt.Sprintf("deployment %s with UID %s is gone", target.Deployment, target.DeploymentUID)
+	}
+	how := "failed"
+	switch activeOutcome(d) {
+	case epochRefused:
+		how = "was refused by the agent"
+	case epochAbandoned:
+		how = "had not committed when the element left Managed"
+	}
+
+	return fmt.Sprintf("epoch %d of deployment %s %s", d.Spec.ActivationEpoch, d.Name, how)
+}
+
+func committedOf(done int, release *cometv1alpha1.ReleaseAuthorization) string {
+	return fmt.Sprintf("%d of %d targets committed", done, len(release.Spec.Deployments))
+}
+
+func cancel(release *cometv1alpha1.ReleaseAuthorization, reason, message string) {
+	release.Status.Phase = cometv1alpha1.ReleasePhaseCancelled
+	progressing(release, metav1.ConditionFalse, reason, message)
+}
+
+// fail ends the release. Recovery is checked in the same write, since a target
+// that was refused before its promotion needs none.
+func fail(release *cometv1alpha1.ReleaseAuthorization, now time.Time, deployments map[string]*cometv1alpha1.ConfigDeployment, reason, message string) {
+	finished := metav1.NewTime(now)
+	release.Status.Phase = cometv1alpha1.ReleasePhaseFailed
+	release.Status.FinishedAt = &finished
+	release.Status.RecoveryVerified = allRecovered(release, deployments)
+	progressing(release, metav1.ConditionFalse, reason, message+"; nothing more is promoted")
+}
+
+func silent(release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) {
+	release.Status.Phase = cometv1alpha1.ReleasePhaseUnknown
+	progressing(release, metav1.ConditionUnknown, cometv1alpha1.ReleaseReasonAgentSilent, "no report from the agent of "+d.Name+" within the heartbeat timeout; nothing is promoted until it reports")
+}
+
+func promoting(release *cometv1alpha1.ReleaseAuthorization, message string) {
+	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
+	progressing(release, metav1.ConditionTrue, cometv1alpha1.ReleaseReasonPromoting, message)
+}
+
+func progressing(release *cometv1alpha1.ReleaseAuthorization, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
+		Type: cometv1alpha1.ReleaseConditionProgressing, Status: status, Reason: reason, Message: message, ObservedGeneration: release.Generation,
+	})
+}

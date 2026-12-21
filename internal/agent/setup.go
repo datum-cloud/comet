@@ -132,6 +132,9 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		Named("networkelement-checks").
 		For(&cometv1alpha1.NetworkElement{}).
 		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(r.platformElements)).
+		// A Secret that changes and changes back can leave the session as it
+		// is, so nothing else would end the wait for another one.
+		WatchesRawSource(source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements))).
 		WatchesRawSource(sessions.Source()).
 		WithOptions(checks.options()).
 		Complete(checks)
@@ -153,10 +156,13 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		return fmt.Errorf("platform reconciler: %w", err)
 	}
 
-	return setupStaging(mgr, newStagingReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock))
+	return setupStaging(mgr, newStagingReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock),
+		source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
 }
 
-func setupStaging(mgr ctrl.Manager, r *stagingReconciler) error {
+// setupStaging registers r. secrets queues the elements that use a Secret,
+// for the same reason as the checks need it.
+func setupStaging(mgr ctrl.Manager, r *stagingReconciler, secrets source.Source) error {
 	if err := mgr.Add(r.watches); err != nil {
 		return fmt.Errorf("add the config subscriptions: %w", err)
 	}
@@ -166,6 +172,7 @@ func setupStaging(mgr ctrl.Manager, r *stagingReconciler) error {
 		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&cometv1alpha1.NetworkElement{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(elementChanged())).
 		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(r.elements.platformElements), builder.WithPredicates(declarationChanged())).
+		WatchesRawSource(secrets).
 		WatchesRawSource(r.elements.sessions.Source()).
 		WatchesRawSource(r.providers.source(r.providerElements)).
 		WatchesRawSource(r.source()).

@@ -110,6 +110,29 @@ func TestControllerRoleNeverDeletesDeployments(t *testing.T) {
 	}
 }
 
+// Releases are written by the deployment repo; the controller only reports on
+// them.
+func TestControllerRoleWritesReleaseStatusOnly(t *testing.T) {
+	for resource, want := range map[string][]string{
+		"releaseauthorizations":        {"get", "list", "watch"},
+		"releaseauthorizations/status": {"get", "patch"},
+		"rolloutpolicies":              {"get", "list", "watch"},
+	} {
+		var verbs []string
+		for _, r := range readRoles(t, "role.yaml", "comet-controller") {
+			for _, rule := range r.Rules {
+				if slices.Contains(rule.Resources, resource) || slices.Contains(rule.Resources, "*") {
+					verbs = append(verbs, rule.Verbs...)
+				}
+			}
+		}
+		slices.Sort(verbs)
+		if !slices.Equal(verbs, want) {
+			t.Errorf("the controller may %v %s, want %v", verbs, resource, want)
+		}
+	}
+}
+
 // The agent reads Secrets, in the installation's namespace only.
 func TestAgentRoleReadsSecretsInOneNamespace(t *testing.T) {
 	found := false

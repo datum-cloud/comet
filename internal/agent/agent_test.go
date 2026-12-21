@@ -116,6 +116,12 @@ func startAgentWith(t *testing.T, env *testenv.Env, sessions *Sessions, provider
 	if err != nil {
 		t.Fatal(err)
 	}
+	runAgent(t, mgr, sessions, providers, opts.LeaderElection)
+}
+
+// runAgent sets the agent up on mgr and runs that until the test ends.
+func runAgent(t *testing.T, mgr ctrl.Manager, sessions *Sessions, providers *providers, canLoseLease bool) {
+	t.Helper()
 	if providers == nil {
 		providers = newProviders(providerFiles{}, 9443, clock.RealClock{})
 	}
@@ -129,7 +135,7 @@ func startAgentWith(t *testing.T, env *testenv.Env, sessions *Sessions, provider
 	t.Cleanup(func() {
 		cancel()
 		// An agent that lost its lease has stopped with an error already.
-		if err := <-done; err != nil && !opts.LeaderElection {
+		if err := <-done; err != nil && !canLoseLease {
 			t.Errorf("manager: %v", err)
 		}
 	})

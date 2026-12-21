@@ -159,7 +159,7 @@ func (r *stagingReconciler) Reconcile(ctx context.Context, req reconcile.Request
 
 	// The subscription is kept under every source, also while nothing can be
 	// staged, so that staging can start at once.
-	st, open := r.elements.sessions.verified(key)
+	st, _, open := r.elements.sessions.verified(key)
 	platform, err := r.platform(ctx, &element)
 	if err != nil {
 		return reconcile.Result{}, err

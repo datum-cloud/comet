@@ -171,7 +171,7 @@ func testPlatform(name, provider, providerPlatform string) *cometv1alpha1.Platfo
 			ProviderPlatform: providerPlatform,
 			SemanticsVersion: "1.0.0",
 			OwnedPaths:       []string{"/interfaces/interface[name=*]"},
-			NeverOwnedPaths:  []string{"/interfaces/interface[name=mgmt0]"},
+			NeverOwnedPaths:  []string{"/interfaces/interface[name=mgmt0]", "/network-instances/network-instance[name=mgmt]"},
 		},
 	}
 }

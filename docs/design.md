@@ -300,7 +300,7 @@ The controller sets `IntentResolved` on each `NetworkElement`. It checks in this
 | `False` | `NotCovered` | An intent object sets a field the platform does not cover. The controller checks coverage again here, because an object's `Covered` condition can be out of date |
 | `False` | `ReferenceNotFound` | An intent object names an object or an interface that the element does not have |
 | `False` | `RevisionTooLarge` | The revision would exceed 1 MiB or 4096 objects |
-| `False` | `RevisionConflict` | A `ConfigRevision` with the expected name exists and holds something else. The controller does not change it |
+| `False` | `RevisionConflict` | A `ConfigRevision` with the expected name exists and holds something else. The controller does not change it, so this stays until the intent changes or that `ConfigRevision` is removed |
 | `True` | `Resolved` | `status.currentRevisionRef` names the revision of the element's intent |
 
 - `IntentResolved` does not affect `Ready`, so bad intent does not block a repair of the element.
@@ -309,8 +309,8 @@ The controller sets `IntentResolved` on each `NetworkElement`. It checks in this
 
 Whatever takes a revision from `currentRevisionRef` follows two rules:
 
-- Take a new candidate only while `IntentResolved` is `True` for the element's current generation and the revision's `target` and `platform` match the element's.
-- If the named revision does not exist, read `currentRevisionRef` again. The controller may have replaced it and deleted the old revision between the two reads.
+- **Check `IntentResolved`, not only the ref.** Take a new candidate only while the condition is `True` for the element's current generation and the revision's `target` and `platform` match the element's.
+- **Retry when a named revision is missing.** Cleanup can delete a revision between the moment a consumer reads its name and the moment the consumer's own reference to it is stored. Cleanup alone cannot close that window. After a consumer stores a reference it checks that the revision exists, and if not it reads `currentRevisionRef` again and starts over.
 
 #### Revision cleanup
 

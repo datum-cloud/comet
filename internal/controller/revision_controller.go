@@ -266,7 +266,7 @@ func (r *revisionReconciler) ensure(ctx context.Context, element *cometv1alpha1.
 	}
 	if !sameRevision(&stored, rev) {
 		return &unresolvedError{cometv1alpha1.ReasonRevisionConflict,
-			fmt.Sprintf("ConfigRevision %s exists with other content; it is not changed", rev.Name)}
+			fmt.Sprintf("ConfigRevision %s exists with other content and is not changed; this stays until the intent changes or that ConfigRevision is removed", rev.Name)}
 	}
 
 	return nil

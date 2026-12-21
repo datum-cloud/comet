@@ -408,7 +408,8 @@ func testNameConflict(t *testing.T, f *fixture) {
 	f.createAs(t, cometController, foreign)
 
 	f.patch(t, e, func() { e.Spec.Serial = "SN0001" })
-	got := f.waitIntent(t, cometv1alpha1.ReasonRevisionConflict, foreign.Name)
+	got := f.waitIntent(t, cometv1alpha1.ReasonRevisionConflict,
+		foreign.Name, "stays until the intent changes or that ConfigRevision is removed")
 	if got.Status.CurrentRevisionRef != nil {
 		t.Errorf("currentRevisionRef = %+v, want none", got.Status.CurrentRevisionRef)
 	}

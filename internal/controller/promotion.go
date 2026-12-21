@@ -74,10 +74,15 @@ func sortedSet(values []string) []string {
 
 // recoveryTarget returns the commit the agent may restore if the target's
 // activation fails, or nil if there is none. previous is the revision of the
-// deployment's last commit, nil if it does not exist.
-func recoveryTarget(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget, previous *cometv1alpha1.ConfigRevision) (*commit, error) {
+// deployment's last commit, nil if it does not exist, and promoted the one to
+// activate.
+func recoveryTarget(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget, promoted, previous *cometv1alpha1.ConfigRevision) (*commit, error) {
 	c := committed(d)
 	if c == nil || previous == nil || target.Retire || c.revision == target.Revision {
+		return nil, nil
+	}
+	// It was made for hardware that has been replaced since.
+	if previous.Spec.Target != promoted.Spec.Target {
 		return nil, nil
 	}
 	if d.Spec.Recovery != nil {
@@ -154,7 +159,7 @@ func (r *releaseReconciler) promote(ctx context.Context, release *cometv1alpha1.
 			return err
 		}
 	}
-	restore, err := recoveryTarget(d, target, previous)
+	restore, err := recoveryTarget(d, target, objects.revision, previous)
 	if err != nil {
 		return err
 	}

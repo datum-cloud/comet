@@ -401,18 +401,43 @@ func TestStagedTakenBack(t *testing.T) {
 }
 
 // TestReleaseWaitsForActivation checks that a release promotes nothing while
-// another deployment's epoch is in flight.
+// another deployment's epoch is in flight, here under a drift restore.
 func TestReleaseWaitsForActivation(t *testing.T) {
 	one, busy := member("element-1"), member("element-2")
-	activate(busy.deployment, busy.revision, 1, "earlier-uid")
+	restore := testRelease("restore-1", 1)
+	restore.Spec.Type = cometv1alpha1.ReleaseTypeDriftRestore
+	activate(busy.deployment, busy.revision, 1, string(restore.UID))
 	release := testRelease("release-1", 1, one)
-	w := newRollout(append(members(one, busy), release)...)
+	w := newRollout(append(members(one, busy), restore, release)...)
 	w.begin(t, release)
 	w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForActivation)
 	w.epoch(t, "element-1", 0)
 	w.change(t, "element-2", applied)
 	w.step(t, release)
 	w.epoch(t, "element-1", 1)
+}
+
+// TestRefusalForgotten checks that a refused epoch holds back no later release
+// once the deployment has a new generation, for which the agent, here because
+// the element is paused, reports another reason.
+func TestRefusalForgotten(t *testing.T) {
+	one, two := member("element-1"), member("element-2")
+	first, second := testRelease("release-1", 1, one), testRelease("release-2", 2, two)
+	w := newRollout(append(members(one, two), first, second)...)
+	w.begin(t, first)
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
+		reportRefusal(d, cometv1alpha1.DeploymentReasonPromotionRefused)
+	})
+	w.step(t, first)
+	if got := w.want(t, first, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonTargetFailed); !got.Status.RecoveryVerified {
+		t.Error("a refused epoch needs recovery")
+	}
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
+		d.Generation++
+		reportRefusal(d, cometv1alpha1.DeploymentReasonPaused)
+	})
+	w.begin(t, second)
+	w.epoch(t, "element-2", 1)
 }
 
 // TestReleaseRecovery follows a failed target until it is recovered.

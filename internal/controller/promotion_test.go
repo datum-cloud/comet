@@ -85,6 +85,9 @@ func TestPromotionSpec(t *testing.T) {
 		"committed under another deployment": {func(d dep, _ target, _ rev) { d.Status.AppliedEpoch = 9 }, false, cometv1alpha1.Recovery{}},
 		"same revision":                      {func(d dep, tt target, _ rev) { d.Status.AppliedRevision = tt.Revision }, false, cometv1alpha1.Recovery{}},
 		"retire":                             {func(_ dep, tt target, _ rev) { tt.Retire = true }, false, cometv1alpha1.Recovery{Retired: true}},
+		"committed on replaced hardware": {
+			func(_ dep, _ target, previous rev) { previous.Spec.Target.Serial = "SN0000" }, false, cometv1alpha1.Recovery{},
+		},
 		"revoked prefixes stay": {func(d dep, _ target, _ rev) {
 			d.Spec.Recovery = &cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}
 		}, true, cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}},
@@ -106,7 +109,7 @@ func TestPromotionSpec(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			restore, err := recoveryTarget(m.deployment, target, previous)
+			restore, err := recoveryTarget(m.deployment, target, m.revision, previous)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +139,7 @@ func TestPromotionSpec(t *testing.T) {
 		m := member("element-1")
 		m.commit(revisionOf(m.element, "b"))
 		release := testRelease("release-1", 1, m)
-		if restore, err := recoveryTarget(m.deployment, &release.Spec.Deployments[0], nil); restore != nil || err != nil {
+		if restore, err := recoveryTarget(m.deployment, &release.Spec.Deployments[0], m.revision, nil); restore != nil || err != nil {
 			t.Errorf("recovery target = %+v, %v, want none", restore, err)
 		}
 	})

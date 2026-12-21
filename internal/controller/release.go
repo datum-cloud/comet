@@ -363,11 +363,9 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 	if err != nil {
 		return 0, err
 	}
-	var busy []string
-	for name, d := range deployments {
-		if activating(d) {
-			busy = append(busy, name)
-		}
+	busy, err := r.inFlight(ctx, release.Namespace, deployments)
+	if err != nil {
+		return 0, err
 	}
 	d := objects.deployment
 	heartbeat := d.Status.HeartbeatTime
@@ -378,7 +376,6 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 	unstaged := awaitingStaging(d, target)
 	switch {
 	case len(busy) > 0:
-		slices.Sort(busy)
 		waitFor(cometv1alpha1.ReleaseReasonWaitingForActivation, joinCapped(busy)+" is still activating")
 	case heartbeat != nil && left <= 0:
 		silent(release, d)
@@ -395,6 +392,27 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 	}
 
 	return 0, nil
+}
+
+// inFlight names the deployments with an epoch in flight, in order. An epoch
+// whose authorization is over is not in flight: it ended, or the agent refused
+// it, and no longer says so once the deployment has a new generation.
+func (r *releaseReconciler) inFlight(ctx context.Context, namespace string, deployments map[string]*cometv1alpha1.ConfigDeployment) ([]string, error) {
+	var releases cometv1alpha1.ReleaseAuthorizationList
+	if err := r.live.List(ctx, &releases, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list release authorizations: %w", err)
+	}
+	var names []string
+	for name, d := range deployments {
+		if d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight() && slices.ContainsFunc(releases.Items, func(release cometv1alpha1.ReleaseAuthorization) bool {
+			return promotedUnder(d, &release) && (release.Outstanding() || release.Spec.Type == cometv1alpha1.ReleaseTypeDriftRestore)
+		}) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+
+	return names, nil
 }
 
 // verifyRecovery looks again at a failed release.

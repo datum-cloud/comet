@@ -131,12 +131,6 @@ func refused(d *cometv1alpha1.ConfigDeployment) bool {
 		(accepted.Reason == cometv1alpha1.DeploymentReasonPromotionRefused || accepted.Reason == cometv1alpha1.DeploymentReasonDigestMismatch)
 }
 
-// activating reports whether the deployment has an epoch in flight, under any
-// authorization.
-func activating(d *cometv1alpha1.ConfigDeployment) bool {
-	return d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight()
-}
-
 // targetState is where one target of a release stands.
 type targetState int
 
@@ -268,8 +262,8 @@ func checkTarget(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alp
 		return refuse(cometv1alpha1.ReleaseReasonDeploymentPaused, "it is paused")
 	case d.Spec.Recovery != nil && d.Spec.Recovery.Retired:
 		return refuse(cometv1alpha1.ReleaseReasonDeploymentRetired, "it is retired")
-	case element == nil:
-		return refuse(cometv1alpha1.ReleaseReasonElementNotActive, "its network element does not exist")
+	case element == nil || !element.DeletionTimestamp.IsZero():
+		return refuse(cometv1alpha1.ReleaseReasonElementNotActive, "its network element does not exist or is being deleted")
 	case element.Spec.Lifecycle != cometv1alpha1.LifecycleActive:
 		return refuse(cometv1alpha1.ReleaseReasonElementNotActive, "its network element is %s, not Active", element.Spec.Lifecycle)
 	case revision == nil:

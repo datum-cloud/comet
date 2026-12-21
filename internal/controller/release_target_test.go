@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -359,6 +360,7 @@ func TestCheckTarget(t *testing.T) {
 		"no enrollment":             {func(_ rel, o obj) { o.enrollment = nil }, cometv1alpha1.ReleaseReasonDeploymentPaused},
 		"retired":                   {func(_ rel, o obj) { o.deployment.Spec.Recovery = &cometv1alpha1.Recovery{Retired: true} }, cometv1alpha1.ReleaseReasonDeploymentRetired},
 		"no element":                {func(_ rel, o obj) { o.element = nil }, cometv1alpha1.ReleaseReasonElementNotActive},
+		"element being deleted":     {func(_ rel, o obj) { o.element.DeletionTimestamp = &metav1.Time{Time: time.Unix(1700000000, 0)} }, cometv1alpha1.ReleaseReasonElementNotActive},
 		"element decommissioning":   {func(_ rel, o obj) { o.element.Spec.Lifecycle = cometv1alpha1.LifecycleDecommissioning }, cometv1alpha1.ReleaseReasonElementNotActive},
 		"no revision":               {func(_ rel, o obj) { o.revision = nil }, cometv1alpha1.ReleaseReasonRevisionNotFound},
 		"another element's":         {func(_ rel, o obj) { o.revision.Spec.Target.Name = "element-2" }, cometv1alpha1.ReleaseReasonRevisionOfAnother},

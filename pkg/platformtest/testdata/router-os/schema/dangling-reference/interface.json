@@ -1,0 +1,6 @@
+{
+  "resources": [
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "Route", "metadata": {"name": "r1"}, "spec": {"prefix": "198.51.100.0/24", "interface": "eth9"}}
+  ],
+  "refused": ["/routes/route[name=r1]/config/interface"]
+}

@@ -138,8 +138,9 @@ const (
 // is immutable, and the controller enforces the order between them. A Release
 // starts only while no other started Release and no EmergencyWithdrawal is
 // outstanding in the installation, and its sequence must be above that of every
-// one that has started. An EmergencyWithdrawal waits only for another
-// EmergencyWithdrawal. It reaches the cluster only through the deployment repo.
+// one that has started. An EmergencyWithdrawal waits only while another one is
+// Started or Unknown, or is Pending with a lower sequence. It reaches the
+// cluster only through the deployment repo.
 //
 // Admission refuses to delete a Release or EmergencyWithdrawal that has
 // started and is still outstanding.
@@ -200,11 +201,12 @@ type ReleaseAuthorizationSpec struct {
 	DeploymentSelector *DeploymentSelector `json:"deploymentSelector,omitempty"`
 
 	// WithdrawnPrefixes are the originations an EmergencyWithdrawal
-	// removes; its revisions may change nothing else. Each promotion adds them
-	// to the deployment's revoked prefixes, of which it can hold 64.
+	// removes; its revisions may change nothing else. There are at most 64,
+	// because each promotion adds them to the deployment's revoked prefixes,
+	// which hold 64 in all.
 	// +optional
 	// +listType=set
-	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="withdrawn prefixes are prefixes"
 	WithdrawnPrefixes []string `json:"withdrawnPrefixes,omitempty"`
@@ -339,7 +341,8 @@ type DomainStatus struct {
 }
 
 // Outstanding reports whether the authorization still blocks another
-// Release or EmergencyWithdrawal. A DriftRestore never does.
+// Release. An EmergencyWithdrawal waits for less, and a DriftRestore blocks
+// nothing.
 func (r *ReleaseAuthorization) Outstanding() bool {
 	if r.Spec.Type == ReleaseTypeDriftRestore {
 		return false

@@ -396,7 +396,8 @@ func checkWithdrawal(release *cometv1alpha1.ReleaseAuthorization, objects *targe
 		return err
 	}
 	if changed != "" {
-		return refuse(cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, "revision %s changes %s, compared with committed revision %s, in more than the withdrawn prefixes",
+		return refuse(cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, "revision %s changes %s, compared with committed revision %s, in more than the withdrawn prefixes; "+
+			"the element's intent probably holds a change that is not committed there: put it back to that revision without the prefixes, and cut a new withdrawal",
 			revision.Name, changed, previous.Name)
 	}
 

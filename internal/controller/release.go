@@ -197,16 +197,25 @@ func supersededBy(release *cometv1alpha1.ReleaseAuthorization, others []cometv1a
 }
 
 // heldBackBy returns an authorization that the release has to wait for, or nil.
-// An emergency withdrawal waits for no Release, and a Release for every
-// withdrawal. Pending ones of one type go in sequence order, since each is
-// outstanding for the other.
+// Pending ones of one type go in sequence order, since each is outstanding for
+// the other. A Release also waits for every withdrawal. A withdrawal waits only
+// for one that is running: the elements a failed one never reached still
+// originate its prefixes.
 func heldBackBy(release *cometv1alpha1.ReleaseAuthorization, others []cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.ReleaseAuthorization {
 	for i := range others {
 		other := &others[i]
-		if other.UID == release.UID || !other.Outstanding() || withdraws(release) && !withdraws(other) {
+		if other.UID == release.UID || !other.Outstanding() {
 			continue
 		}
-		if started(other) || withdraws(other) && !withdraws(release) || other.Spec.Sequence < release.Spec.Sequence {
+		first := !started(other) && other.Spec.Sequence < release.Spec.Sequence
+		if withdraws(release) {
+			if withdraws(other) && (running(other) || first) {
+				return other
+			}
+
+			continue
+		}
+		if started(other) || withdraws(other) || first {
 			return other
 		}
 	}
@@ -215,7 +224,8 @@ func heldBackBy(release *cometv1alpha1.ReleaseAuthorization, others []cometv1alp
 }
 
 // outstandingWithdrawal returns an emergency withdrawal that has started and is
-// still outstanding, or nil.
+// still outstanding, or nil. There can be one that is running and any number
+// that failed, and a Release stands back until the last of them is over.
 func outstandingWithdrawal(authorizations []cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.ReleaseAuthorization {
 	for i := range authorizations {
 		if a := &authorizations[i]; withdraws(a) && started(a) && a.Outstanding() {

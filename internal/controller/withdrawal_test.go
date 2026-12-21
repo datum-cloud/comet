@@ -176,7 +176,8 @@ func TestWithdrawalStart(t *testing.T) {
 		"a withdrawal is started":           {other: withdrawal(1, begun), phase: pending, reason: waits},
 		"a higher withdrawal is started":    {other: withdrawal(3, begun), phase: pending, reason: waits},
 		"a withdrawal is unknown":           {other: withdrawal(1, cometv1alpha1.ReleasePhaseUnknown), phase: pending, reason: waits},
-		"a withdrawal failed":               {other: withdrawal(1, failed), phase: pending, reason: waits},
+		"a withdrawal failed":               {other: withdrawal(1, failed), phase: begun, reason: promoting},
+		"a higher withdrawal failed":        {other: withdrawal(3, failed), phase: begun, reason: promoting},
 		"a withdrawal failed and recovered": {other: verified, phase: begun, reason: promoting},
 		"a withdrawal completed":            {other: withdrawal(1, cometv1alpha1.ReleasePhaseCompleted), phase: begun, reason: promoting},
 		"a higher withdrawal completed":     {other: withdrawal(3, cometv1alpha1.ReleasePhaseCompleted), phase: begun, reason: promoting},
@@ -308,6 +309,70 @@ func TestFailedWithdrawal(t *testing.T) {
 	}
 	w.step(t, release)
 	w.epoch(t, "element-2", 2)
+}
+
+// TestWithdrawalAfterFailedOne withdraws the prefix at the element that a
+// failed withdrawal never reached, while the one it failed on is still
+// recovering and then Degraded. A release waits for both.
+func TestWithdrawalAfterFailedOne(t *testing.T) {
+	one, two := originating(t, "element-1"), originating(t, "element-2")
+	first := withdrawalOf("withdrawal-1", 1, one, two)
+	second := withdrawalOf("withdrawal-2", 2, two)
+	again := withdrawalOf("withdrawal-3", 3, one)
+	release := testRelease("release-4", 4, two)
+	w := newRollout(append(members(one, two), one.previous, two.previous, first, second, again, release)...)
+	w.begin(t, first)
+	w.epoch(t, "element-1", 2)
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageApplyFailed) })
+	w.step(t, first)
+	w.want(t, first, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonTargetFailed)
+
+	w.begin(t, second)
+	w.want(t, second, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForActivation)
+	w.epoch(t, "element-2", 1)
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageDegraded) })
+	w.step(t, second)
+	w.epoch(t, "element-2", 2)
+	w.change(t, "element-2", applied)
+	w.step(t, second)
+	w.want(t, second, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	w.step(t, again)
+	w.step(t, again)
+	w.want(t, again, cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonDeploymentDegraded)
+	w.epoch(t, "element-1", 2)
+
+	w.step(t, release)
+	w.step(t, release)
+	w.want(t, release, cometv1alpha1.ReleasePhasePending, cometv1alpha1.ReleaseReasonWaitingForRelease)
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { d.Spec.Source, d.Status.EffectiveSource = baseline, baseline })
+	w.step(t, first)
+	w.step(t, release)
+	w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonPromoting)
+}
+
+// TestWithdrawalsBesideRelease has one withdrawal fail and the next complete
+// beside a running release, which stands back until the first is recovered.
+func TestWithdrawalsBesideRelease(t *testing.T) {
+	one, two, three := originating(t, "element-1"), originating(t, "element-2"), originating(t, "element-3")
+	release := inPhase(testRelease("release-1", 1, three), cometv1alpha1.ReleasePhaseStarted)
+	failed := inPhase(withdrawalOf("withdrawal-1", 2, one), cometv1alpha1.ReleasePhaseFailed)
+	second := withdrawalOf("withdrawal-2", 3, two)
+	activate(one.deployment, one.revision, 2, string(failed.UID))
+	reportStage(one.deployment, cometv1alpha1.ActivationStageDegraded)
+	w := newRollout(append(members(one, two, three), one.previous, two.previous, three.previous, release, failed, second)...)
+	w.begin(t, second)
+	w.epoch(t, "element-2", 2)
+	w.change(t, "element-2", applied)
+	w.step(t, second)
+	w.want(t, second, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	w.step(t, release)
+	w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForRelease)
+	w.epoch(t, "element-3", 1)
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { d.Spec.Source, d.Status.EffectiveSource = baseline, baseline })
+	w.step(t, failed)
+	w.step(t, release)
+	w.epoch(t, "element-3", 2)
 }
 
 // TestWithdrawalPromotesCommitted checks that a withdrawal promotes a revision

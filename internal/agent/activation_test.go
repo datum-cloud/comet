@@ -144,12 +144,10 @@ func (f *stagingFixture) activationRevision(t *testing.T, mtu int) string {
 	return r.Name
 }
 
-// promote writes the next epoch as comet-controller does, and returns the
-// deployment's new generation.
-func (f *stagingFixture) promote(t *testing.T, revision, rendered string, authorization cometv1alpha1.ObjectIdentity, recovery string) int64 {
+// promote writes the next epoch as comet-controller does.
+func (f *stagingFixture) promote(t *testing.T, revision, rendered string, authorization cometv1alpha1.ObjectIdentity, recovery string) {
 	t.Helper()
-
-	return f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
+	f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
 		s.ActivationEpoch++
 		s.ActiveRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: revision}
 		s.ActivationDependencyDigest, s.RenderedDigest = digestOf(revision), rendered
@@ -512,7 +510,7 @@ func testActivationUnrelatedReturn(t *testing.T, f *stagingFixture, applier *rec
 
 // recreate deletes the deployment, creates it again on Shadow, and returns
 // the old UID.
-func (f *stagingFixture) recreate(t *testing.T, rebind string) string {
+func (f *stagingFixture) recreate(t *testing.T) string {
 	t.Helper()
 	old := f.deployment(t)
 	if err := f.Delete(t.Context(), old); err != nil {
@@ -522,9 +520,6 @@ func (f *stagingFixture) recreate(t *testing.T, rebind string) string {
 		return apierrors.IsNotFound(f.Get(t.Context(), f.key, &cometv1alpha1.ConfigDeployment{}))
 	})
 	f.deploy(t, cometv1alpha1.ConfigSourceShadow, "")
-	if rebind != "" {
-		f.change(t, rebindFrom(rebind))
-	}
 
 	return string(old.UID)
 }
@@ -543,7 +538,7 @@ func testActivationRecreated(t *testing.T, f *stagingFixture, applier *recording
 	f.commit(t)
 	committed := f.journal(t).Spec.Committed
 
-	old := f.recreate(t, "")
+	old := f.recreate(t)
 	d := f.waitRecoveryConflict(t, metav1.ConditionTrue, "is bound to deployment UID "+old)
 	if c := acceptedCondition(d); c.Reason != cometv1alpha1.DeploymentReasonRecoveryConflict || d.Status.BoundDeploymentUID != old ||
 		d.Status.AppliedEpoch != 0 || d.Status.AppliedRevision != "" {
@@ -582,7 +577,7 @@ func testActivationRebindPending(t *testing.T, f *stagingFixture, _ *recordingAp
 	f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
 	before := f.journal(t)
 
-	old := f.recreate(t, "")
+	old := f.recreate(t)
 	f.change(t, rebindFrom(old))
 	f.waitRecoveryConflict(t, metav1.ConditionTrue, "whose epoch 1 is pending (Accepted)")
 	if j := f.journal(t); j.ResourceVersion != before.ResourceVersion {

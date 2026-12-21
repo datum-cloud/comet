@@ -432,8 +432,9 @@ func (r *activationReconciler) accept(ctx context.Context, p *promotion, rendere
 	next := accepted(p.journal, p.deployment, rendered.Digest, metav1.NewTime(r.clock.Now()))
 	if err := r.elements.client.Update(ctx, next); err != nil {
 		if apierrors.IsConflict(err) {
-			// The next attempt reads what the other writer recorded.
-			return reconcile.Result{Requeue: true}, nil
+			// The other writer's update queues the deployment, and the next
+			// attempt reads what it recorded.
+			return reconcile.Result{}, nil
 		}
 
 		return reconcile.Result{}, fmt.Errorf("record epoch %d as Accepted: %w", p.deployment.Spec.ActivationEpoch, err)

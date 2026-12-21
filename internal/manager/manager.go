@@ -37,13 +37,18 @@ func Run(name, version string, args []string, stdout, stderr io.Writer, setups .
 	return RunWithFlags(name, version, args, stdout, stderr, Flags{}, setups...)
 }
 
-// Flags are a component's own command-line flags. Either field may be nil.
+// Flags are a component's own command-line flags and what it asks of the
+// manager's. Every field is optional.
 type Flags struct {
 	// Add defines the flags on the component's flag set.
 	Add func(*flag.FlagSet)
 
 	// Check validates the parsed values. Its error is a usage error.
 	Check func() error
+
+	// LeaderElectionReason is why the component must not run without leader
+	// election. If it is set, a start without --leader-elect is a usage error.
+	LeaderElectionReason string
 }
 
 // RunWithFlags is Run for a component with flags of its own. They are checked
@@ -78,6 +83,11 @@ func RunWithFlags(name, version string, args []string, stdout, stderr io.Writer,
 		return 0
 	}
 
+	if flags.LeaderElectionReason != "" && !*leaderElect {
+		_, _ = fmt.Fprintf(stderr, "Error: %s needs --leader-elect: %s\n", name, flags.LeaderElectionReason)
+
+		return 2
+	}
 	if flags.Check != nil {
 		if err := flags.Check(); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)

@@ -232,7 +232,8 @@ func TestActiveOutcome(t *testing.T) {
 			reportStage(d, cometv1alpha1.ActivationStageApplied)
 			meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "NoSession"})
 		}, epochActivating},
-		// A rebind carries the commit over with the old deployment's count.
+		// The agent reports no commit of an earlier deployment. One that did
+		// would count its epochs, and must not pass for this one's.
 		"commit of an earlier deployment": {func(d dep) { d.Status.AppliedEpoch = 9 }, epochActivating},
 		"refusal beside a commit of an earlier deployment": {func(d dep) {
 			d.Status.AppliedEpoch = 9
@@ -292,7 +293,7 @@ func TestStateOf(t *testing.T) {
 			m.commit(m.revision)
 			release := testRelease("release-1", 1, m)
 			tc.change(m.deployment, &release.Spec.Deployments[0])
-			if got := stateOf(m.deployment, release, &release.Spec.Deployments[0]); got != tc.want {
+			if got := stateOf(m.deployment, release, &release.Spec.Deployments[0], []cometv1alpha1.ReleaseAuthorization{*release}); got != tc.want {
 				t.Errorf("state = %d, want %d", got, tc.want)
 			}
 		})
@@ -433,8 +434,9 @@ func TestHeldRevision(t *testing.T) {
 		"failed":    {func(r rel, _ dep) { r.Status.Phase = cometv1alpha1.ReleasePhaseFailed }, false},
 		"completed": {func(r rel, _ dep) { r.Status.Phase = cometv1alpha1.ReleasePhaseCompleted }, false},
 		"emergency withdrawal": {
-			func(r rel, _ dep) { r.Spec.Type = cometv1alpha1.ReleaseTypeEmergencyWithdrawal }, false,
+			func(r rel, _ dep) { r.Spec.Type = cometv1alpha1.ReleaseTypeEmergencyWithdrawal }, true,
 		},
+		"drift restore":        {func(r rel, _ dep) { r.Spec.Type = cometv1alpha1.ReleaseTypeDriftRestore }, false},
 		"another deployment":   {func(_ rel, d dep) { d.Name = "element-2" }, false},
 		"deployment recreated": {func(_ rel, d dep) { d.UID = "new-uid" }, false},
 		"refused, not recorded yet": {func(r rel, d dep) {

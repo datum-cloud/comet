@@ -311,76 +311,21 @@ func testSpecAndStatus(t *testing.T, env *controllerEnv) {
 	}
 }
 
-// testReleaseDelete deletes an authorization in each phase as its writer.
+// testReleaseDelete deletes a started release, which stays Started because the
+// agent stages nothing. TestCheckReleaseDelete covers the other phases.
 func testReleaseDelete(t *testing.T, env *controllerEnv) {
-	for name, tc := range map[string]struct {
-		kind    cometv1alpha1.ReleaseType
-		phase   cometv1alpha1.ReleasePhase
-		message string
-	}{
-		"pending withdrawal": {cometv1alpha1.ReleaseTypeEmergencyWithdrawal, cometv1alpha1.ReleasePhasePending, ""},
-		// The controller does not touch a started withdrawal yet, so it stays
-		// in the phase the test gives it.
-		"started withdrawal":    {cometv1alpha1.ReleaseTypeEmergencyWithdrawal, cometv1alpha1.ReleasePhaseStarted, "is Started; it can be deleted once"},
-		"failed withdrawal":     {cometv1alpha1.ReleaseTypeEmergencyWithdrawal, cometv1alpha1.ReleasePhaseFailed, "is Failed; it can be deleted once"},
-		"started drift restore": {cometv1alpha1.ReleaseTypeDriftRestore, cometv1alpha1.ReleasePhaseStarted, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, env)
-			r := &cometv1alpha1.ReleaseAuthorization{
-				ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "release-1"},
-				Spec:       cometv1alpha1.ReleaseAuthorizationSpec{Type: tc.kind, ReleaseID: "release-1", Sequence: 1},
-			}
-			if tc.kind == cometv1alpha1.ReleaseTypeDriftRestore {
-				r.Spec.DeploymentSelector = &cometv1alpha1.DeploymentSelector{Names: []string{"element-1"}}
-			} else {
-				r.Spec.WithdrawnPrefixes = []string{"192.0.2.0/24"}
-				r.Spec.Deployments = []cometv1alpha1.ReleaseTarget{{
-					Deployment: "element-1", DeploymentUID: "uid-1", Revision: "element-1-aaaaaaaaaa", ActivationDependencyDigest: strings.Repeat("a", 64),
-				}}
-			}
-			if err := f.Create(t.Context(), r); err != nil {
-				t.Fatal(err)
-			}
-			f.toPhase(t, r, tc.phase)
-
-			owner := env.clients[deploymentRepo]
-			if tc.message == "" {
-				wantAllowed(t, "delete by the owner", owner.Delete(t.Context(), r))
-
-				return
-			}
-			wantRefused(t, "delete by the owner", owner, func(c client.Client) error { return c.Delete(t.Context(), r.DeepCopy()) }, tc.message)
-			wantRefused(t, "delete by another writer", env.clients[cometController], func(c client.Client) error {
-				return c.Delete(t.Context(), r.DeepCopy())
-			}, "is not the identity of writer "+deploymentRepo)
-			wantAllowed(t, "delete by the namespace controller", env.namespaceController.Delete(t.Context(), r.DeepCopy()))
-		})
-	}
-}
-
-// toPhase takes a new authorization to a phase through the phases before it, as
-// the controller does.
-func (f *fixture) toPhase(t *testing.T, r *cometv1alpha1.ReleaseAuthorization, phase cometv1alpha1.ReleasePhase) {
-	t.Helper()
-	now := metav1.Now()
-	for _, next := range []cometv1alpha1.ReleasePhase{cometv1alpha1.ReleasePhasePending, cometv1alpha1.ReleasePhaseStarted, phase} {
-		eventually(t, func() error {
-			if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), r); err != nil {
-				return err
-			}
-			before := r.DeepCopy()
-			r.Status.Phase = next
-			if next != cometv1alpha1.ReleasePhasePending {
-				r.Status.StartedAt = &now
-			}
-
-			return f.clients[cometController].Status().Patch(t.Context(), r, client.MergeFrom(before))
-		})
-		if next == phase {
-			return
-		}
-	}
+	f := newFixture(t, env)
+	f.platform(t, "router-os-1")
+	f.declare(t, "router-os-1", intentCoverage())
+	f.policy(t)
+	f.member(t, "element-1")
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { d.Status.Staged = nil })
+	r := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1"))
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForStaging)
+	remove := func(c client.Client) error { return c.Delete(t.Context(), r.DeepCopy()) }
+	wantRefused(t, "delete by the owner", env.clients[deploymentRepo], remove, "is Started; it can be deleted once")
+	wantRefused(t, "delete by another writer", env.clients[cometController], remove, "is not the identity of writer "+deploymentRepo)
+	wantAllowed(t, "delete by the namespace controller", remove(env.namespaceController))
 }
 
 func testOtherNamespace(t *testing.T, env *controllerEnv) {

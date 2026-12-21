@@ -741,6 +741,12 @@ func releaseRuleCases() []ruleCase {
 
 			return c.Create(ctx, ra)
 		}},
+		{name: "emergency withdrawal with 64 prefixes", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			return c.Create(ctx, withdrawalOfPrefixes(n, 64))
+		}},
+		{name: "emergency withdrawal with 65 prefixes", want: "spec.withdrawnPrefixes: Too many: 65: must have at most 64 items", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			return c.Create(ctx, withdrawalOfPrefixes(n, 65))
+		}},
 		{name: "emergency withdrawal with a withdrawn address", want: msgCIDR, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
 			ra.Spec.WithdrawnPrefixes = []string{"192.0.2.1"}
@@ -1006,6 +1012,16 @@ func release(name string, typ v1alpha1.ReleaseType) *v1alpha1.ReleaseAuthorizati
 			Revision:                   "el-1-" + digestA[:10],
 			ActivationDependencyDigest: digestA,
 		}}
+	}
+
+	return ra
+}
+
+// withdrawalOfPrefixes returns an EmergencyWithdrawal of n prefixes.
+func withdrawalOfPrefixes(name string, n int) *v1alpha1.ReleaseAuthorization {
+	ra := release(name, v1alpha1.ReleaseTypeEmergencyWithdrawal)
+	for i := range n {
+		ra.Spec.WithdrawnPrefixes = append(ra.Spec.WithdrawnPrefixes, fmt.Sprintf("192.0.2.%d/32", i))
 	}
 
 	return ra

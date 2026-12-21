@@ -109,7 +109,8 @@ func TestPromotionSpec(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			restore, err := recoveryTarget(m.deployment, target, m.revision, previous)
+			m.previous = previous
+			restore, err := recoveryTarget(release, target, m)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,11 +136,44 @@ func TestPromotionSpec(t *testing.T) {
 		})
 	}
 
+	// A withdrawal adds its prefixes to the revoked ones, once each, and names
+	// the commit as recovery target only if it originates none of them.
+	for name, tc := range map[string]struct {
+		originates, before, after []string
+		restore                   bool
+	}{
+		"withdrawal":                       {[]string{withdrawnPrefix}, nil, []string{withdrawnPrefix}, false},
+		"withdrawal beside a revocation":   {[]string{withdrawnPrefix}, []string{keptPrefix}, []string{keptPrefix, withdrawnPrefix}, false},
+		"withdrawal of a revoked prefix":   {[]string{keptPrefix}, []string{withdrawnPrefix}, []string{withdrawnPrefix}, true},
+		"withdrawal of nothing originated": {[]string{keptPrefix}, nil, []string{withdrawnPrefix}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := originating(t, "element-1")
+			setResources(t, m.previous, network(tc.originates...))
+			if tc.before != nil {
+				m.revoke(tc.before...)
+			}
+			w := withdrawalOf("withdrawal-1", 1, m)
+			restore, err := recoveryTarget(w, &w.Spec.Deployments[0], m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := promotionSpec(m.deployment, w, &w.Spec.Deployments[0], &cometv1alpha1.ActivationSettings{}, restore).Recovery
+			want := &cometv1alpha1.Recovery{RevokedPrefixes: tc.after}
+			if tc.restore {
+				want.TargetRevisionRef, want.TargetDependencyDigest = revisionRef(m.previous), m.previous.Spec.ActivationDependencyDigest
+			}
+			if !equality.Semantic.DeepEqual(got, want) {
+				t.Errorf("recovery = %+v, want %+v", got, want)
+			}
+		})
+	}
+
 	t.Run("commit's revision is gone", func(t *testing.T) {
 		m := member("element-1")
 		m.commit(revisionOf(m.element, "b"))
 		release := testRelease("release-1", 1, m)
-		if restore, err := recoveryTarget(m.deployment, &release.Spec.Deployments[0], m.revision, nil); restore != nil || err != nil {
+		if restore, err := recoveryTarget(release, &release.Spec.Deployments[0], m); restore != nil || err != nil {
 			t.Errorf("recovery target = %+v, %v, want none", restore, err)
 		}
 	})

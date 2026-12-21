@@ -3,10 +3,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package cmd_test builds every comet binary and checks that each reports
-// its version.
+// its version, and that comet-controller refuses to run without leader
+// election.
 package cmd_test
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -61,6 +63,15 @@ func TestVersion(t *testing.T) {
 			}
 		})
 	}
+
+	// Two active replicas could promote two deployments at once.
+	t.Run("comet-controller without leader election", func(t *testing.T) {
+		out, err := exec.Command(filepath.Join(dir, "comet-controller")).CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "comet-controller needs --leader-elect: ") {
+			t.Errorf("start = %v with output %q, want exit code 2 and the missing flag", err, out)
+		}
+	})
 }
 
 // mainPackages returns the names of the main packages under cmd/, sorted.

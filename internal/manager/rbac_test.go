@@ -111,9 +111,10 @@ func TestControllerRoleNeverDeletesDeployments(t *testing.T) {
 }
 
 // Releases are written by the deployment repo; the controller only reports on
-// them.
-func TestControllerRoleWritesReleaseStatusOnly(t *testing.T) {
+// them. It takes a lease, because it does not start without leader election.
+func TestControllerRoleForReleases(t *testing.T) {
 	for resource, want := range map[string][]string{
+		"leases":                       {"create", "get", "update"},
 		"releaseauthorizations":        {"get", "list", "watch"},
 		"releaseauthorizations/status": {"get", "patch"},
 		"rolloutpolicies":              {"get", "list", "watch"},

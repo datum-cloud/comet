@@ -165,14 +165,30 @@ func (s *Sessions) ensure(key types.NamespacedName, want settings) state {
 	return w.state
 }
 
-// stop closes the session to an element, if there is one.
-func (s *Sessions) stop(key types.NamespacedName) {
+// has reports whether an element has a worker, connected or not.
+func (s *Sessions) has(key types.NamespacedName) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if w := s.workers[key]; w != nil {
-		w.cancel()
-		delete(s.workers, key)
+
+	return s.workers[key] != nil
+}
+
+// stop closes the session to an element, if there is one, and returns once it
+// is closed. The worker stays in the map until then, so that Start waits for
+// it too. The controller never runs stop and ensure for one element at once.
+func (s *Sessions) stop(key types.NamespacedName) {
+	s.mu.Lock()
+	w := s.workers[key]
+	s.mu.Unlock()
+	if w == nil {
+		return
 	}
+	w.cancel()
+	<-w.done
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.workers, key)
 }
 
 // publish records a worker's state and queues its element.
@@ -190,11 +206,11 @@ func (s *Sessions) run(ctx context.Context, key types.NamespacedName, w *worker)
 	backoff := newBackoff()
 	for ctx.Err() == nil {
 		st := connect(ctx, w.settings)
+		opened := s.clock.Now()
 		if ctx.Err() == nil {
 			s.publish(key, w, st)
 		}
 		if st.session != nil {
-			opened := s.clock.Now()
 			select {
 			case <-st.session.Done():
 			case <-ctx.Done():

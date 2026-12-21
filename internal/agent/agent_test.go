@@ -401,6 +401,9 @@ func testOtherSite(t *testing.T, f *fixture) {
 		return f.Update(t.Context(), e) == nil
 	})
 	f.eventually(t, "the session is closed", func() bool { return f.target.Connections() == 0 })
+	// No agent runs at site-b, so only this one can withdraw its claim.
+	e := f.waitConditions(t, cometv1alpha1.ReasonNoSession, cometv1alpha1.ReasonNoSession)
+	f.wantStatus(t, e, metav1.ConditionUnknown, metav1.ConditionUnknown)
 }
 
 func testNotReady(t *testing.T, f *fixture) {

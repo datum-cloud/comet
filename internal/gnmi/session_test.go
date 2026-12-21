@@ -244,6 +244,56 @@ func TestDialSettings(t *testing.T) {
 	}
 }
 
+// droppingTarget closes each connection when it receives Capabilities.
+type droppingTarget struct {
+	gpb.UnimplementedGNMIServer
+	net.Listener
+	conns chan net.Conn
+}
+
+func (d *droppingTarget) Accept() (net.Conn, error) {
+	conn, err := d.Listener.Accept()
+	if err == nil {
+		d.conns <- conn
+	}
+
+	return conn, err
+}
+
+func (d *droppingTarget) Capabilities(ctx context.Context, _ *gpb.CapabilityRequest) (*gpb.CapabilityResponse, error) {
+	_ = (<-d.conns).Close()
+	<-ctx.Done()
+
+	return nil, ctx.Err()
+}
+
+// A connection lost during a call is a connection failure, so that Dial tries
+// the next address, although gRPC can fail the call before it reports that the
+// connection is gone.
+func TestDialConnectionLostInCall(t *testing.T) {
+	ca := newCA(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := &droppingTarget{Listener: l, conns: make(chan net.Conn, 1)}
+	cert := issue(t, ca, "127.0.0.1")
+	server := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
+	gpb.RegisterGNMIServer(server, target)
+	go func() { _ = server.Serve(target) }()
+	t.Cleanup(server.Stop)
+
+	cfg := Config{
+		Addresses: []string{"127.0.0.1"}, Port: portOf(t, l.Addr().String()),
+		RootCAs: ca.Pool(), Certificate: issue(t, ca, "agent"),
+	}
+	for range 200 {
+		if _, err := dial(t, cfg); err == nil || errors.Is(err, ErrRPC) || errors.Is(err, ErrTLS) {
+			t.Fatalf("error = %v, want a connection error", err)
+		}
+	}
+}
+
 func TestDialAddresses(t *testing.T) {
 	t.Run("a dead address is skipped", func(t *testing.T) {
 		_, cfg := startTarget(t, nil)

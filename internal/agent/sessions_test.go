@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/pkg/gnmitest"
 )
 
@@ -145,8 +146,6 @@ func TestBackoffReset(t *testing.T) {
 	clk.Step(longest(2 * backoffMin))
 	until(t, "the session is open again", live)
 
-	// The worker notes when a session opens right after Get returns it.
-	time.Sleep(50 * time.Millisecond)
 	clk.Step(backoffMax)
 	drop()
 	clk.Step(longest(backoffMin))
@@ -173,6 +172,21 @@ func TestSessionsStop(t *testing.T) {
 	sessions.ensure(f.key, want)
 	sessions.stop(f.key)
 	until(t, "the target has no connection", func() bool { return f.target.Connections() == 0 })
+}
+
+// A stopped element's session is closed when stop returns, so that a new one
+// cannot overlap it.
+func TestStopWaitsForSession(t *testing.T) {
+	f, want := offline(t, testingclock.NewFakeClock(time.Unix(1700000000, 0)), testSerial)
+	for range 20 {
+		f.sessions.ensure(f.key, want)
+		var session *gnmi.Session
+		until(t, "the session is open", func() (ok bool) { session, ok = f.sessions.Get(f.key); return ok })
+		f.sessions.stop(f.key)
+		if session.Err() == nil {
+			t.Fatal("the session is open after stop returned")
+		}
+	}
 }
 
 // What a Secret holds never reaches the error, which goes to a condition.

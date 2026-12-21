@@ -18,8 +18,10 @@ import (
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -210,7 +212,10 @@ func (s *Session) handshake(ctx context.Context, f *failure) error {
 
 	caps, err := s.client.Capabilities(ctx, &gpb.CapabilityRequest{})
 	if err != nil {
-		if s.conn.GetState() != connectivity.Ready {
+		// gRPC can fail the call before it reports that the connection is gone,
+		// but only after the read that found out.
+		lost := status.Code(err) == codes.Unavailable && f.recorded()
+		if lost || s.conn.GetState() != connectivity.Ready {
 			return s.cfg.connectionError(f.cause(ctx.Err()))
 		}
 
@@ -326,6 +331,13 @@ func (f *failure) record(err error) {
 	if f.err == nil {
 		f.err = err
 	}
+}
+
+func (f *failure) recorded() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.err != nil
 }
 
 // cause returns the recorded error, else fallback, else errConnectionLost.

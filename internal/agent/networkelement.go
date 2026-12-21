@@ -50,13 +50,20 @@ func (r *networkElementReconciler) Reconcile(ctx context.Context, req reconcile.
 
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
+	before := element.DeepCopy()
 	if !r.holds(&element) {
+		// An element that has just left the site. Its new site may have no
+		// agent to correct what this one last reported.
+		if r.sessions.has(req.NamespacedName) && withdraw(&element) {
+			if err := r.patchStatus(ctx, before, &element); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
 		r.sessions.stop(req.NamespacedName)
 
 		return reconcile.Result{}, nil
 	}
 
-	before := element.DeepCopy()
 	want, err := loadSettings(ctx, r.secrets, &element)
 	if invalid, ok := errors.AsType[*settingsError](err); ok {
 		r.sessions.stop(req.NamespacedName)
@@ -66,19 +73,25 @@ func (r *networkElementReconciler) Reconcile(ctx context.Context, req reconcile.
 	} else {
 		report(&element, r.sessions.ensure(req.NamespacedName, want))
 	}
+
+	return reconcile.Result{}, r.patchStatus(ctx, before, &element)
+}
+
+// patchStatus writes element's status if it differs from before's.
+func (r *networkElementReconciler) patchStatus(ctx context.Context, before, element *cometv1alpha1.NetworkElement) error {
 	if equality.Semantic.DeepEqual(before.Status, element.Status) {
-		return reconcile.Result{}, nil
+		return nil
 	}
 
 	// A merge patch replaces the whole condition list, and the controller and
 	// the Fleet sync write conditions of their own. The lock makes a patch
 	// from a stale read fail, and be retried, instead of undoing theirs.
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
-	if err := r.client.Status().Patch(ctx, &element, patch); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
+	if err := r.client.Status().Patch(ctx, element, patch); err != nil {
+		return client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
 	}
 
-	return reconcile.Result{}, nil
+	return nil
 }
 
 // holds reports whether the agent holds this element's session.
@@ -173,6 +186,22 @@ func setUnreachable(element *cometv1alpha1.NetworkElement, reason, message strin
 	setCondition(element, cometv1alpha1.NetworkElementReachable, metav1.ConditionFalse, reason, message)
 	setCondition(element, cometv1alpha1.NetworkElementIdentityVerified, metav1.ConditionUnknown,
 		cometv1alpha1.ReasonNoSession, "the agent holds no session to verify the element's identity on")
+}
+
+// withdraw records that this agent no longer connects to the element, and
+// reports whether it did. It leaves a condition of the current generation
+// alone: the agent at the element's new site has written it.
+func withdraw(element *cometv1alpha1.NetworkElement) bool {
+	reachable := meta.FindStatusCondition(element.Status.Conditions, cometv1alpha1.NetworkElementReachable)
+	if reachable == nil || reachable.ObservedGeneration >= element.Generation {
+		return false
+	}
+	for _, conditionType := range []string{cometv1alpha1.NetworkElementReachable, cometv1alpha1.NetworkElementIdentityVerified} {
+		setCondition(element, conditionType, metav1.ConditionUnknown,
+			cometv1alpha1.ReasonNoSession, "the element left the site of the agent that connected to it")
+	}
+
+	return true
 }
 
 func setCondition(element *cometv1alpha1.NetworkElement, conditionType string, status metav1.ConditionStatus, reason, message string) {

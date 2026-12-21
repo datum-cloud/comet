@@ -1,0 +1,562 @@
+module comet-reference-deviations {
+  yang-version "1";
+  namespace "https://datum.net/yang/comet-reference-deviations";
+  prefix "comet-ref";
+
+  import openconfig-acl { prefix oc-acl; }
+  import openconfig-bfd { prefix oc-bfd; }
+  import openconfig-defined-sets { prefix oc-sets; }
+  import openconfig-if-ethernet { prefix oc-eth; }
+  import openconfig-if-ip { prefix oc-ip; }
+  import openconfig-interfaces { prefix oc-if; }
+  import openconfig-keychain { prefix oc-keychain; }
+  import openconfig-lacp { prefix oc-lacp; }
+  import openconfig-network-instance { prefix oc-netinst; }
+  import openconfig-platform { prefix oc-platform; }
+  import openconfig-qos { prefix oc-qos; }
+  import openconfig-routing-policy { prefix oc-rpol; }
+  import openconfig-vlan { prefix oc-vlan; }
+
+  organization "Datum Cloud, Inc.";
+  contact "https://github.com/datum-cloud/comet";
+  description
+    "How comet's reference platform differs from the OpenConfig models, as a
+    vendor publishes for its own platforms. 'task generate' applies it, so
+    the Go bindings hold only what the platform supports.
+
+    A node that is not supported here is one no covered intent field maps
+    to. Import refuses it on an element, and Compile cannot render it.
+
+    Copyright 2026 Datum Cloud, Inc.
+    SPDX-License-Identifier: AGPL-3.0-or-later";
+
+  revision "2026-12-20" {
+    description "First version.";
+  }
+
+  // The platform's own limits.
+
+  deviation /oc-if:interfaces/oc-if:interface/oc-if:config/oc-if:mtu {
+    description
+      "The platform reads this leaf as the layer 3 MTU, and limits it.";
+    deviate replace {
+      type uint16 {
+        range "68..9216";
+      }
+    }
+  }
+
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:config/oc-ip:enabled" {
+    description
+      "IPv6 is off until enabled. An interface with IPv6 enabled and no
+      address has only its link-local address.";
+    deviate replace {
+      default "false";
+    }
+  }
+
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:peer-as" {
+    description
+      "The platform has no peer groups to inherit a peer ASN from.";
+    deviate add {
+      mandatory true;
+    }
+  }
+
+  // Nodes the platform does not support.
+
+  // Subtrees of the tree root the platform does not have.
+  deviation /oc-acl:acl { deviate not-supported; }
+  deviation /oc-bfd:bfd { deviate not-supported; }
+  deviation /oc-platform:components { deviate not-supported; }
+  deviation /oc-sets:defined-sets { deviate not-supported; }
+  deviation /oc-keychain:keychains { deviate not-supported; }
+  deviation /oc-qos:qos { deviate not-supported; }
+
+  // Interfaces.
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:config/oc-if:loopback-mode" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:config/oc-vlan:tpid" { deviate not-supported; }
+  deviation /oc-if:interfaces/oc-if:interface/oc-if:hold-time { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:penalty-based-aied" { deviate not-supported; }
+  deviation /oc-if:interfaces/oc-if:interface/oc-vlan:routed-vlan { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-eth:ethernet/oc-eth:config"
+    + "/oc-eth:auto-negotiate" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-eth:ethernet/oc-eth:config"
+    + "/oc-eth:duplex-mode" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-eth:ethernet/oc-eth:config"
+    + "/oc-eth:enable-flow-control" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-eth:ethernet/oc-eth:config"
+    + "/oc-eth:fec-mode" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-eth:ethernet/oc-eth:config"
+    + "/oc-eth:mac-address" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-eth:ethernet/oc-eth:config"
+    + "/oc-eth:port-speed" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-eth:ethernet/oc-eth:config"
+    + "/oc-eth:standalone-link-training" { deviate not-supported; }
+
+  // Subinterfaces.
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:config" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:ingress-mapping" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:egress-mapping" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match"
+    + "/oc-vlan:single-tagged-list" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match"
+    + "/oc-vlan:single-tagged-range" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match/oc-vlan:double-tagged" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match"
+    + "/oc-vlan:double-tagged-inner-list" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match"
+    + "/oc-vlan:double-tagged-outer-list" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match"
+    + "/oc-vlan:double-tagged-inner-range" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match"
+    + "/oc-vlan:double-tagged-outer-range" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-vlan:vlan/oc-vlan:match"
+    + "/oc-vlan:double-tagged-inner-outer-range" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:neighbors" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:proxy-arp" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:unnumbered" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:urpf" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:config/oc-ip:dhcp-client" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:config"
+    + "/oc-ip:gratuitous-arp-accepted" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:config/oc-ip:mtu" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:addresses/oc-ip:address"
+    + "/oc-ip:vrrp" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv4/oc-ip:addresses/oc-ip:address"
+    + "/oc-ip:config/oc-ip:type" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:icmp" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:neighbors" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:router-advertisement" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:unnumbered" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:urpf" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:config/oc-ip:dhcp-client" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:config"
+    + "/oc-ip:dup-addr-detect-transmits" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:config/oc-ip:learn-unsolicited" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:config/oc-ip:mtu" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:addresses/oc-ip:address"
+    + "/oc-ip:vrrp" { deviate not-supported; }
+  deviation "/oc-if:interfaces/oc-if:interface/oc-if:subinterfaces"
+    + "/oc-if:subinterface/oc-ip:ipv6/oc-ip:addresses/oc-ip:address"
+    + "/oc-ip:config/oc-ip:type" { deviate not-supported; }
+
+  // LACP.
+  deviation /oc-lacp:lacp/oc-lacp:config { deviate not-supported; }
+  deviation "/oc-lacp:lacp/oc-lacp:interfaces/oc-lacp:interface/oc-lacp:members" { deviate not-supported; }
+  deviation "/oc-lacp:lacp/oc-lacp:interfaces/oc-lacp:interface/oc-lacp:config"
+    + "/oc-lacp:fallback" { deviate not-supported; }
+  deviation "/oc-lacp:lacp/oc-lacp:interfaces/oc-lacp:interface/oc-lacp:config"
+    + "/oc-lacp:fallback-timeout" { deviate not-supported; }
+  deviation "/oc-lacp:lacp/oc-lacp:interfaces/oc-lacp:interface/oc-lacp:config"
+    + "/oc-lacp:system-id-mac" { deviate not-supported; }
+  deviation "/oc-lacp:lacp/oc-lacp:interfaces/oc-lacp:interface/oc-lacp:config"
+    + "/oc-lacp:system-priority" { deviate not-supported; }
+
+  // Network instances.
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:afts" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:connection-points" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:encapsulation" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:evpn" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:fdb" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:inter-instance-policies" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:interfaces" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:mpls" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:policy-forwarding" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:route-limits" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:segment-routing" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:static" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:table-connections" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:tables" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:config/oc-netinst:description" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:config/oc-netinst:fallback-network-instance" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:config/oc-netinst:route-distinguisher" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:config/oc-netinst:router-id" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:vlans/oc-netinst:vlan/oc-netinst:members" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:igmp" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:isis" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol"
+    + "/oc-netinst:local-aggregates" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:ospfv2" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:ospfv3" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:pcep" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:pim" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:config"
+    + "/oc-netinst:default-metric" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:config"
+    + "/oc-netinst:enabled" { deviate not-supported; }
+
+  // BGP.
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:peer-groups" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:apply-policy" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:confederation" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:default-route-distance" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:dynamic-neighbor-prefixes" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:graceful-restart" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:route-selection-options" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:use-multiple-paths" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:add-paths" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:apply-policy" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:graceful-restart" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:ipv4-labeled-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:ipv4-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:ipv6-labeled-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:ipv6-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:l2vpn-evpn" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:l2vpn-vpls" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:l3vpn-ipv4-multicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:l3vpn-ipv4-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:l3vpn-ipv6-multicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:l3vpn-ipv6-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:route-selection-options" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:srte-policy-ipv4" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:srte-policy-ipv6" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:use-multiple-paths/oc-netinst:ebgp/oc-netinst:config"
+    + "/oc-netinst:allow-multiple-as" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:use-multiple-paths/oc-netinst:ebgp"
+    + "/oc-netinst:link-bandwidth-ext-community" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:global/oc-netinst:afi-safis/oc-netinst:afi-safi"
+    + "/oc-netinst:use-multiple-paths/oc-netinst:ibgp"
+    + "/oc-netinst:link-bandwidth-ext-community" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:apply-policy" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:as-path-options" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor"
+    + "/oc-netinst:auto-link-bandwidth" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:error-handling" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor"
+    + "/oc-netinst:graceful-restart" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor"
+    + "/oc-netinst:local-as-options" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:logging-options" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:route-reflector" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor"
+    + "/oc-netinst:use-multiple-paths" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:auth-password" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:local-as" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:neighbor-port" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:peer-group" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:peer-type" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:remove-private-as" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:route-flap-damping" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:send-community" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:config"
+    + "/oc-netinst:send-community-type" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:transport"
+    + "/oc-netinst:config/oc-netinst:mtu-discovery" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:transport"
+    + "/oc-netinst:config/oc-netinst:passive-mode" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:transport"
+    + "/oc-netinst:config/oc-netinst:tcp-mss" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:timers"
+    + "/oc-netinst:config/oc-netinst:restart-time" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:add-paths" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:apply-policy" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:graceful-restart" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:ipv4-labeled-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:ipv6-labeled-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:l2vpn-vpls" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:l3vpn-ipv4-multicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:l3vpn-ipv4-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:l3vpn-ipv6-multicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:l3vpn-ipv6-unicast" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:srte-policy-ipv4" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:srte-policy-ipv6" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:use-multiple-paths" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:ipv4-unicast"
+    + "/oc-netinst:prefix-limit-received" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:ipv4-unicast/oc-netinst:config"
+    + "/oc-netinst:enable-aigp" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:ipv4-unicast/oc-netinst:config"
+    + "/oc-netinst:send-default-route" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:ipv6-unicast/oc-netinst:config" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:ipv6-unicast"
+    + "/oc-netinst:prefix-limit-received" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:bgp"
+    + "/oc-netinst:neighbors/oc-netinst:neighbor/oc-netinst:afi-safis"
+    + "/oc-netinst:afi-safi/oc-netinst:l2vpn-evpn"
+    + "/oc-netinst:prefix-limit-received" { deviate not-supported; }
+
+  // Static routes.
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:static-routes"
+    + "/oc-netinst:static/oc-netinst:config/oc-netinst:description" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:static-routes"
+    + "/oc-netinst:static/oc-netinst:config/oc-netinst:set-tag" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:static-routes"
+    + "/oc-netinst:static/oc-netinst:next-hops/oc-netinst:next-hop"
+    + "/oc-netinst:enable-bfd" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:static-routes"
+    + "/oc-netinst:static/oc-netinst:next-hops/oc-netinst:next-hop"
+    + "/oc-netinst:config/oc-netinst:metric" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:static-routes"
+    + "/oc-netinst:static/oc-netinst:next-hops/oc-netinst:next-hop"
+    + "/oc-netinst:config/oc-netinst:recurse" { deviate not-supported; }
+  deviation "/oc-netinst:network-instances/oc-netinst:network-instance"
+    + "/oc-netinst:protocols/oc-netinst:protocol/oc-netinst:static-routes"
+    + "/oc-netinst:static/oc-netinst:next-hops/oc-netinst:next-hop"
+    + "/oc-netinst:config/oc-netinst:wecmp-weight" { deviate not-supported; }
+
+  // Routing policy.
+  deviation "/oc-rpol:routing-policy/oc-rpol:defined-sets/oc-rpol:neighbor-sets" { deviate not-supported; }
+  deviation "/oc-rpol:routing-policy/oc-rpol:defined-sets/oc-rpol:tag-sets" { deviate not-supported; }
+  deviation "/oc-rpol:routing-policy/oc-rpol:policy-definitions"
+    + "/oc-rpol:policy-definition/oc-rpol:statements/oc-rpol:statement"
+    + "/oc-rpol:conditions/oc-rpol:config" { deviate not-supported; }
+  deviation "/oc-rpol:routing-policy/oc-rpol:policy-definitions"
+    + "/oc-rpol:policy-definition/oc-rpol:statements/oc-rpol:statement"
+    + "/oc-rpol:conditions/oc-rpol:match-interface" { deviate not-supported; }
+  deviation "/oc-rpol:routing-policy/oc-rpol:policy-definitions"
+    + "/oc-rpol:policy-definition/oc-rpol:statements/oc-rpol:statement"
+    + "/oc-rpol:conditions/oc-rpol:match-neighbor-set" { deviate not-supported; }
+  deviation "/oc-rpol:routing-policy/oc-rpol:policy-definitions"
+    + "/oc-rpol:policy-definition/oc-rpol:statements/oc-rpol:statement"
+    + "/oc-rpol:conditions/oc-rpol:match-tag-set" { deviate not-supported; }
+  deviation "/oc-rpol:routing-policy/oc-rpol:policy-definitions"
+    + "/oc-rpol:policy-definition/oc-rpol:statements/oc-rpol:statement"
+    + "/oc-rpol:actions/oc-rpol:set-tag" { deviate not-supported; }
+}

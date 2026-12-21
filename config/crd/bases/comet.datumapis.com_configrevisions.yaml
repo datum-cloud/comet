@@ -1,0 +1,205 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: configrevisions.comet.datumapis.com
+spec:
+  group: comet.datumapis.com
+  names:
+    categories:
+    - comet
+    kind: ConfigRevision
+    listKind: ConfigRevisionList
+    plural: configrevisions
+    shortNames:
+    - crev
+    singular: configrevision
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.target.name
+      name: ELEMENT
+      type: string
+    - jsonPath: .spec.platform.name
+      name: PLATFORM
+      type: string
+    - jsonPath: .spec.activationDependencyDigest
+      name: DIGEST
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ConfigRevision is one immutable, resolved configuration for one network
+          element: the typed specs of every intent object for the element, captured
+          at one moment, with the identities and digests that make an activation
+          reproducible. It carries no secret material and no rendered gNMI, because
+          the controller cannot render; the agent renders it through the platform's
+          provider at staging.
+
+          The controller creates revisions and never updates them. A revision is
+          named after its element and the first ten hex digits of its activation
+          dependency digest, so identical inputs map to one object.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ConfigRevisionSpec is a revision's content. It is immutable.
+            properties:
+              activationDependencyDigest:
+                description: |-
+                  ActivationDependencyDigest is the SHA-256, in hex, over the target
+                  identity, the semantics digest, the platform identity and the
+                  provider semantics version. Two revisions with the same digest
+                  activate identically.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              configuration:
+                description: |-
+                  Configuration is the resolved typed specs of every intent object
+                  for the element. It is validated by the controller that writes it
+                  rather than by this schema, which would otherwise repeat every intent
+                  kind's rules.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              inputs:
+                description: Inputs lists every object the configuration was resolved
+                  from.
+                items:
+                  description: RevisionInput is one source object of a revision.
+                  properties:
+                    digest:
+                      description: |-
+                        Digest is the SHA-256, in hex, of the object's spec in canonical
+                        JSON.
+                      pattern: ^[0-9a-f]{64}$
+                      type: string
+                    generation:
+                      description: Generation is the object's metadata.generation
+                        when it was read.
+                      format: int64
+                      type: integer
+                    kind:
+                      description: Kind is the object's kind.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    name:
+                      description: Name is the object's name.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    uid:
+                      description: UID is the object's UID.
+                      maxLength: 36
+                      type: string
+                  required:
+                  - digest
+                  - generation
+                  - kind
+                  - name
+                  - uid
+                  type: object
+                maxItems: 4096
+                type: array
+                x-kubernetes-list-type: atomic
+              platform:
+                description: |-
+                  Platform identifies the platform and provider semantics the
+                  revision targets.
+                properties:
+                  name:
+                    description: Name is the Platform's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  semanticsVersion:
+                    description: |-
+                      SemanticsVersion is the provider semantics version the platform
+                      pins. A change that alters rendered output for the same input bumps
+                      it.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID is the Platform's UID.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - semanticsVersion
+                - uid
+                type: object
+              semanticsDigest:
+                description: |-
+                  SemanticsDigest is the SHA-256, in hex, of the configuration in
+                  canonical JSON.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              target:
+                description: Target is the network element this revision configures.
+                properties:
+                  name:
+                    description: Name is the NetworkElement's name.
+                    maxLength: 242
+                    minLength: 1
+                    type: string
+                  serial:
+                    description: Serial is the element's serial when the revision
+                      was resolved.
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID is the NetworkElement's UID.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - serial
+                - uid
+                type: object
+            required:
+            - activationDependencyDigest
+            - configuration
+            - platform
+            - semanticsDigest
+            - target
+            type: object
+            x-kubernetes-validations:
+            - message: a revision is immutable; a new configuration is a new revision
+              rule: self == oldSelf
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: a revision is named after its element and the first ten digits
+            of its activation dependency digest
+          rule: self.metadata.name == self.spec.target.name + '-' + self.spec.activationDependencyDigest.substring(0,
+            10)
+    served: true
+    storage: true
+    subresources: {}

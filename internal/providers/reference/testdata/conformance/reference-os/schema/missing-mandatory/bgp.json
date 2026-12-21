@@ -1,0 +1,10 @@
+{
+  "resources": [
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "BGPInstance", "metadata": {"name": "leaf1-default"}, "spec": {"networkElementRef": {"name": "leaf1"}, "networkInstance": "default", "routerID": "203.0.113.1", "addressFamilies": [{"afi": "ipv4", "safi": "unicast"}]}},
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "BGPNeighbor", "metadata": {"name": "leaf1-peer"}, "spec": {"networkElementRef": {"name": "leaf1"}, "address": "192.0.2.1", "addressFamilies": [{"afi": "ipv4", "safi": "unicast"}]}}
+  ],
+  "refused": [
+    "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/global/config/as",
+    "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/neighbors/neighbor[neighbor-address=192.0.2.1]/config/peer-as"
+  ]
+}

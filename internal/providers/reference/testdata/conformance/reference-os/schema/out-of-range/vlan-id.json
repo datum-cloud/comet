@@ -1,0 +1,8 @@
+{
+  "resources": [
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "VLAN", "metadata": {"name": "leaf1-vlan-5000"}, "spec": {"networkElementRef": {"name": "leaf1"}, "vlanID": 5000}}
+  ],
+  "refused": [
+    "/network-instances/network-instance[name=default]/vlans/vlan[vlan-id=5000]/config/vlan-id"
+  ]
+}

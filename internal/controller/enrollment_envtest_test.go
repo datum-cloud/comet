@@ -26,6 +26,9 @@ func TestEnrollments(t *testing.T) {
 	for name, test := range map[string]func(*testing.T, *fixture){
 		"created only when enrolled":            testCreatedWhenEnrolled,
 		"managed after NoChange":                testManagedAfterNoChange,
+		"NoChange before intent went and came":  testEarlierNoChange,
+		"observed generation alone":             testObservedGeneration,
+		"staged result taken back":              testStagedTakenBack,
 		"enrollment deleted and recreated":      testEnrollmentRecreated,
 		"conflict on a running deployment":      testConflictUnpaused,
 		"no element":                            testNoElement,
@@ -292,6 +295,85 @@ func testManagedAfterNoChange(t *testing.T, f *fixture) {
 	if d := f.waitAccepted(t, e, cometv1alpha1.EnrollmentReasonAccepted); d.Spec.Source != managed || candidateName(d) != candidateName(second) {
 		t.Errorf("spec = %+v, want Managed with candidate %s", d.Spec, candidateName(second))
 	}
+}
+
+// staysOnShadow fails unless the deployment waits on Shadow, for a reason that
+// holds message.
+func (f *fixture) staysOnShadow(t *testing.T, e *cometv1alpha1.Enrollment, message string) {
+	t.Helper()
+	d := f.settle(t, e, cometv1alpha1.EnrollmentReasonAwaitingNoChange)
+	if d.Spec.Source != shadow {
+		t.Fatalf("source = %s, want Shadow", d.Spec.Source)
+	}
+	var got cometv1alpha1.Enrollment
+	if err := f.Get(t.Context(), client.ObjectKeyFromObject(e), &got); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.EnrollmentConditionAccepted); !strings.Contains(c.Message, message) {
+		t.Errorf("message = %q, want it to hold %q", c.Message, message)
+	}
+}
+
+func (f *fixture) waitManaged(t *testing.T, e *cometv1alpha1.Enrollment, candidate string) {
+	t.Helper()
+	if d := f.waitAccepted(t, e, cometv1alpha1.EnrollmentReasonAccepted); d.Spec.Source != managed || candidateName(d) != candidate {
+		t.Errorf("spec = %+v, want Managed with candidate %s", d.Spec, candidate)
+	}
+}
+
+// testEarlierNoChange has the agent stage a candidate as NoChange, and changes
+// the intent to another and back before it stages again.
+func testEarlierNoChange(t *testing.T, f *fixture) {
+	n := f.neighbor(t, nil)
+	f.ready(t, unchanged)
+	first := f.waitRevision(t, holds(`"peerASN":64501`)).Name
+	e := f.enroll(t, shadow)
+	f.waitCandidate(t, first)
+	f.stage(t, first, cometv1alpha1.ChangeClassNoChange)
+
+	f.patch(t, n, func() { n.Spec.PeerASN = 64502 })
+	f.waitDeployment(t, "another candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != first })
+	f.patch(t, n, func() { n.Spec.PeerASN = 64501 })
+	f.waitCandidate(t, first)
+
+	f.patch(t, e, func() { e.Spec.Source = managed })
+	f.staysOnShadow(t, e, "the staged result for candidate "+first+" is out of date")
+
+	f.stage(t, first, cometv1alpha1.ChangeClassNoChange)
+	f.waitManaged(t, e, first)
+}
+
+// testObservedGeneration has a result wait only for status.observedGeneration.
+func testObservedGeneration(t *testing.T, f *fixture) {
+	f.ready(t, unchanged)
+	e := f.enroll(t, shadow)
+	candidate := candidateName(f.waitDeployment(t, "a candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != "" }))
+	f.stage(t, candidate, cometv1alpha1.ChangeClassNoChange)
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { d.Status.ObservedGeneration-- })
+	f.patch(t, e, func() { e.Spec.Source = managed })
+	f.staysOnShadow(t, e, "is out of date")
+
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { d.Status.ObservedGeneration = d.Generation })
+	f.waitManaged(t, e, candidate)
+}
+
+// testStagedTakenBack has the element change under a result, so the agent keeps
+// the result and its generation and takes back the Staged condition.
+func testStagedTakenBack(t *testing.T, f *fixture) {
+	f.ready(t, unchanged)
+	e := f.enroll(t, shadow)
+	candidate := candidateName(f.waitDeployment(t, "a candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != "" }))
+	f.stage(t, candidate, cometv1alpha1.ChangeClassNoChange)
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
+		setStaged(d, metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonNoSession, "no session to the element")
+	})
+	f.patch(t, e, func() { e.Spec.Source = managed })
+	f.staysOnShadow(t, e, "NoSession: no session to the element")
+
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
+		setStaged(d, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonStaged, "the candidate is staged")
+	})
+	f.waitManaged(t, e, candidate)
 }
 
 func testEnrollmentRecreated(t *testing.T, f *fixture) {

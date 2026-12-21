@@ -94,18 +94,31 @@ func recoveryTarget(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.Rel
 	return c, nil
 }
 
-// awaitingStaging returns why the target's staged revision cannot be promoted
-// yet, or "" if it can. The result must be for the deployment's current
-// generation. The element can also change under it, and the agent then keeps the
-// result and takes back its Staged condition.
-func awaitingStaging(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) string {
-	s, cond := d.Status.Staged, meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionStaged)
-	current := cond != nil && cond.ObservedGeneration == d.Generation
-	if current && cond.Status != metav1.ConditionTrue {
-		return fmt.Sprintf("the agent reports %s as not staged: %s: %s", d.Name, cond.Reason, cond.Message)
+// stagedNow reports whether status.staged is for the deployment and its element
+// as they are now. The result must be for the deployment's current generation.
+// The element can also change under it, and the agent then keeps the result and
+// takes back its Staged condition. refusal is why the agent did, or "".
+func stagedNow(d *cometv1alpha1.ConfigDeployment) (now bool, refusal string) {
+	cond := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionStaged)
+	if cond == nil || cond.ObservedGeneration != d.Generation {
+		return false, ""
 	}
-	if !current || d.Status.ObservedGeneration != d.Generation ||
-		s == nil || s.Revision != target.Revision || s.Digest != target.ActivationDependencyDigest {
+	if cond.Status != metav1.ConditionTrue {
+		// The agent's message can fill a condition, and this goes into another.
+		return false, fmt.Sprintf("%s: %.4096s", cond.Reason, cond.Message)
+	}
+
+	return d.Status.ObservedGeneration == d.Generation, ""
+}
+
+// awaitingStaging returns why the target's staged revision cannot be promoted
+// yet, or "" if it can.
+func awaitingStaging(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) string {
+	now, refusal := stagedNow(d)
+	if refusal != "" {
+		return fmt.Sprintf("the agent reports %s as not staged: %s", d.Name, refusal)
+	}
+	if s := d.Status.Staged; !now || s == nil || s.Revision != target.Revision || s.Digest != target.ActivationDependencyDigest {
 		return fmt.Sprintf("the agent has not staged revision %s for %s as it is now", target.Revision, d.Name)
 	}
 

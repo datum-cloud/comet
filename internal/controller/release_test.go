@@ -295,6 +295,27 @@ func TestReleaseStart(t *testing.T) {
 			},
 			phase: cancelled, reason: cometv1alpha1.ReleaseReasonInputMismatch,
 		},
+		// The authorizations that raised these sequences are gone.
+		"a target was promoted under a higher sequence": {
+			change: func(_ *cometv1alpha1.ReleaseAuthorization, m *targetObjects) { m.deployment.Spec.ReleaseSequence = 3 },
+			phase:  cancelled, reason: cometv1alpha1.ReleaseReasonSuperseded,
+		},
+		"a target was promoted under the same sequence": {
+			change: func(_ *cometv1alpha1.ReleaseAuthorization, m *targetObjects) { m.deployment.Spec.ReleaseSequence = 2 },
+			phase:  cancelled, reason: cometv1alpha1.ReleaseReasonSuperseded,
+		},
+		"a target was promoted under a lower sequence": {
+			change: func(_ *cometv1alpha1.ReleaseAuthorization, m *targetObjects) { m.deployment.Spec.ReleaseSequence = 1 },
+			phase:  begun, reason: promoting,
+		},
+		"a withdrawal to a target promoted under a higher sequence": {
+			change: func(r *cometv1alpha1.ReleaseAuthorization, m *targetObjects) {
+				r.Spec.Type = cometv1alpha1.ReleaseTypeEmergencyWithdrawal
+				m.deployment.Spec.ReleaseSequence = 3
+			},
+			// The check that follows is that it only withdraws prefixes.
+			phase: cancelled, reason: cometv1alpha1.ReleaseReasonNotCommitted,
+		},
 		"no rollout policy": {
 			change: func(_ *cometv1alpha1.ReleaseAuthorization, m *targetObjects) {
 				m.enrollment.Spec.RolloutPolicyRef.Name = "none"

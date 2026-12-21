@@ -155,7 +155,7 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 		return wait, nil
 	}
 
-	err = r.checkRelease(ctx, release)
+	err = r.checkRelease(ctx, release, authorizations)
 	var refused *targetError
 	var missing *missingPolicyError
 	switch {
@@ -238,7 +238,7 @@ func outstandingWithdrawal(authorizations []cometv1alpha1.ReleaseAuthorization) 
 
 // checkRelease returns a targetError if a target cannot be promoted, and a
 // missingPolicyError if one has no rollout policy.
-func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) error {
+func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) error {
 	var revisions []*cometv1alpha1.ConfigRevision
 	var missing error
 	for _, target := range sortedTargets(release) {
@@ -247,6 +247,9 @@ func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1al
 			return err
 		}
 		if err := checkTarget(release, target, objects); err != nil {
+			return err
+		}
+		if err := checkSequence(objects.deployment, release, authorizations); err != nil {
 			return err
 		}
 		revisions = append(revisions, objects.revision)
@@ -321,7 +324,7 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 			return reconcile.Result{}, nil
 		}
 
-		return r.next(ctx, release, waiting, deployments, inFlight(deployments, authorizations), progress)
+		return r.next(ctx, release, waiting, deployments, authorizations, progress)
 	default:
 		now := metav1.NewTime(r.clock.Now())
 		release.Status.Phase = cometv1alpha1.ReleasePhaseCompleted
@@ -359,10 +362,9 @@ func (r *releaseReconciler) watchAgent(ctx context.Context, release *cometv1alph
 	return reconcile.Result{RequeueAfter: left}, nil
 }
 
-// next promotes the target, or says what it waits for. busy names the
-// deployments with an epoch in flight.
+// next promotes the target, or says what it waits for.
 func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
-	deployments map[string]*cometv1alpha1.ConfigDeployment, busy []string, progress string) (reconcile.Result, error) {
+	deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization, progress string) (reconcile.Result, error) {
 	waitFor := func(reason, message string) {
 		release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 		progressing(release, metav1.ConditionTrue, reason, progress+"; "+message)
@@ -375,7 +377,10 @@ func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.Rel
 	}
 	err = checkTarget(release, target, objects)
 	if err == nil {
-		result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, busy, waitFor)
+		err = checkSequence(objects.deployment, release, authorizations)
+	}
+	if err == nil {
+		result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, inFlight(deployments, authorizations), waitFor)
 	}
 	var refused *targetError
 	var missing *missingPolicyError

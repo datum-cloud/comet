@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,38 @@ func TestRunBadArguments(t *testing.T) {
 			}
 			if stderr.Len() == 0 {
 				t.Error("stderr is empty, want the reason")
+			}
+		})
+	}
+}
+
+// A component's own flags are parsed with the manager's and then checked,
+// except with --version.
+func TestRunWithFlags(t *testing.T) {
+	isolateKubeconfig(t)
+	for name, tc := range map[string]struct {
+		args   []string
+		code   int
+		stderr string
+	}{
+		"unset":        {nil, 2, `Error: site "" refused`},
+		"set":          {[]string{"--site=site-a", "--leader-elect"}, 2, `Error: site "site-a" refused`},
+		"with version": {[]string{"--version"}, 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var site *string
+			// The check always fails, so that Run never sets the process's
+			// logger, which TestRunNoKubeconfig reads.
+			flags := Flags{
+				Add:   func(fs *flag.FlagSet) { site = fs.String("site", "", "") },
+				Check: func() error { return fmt.Errorf("site %q refused", *site) },
+			}
+			var stdout, stderr bytes.Buffer
+			if code := RunWithFlags("comet-test", "v1.2.3", tc.args, &stdout, &stderr, flags); code != tc.code {
+				t.Errorf("exit code = %d, want %d (stderr %q)", code, tc.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.stderr) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tc.stderr)
 			}
 		})
 	}
@@ -111,13 +144,13 @@ current-context: test
 	}
 }
 
-// A component's own flags are parsed next to the manager's.
-func TestRunWithFlags(t *testing.T) {
+// A component's own flags are parsed next to the manager's, and need no check.
+func TestRunWithFlagsUnchecked(t *testing.T) {
 	isolateKubeconfig(t)
 	var site string
 	bind := func(fs *flag.FlagSet) { fs.StringVar(&site, "site", "", "The site.") }
 	var stdout, stderr bytes.Buffer
-	if code := RunWithFlags("comet-test", "v1.2.3", []string{"--site=site-a", "--version"}, &stdout, &stderr, bind); code != 0 {
+	if code := RunWithFlags("comet-test", "v1.2.3", []string{"--site=site-a", "--version"}, &stdout, &stderr, Flags{Add: bind}); code != 0 {
 		t.Errorf("exit code = %d, want 0 (stderr %q)", code, stderr.String())
 	}
 	if site != "site-a" {

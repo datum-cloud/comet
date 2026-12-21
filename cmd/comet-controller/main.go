@@ -25,5 +25,5 @@ var version = ""
 func main() {
 	var cfg controller.Config
 	setup := func(mgr ctrl.Manager) error { return controller.Setup(mgr, &cfg) }
-	os.Exit(manager.RunWithFlags("comet-controller", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr, cfg.BindFlags, setup))
+	os.Exit(manager.RunWithFlags("comet-controller", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr, manager.Flags{Add: cfg.BindFlags}, setup))
 }

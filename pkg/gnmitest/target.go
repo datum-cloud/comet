@@ -11,13 +11,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -32,6 +35,11 @@ type Config struct {
 	// ClientCAs, when set, makes the target require a client certificate
 	// that verifies against this pool.
 	ClientCAs *x509.CertPool
+	// Username, when set, makes the target refuse with Unauthenticated any
+	// call whose metadata does not carry it and Password.
+	Username string
+	// Password is the password that goes with Username.
+	Password string
 
 	// Models are the models Capabilities reports.
 	Models []*gpb.ModelData
@@ -80,6 +88,7 @@ type Target struct {
 	tree       map[string]any
 	serial     string
 	sets       []*gpb.SetRequest
+	gets       []*gpb.GetRequest
 	refuseLast bool
 	drop       dropFault
 	stalled    bool
@@ -146,10 +155,24 @@ func Start(cfg Config) (*Target, error) {
 	t := &Target{
 		cfg:  cfg,
 		lis:  &trackingListener{Listener: l, conns: map[string]net.Conn{}},
-		srv:  grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg))),
 		tree: tree,
 		subs: map[*subscriber]struct{}{},
 	}
+	t.srv = grpc.NewServer(
+		grpc.Creds(credentials.NewTLS(tlsCfg)),
+		grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+			if err := t.authenticate(ctx); err != nil {
+				return nil, err
+			}
+			return next(ctx, req)
+		}),
+		grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, next grpc.StreamHandler) error {
+			if err := t.authenticate(stream.Context()); err != nil {
+				return err
+			}
+			return next(srv, stream)
+		}),
+	)
 	gpb.RegisterGNMIServer(t.srv, &server{t: t})
 	go func() { _ = t.srv.Serve(t.lis) }()
 	return t, nil
@@ -197,6 +220,48 @@ func (t *Target) SetRequests() []*gpb.SetRequest {
 		out[i] = proto.Clone(r).(*gpb.SetRequest)
 	}
 	return out
+}
+
+// GetRequests returns a copy of every GetRequest the target received, in
+// order, including those it refused.
+func (t *Target) GetRequests() []*gpb.GetRequest {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]*gpb.GetRequest, len(t.gets))
+	for i, r := range t.gets {
+		out[i] = proto.Clone(r).(*gpb.GetRequest)
+	}
+	return out
+}
+
+// Connections returns how many client connections are open.
+func (t *Target) Connections() int {
+	t.lis.mu.Lock()
+	defer t.lis.mu.Unlock()
+	return len(t.lis.conns)
+}
+
+// DropConnections closes every open client connection. The target goes on
+// accepting new ones.
+func (t *Target) DropConnections() {
+	t.lis.mu.Lock()
+	conns := slices.Collect(maps.Values(t.lis.conns))
+	t.lis.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+// authenticate checks the username and password in a call's metadata.
+func (t *Target) authenticate(ctx context.Context) error {
+	if t.cfg.Username == "" {
+		return nil
+	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	if !slices.Equal(md.Get("username"), []string{t.cfg.Username}) || !slices.Equal(md.Get("password"), []string{t.cfg.Password}) {
+		return status.Error(codes.Unauthenticated, "wrong username or password")
+	}
+	return nil
 }
 
 // CommitPending reports whether a commit-confirmed commit awaits confirmation.
@@ -396,6 +461,9 @@ func (s *server) Capabilities(context.Context, *gpb.CapabilityRequest) (*gpb.Cap
 
 func (s *server) Get(_ context.Context, req *gpb.GetRequest) (*gpb.GetResponse, error) {
 	t := s.t
+	t.mu.Lock()
+	t.gets = append(t.gets, proto.Clone(req).(*gpb.GetRequest))
+	t.mu.Unlock()
 	if err := t.checkEncoding(req.GetEncoding()); err != nil {
 		return nil, err
 	}

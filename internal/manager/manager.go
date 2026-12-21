@@ -34,21 +34,32 @@ type Setup func(ctrl.Manager) error
 // kubeconfig. It returns the process exit code: 2 for bad flags, 1 for any
 // other failure.
 func Run(name, version string, args []string, stdout, stderr io.Writer, setups ...Setup) int {
-	return RunWithFlags(name, version, args, stdout, stderr, func(*flag.FlagSet) {}, setups...)
+	return RunWithFlags(name, version, args, stdout, stderr, Flags{}, setups...)
 }
 
-// RunWithFlags is Run for a component that has flags of its own, which bind
-// adds. They are parsed when the setups are called.
-func RunWithFlags(name, version string, args []string, stdout, stderr io.Writer, bind func(*flag.FlagSet), setups ...Setup) int {
+// Flags are a component's own command-line flags. Either field may be nil.
+type Flags struct {
+	// Add defines the flags on the component's flag set.
+	Add func(*flag.FlagSet)
+
+	// Check validates the parsed values. Its error is a usage error.
+	Check func() error
+}
+
+// RunWithFlags is Run for a component with flags of its own. They are checked
+// before any setup runs, and not at all with --version.
+func RunWithFlags(name, version string, args []string, stdout, stderr io.Writer, flags Flags, setups ...Setup) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	if flags.Add != nil {
+		flags.Add(fs)
+	}
 	showVersion := fs.Bool("version", false, "Print the version and exit.")
 	metricsAddr := fs.String("metrics-bind-address", "0", `The address the metrics endpoint binds to, or "0" to disable it.`)
 	probeAddr := fs.String("health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	leaderElect := fs.Bool("leader-elect", false, "Enable leader election, so that only one replica is active.")
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(fs)
-	bind(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -65,6 +76,14 @@ func RunWithFlags(name, version string, args []string, stdout, stderr io.Writer,
 		_, _ = fmt.Fprintf(stdout, "%s version %s\n", name, version)
 
 		return 0
+	}
+
+	if flags.Check != nil {
+		if err := flags.Check(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+
+			return 2
+		}
 	}
 
 	zapOpts.DestWriter = stderr

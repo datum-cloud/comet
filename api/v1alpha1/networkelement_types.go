@@ -71,10 +71,56 @@ const (
 	ReasonResolved = "Resolved"
 )
 
+// Reasons of the Reachable and IdentityVerified conditions. Reachable can also
+// have ReasonFieldUnresolved, and IdentityVerified ReasonSerialMissing.
+const (
+	// ReasonConnected means the agent holds a session to the element.
+	ReasonConnected = "Connected"
+
+	// ReasonConnecting means the agent has not finished its first attempt
+	// with the element's current settings.
+	ReasonConnecting = "Connecting"
+
+	// ReasonConnectionLost means the session's connection ended and the agent
+	// is opening another.
+	ReasonConnectionLost = "ConnectionLost"
+
+	// ReasonConnectionFailed means the agent could not connect to any of the
+	// element's addresses.
+	ReasonConnectionFailed = "ConnectionFailed"
+
+	// ReasonTLSRefused means the element's certificate did not verify, or the
+	// element refused the agent's.
+	ReasonTLSRefused = "TLSRefused"
+
+	// ReasonGNMIFailed means the agent connected, but a gNMI call it needs
+	// failed.
+	ReasonGNMIFailed = "GNMIFailed"
+
+	// ReasonCredentialsInvalid means a Secret the element names is missing or
+	// does not hold what a session needs.
+	ReasonCredentialsInvalid = "CredentialsInvalid"
+
+	// ReasonIdentityRefused means the agent closed the session because it
+	// could not verify the element's identity.
+	ReasonIdentityRefused = "IdentityRefused"
+
+	// ReasonSerialMatches means the element reports the serial in its spec.
+	ReasonSerialMatches = "SerialMatches"
+
+	// ReasonSerialMismatch means the element reports a different serial.
+	ReasonSerialMismatch = "SerialMismatch"
+
+	// ReasonNoSession means there is no session to verify identity on.
+	ReasonNoSession = "NoSession"
+)
+
 // Reasons of the IntentResolved condition. It can also have
 // ReasonPlatformNotReady and ReasonNotCovered.
 const (
-	// ReasonSerialMissing means the element has no spec.serial.
+	// ReasonSerialMissing means the element has no spec.serial. On the
+	// IdentityVerified condition it can also mean that the element does not
+	// report exactly one chassis with a serial.
 	ReasonSerialMissing = "SerialMissing"
 
 	// ReasonElementNotReady means the element's Ready condition is not True.

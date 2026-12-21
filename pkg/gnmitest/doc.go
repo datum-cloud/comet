@@ -13,8 +13,9 @@
 //
 // Tests drive failures through the Target: refuse the last operation of a Set,
 // drop the connection before or after a Set, stall subscriptions, change
-// config out of band and report a different serial. SetRequests records every
-// SetRequest received, so a test can assert that none was sent.
+// config out of band, report a different serial and drop every connection.
+// SetRequests and GetRequests record the requests received, so a test can
+// assert that none was sent, and Connections counts the open connections.
 //
 // The tree is schema-less. A keyed path element selects the list entry whose
 // key leaves match, names are compared exactly (module prefixes are not

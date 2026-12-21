@@ -724,6 +724,8 @@ One installation per cluster that can reach a site's element management network.
 - Client certificates come through the cluster's secret delivery, never through Git.
 - A check in the deployment repo enforces that each element serial and management address appears in exactly one cluster. Admission cannot see across clusters, and two agents managing one element would fight.
 
+**Reconnects.** The agent retries a lost or refused session with a delay that doubles from 1 second to at most 2 minutes. The delay starts when an attempt ends, and one attempt can take up to 3 minutes 40 seconds: 20 seconds for each of an element's addresses, of which there are at most 8, then 1 minute to read its identity.
+
 **Sizing.** One active agent holds every session for a site. That suits a site of tens of elements. A soak test at 100 fake elements proves it, and sharding is designed only if that test fails.
 
 **Rollout order.** Lab clusters first, then staging, then production. Each cluster enrolls its elements through Baseline, Shadow and Managed independently.

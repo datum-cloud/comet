@@ -4,6 +4,6 @@
 
 // Package controller holds the reconcilers and webhooks of comet-controller:
 // the intent resolver, the element binding resolver, the checks against the
-// provider declaration and the rollout manager. The intent resolver and the
-// rollout manager do not exist yet.
+// provider declaration and the rollout manager. The rollout manager does not
+// exist yet.
 package controller

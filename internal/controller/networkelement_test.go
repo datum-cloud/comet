@@ -203,7 +203,9 @@ func testLabelAdded(t *testing.T, f *fixture) {
 
 func testForeignCondition(t *testing.T, f *fixture) {
 	f.element(t, func(*cometv1alpha1.NetworkElement) {})
-	e := f.waitReady(t, cometv1alpha1.ReasonResolved)
+	f.waitReady(t, cometv1alpha1.ReasonResolved)
+	// The controller's last write to the element, so the lock below holds.
+	e := f.waitIntent(t, cometv1alpha1.ReasonPlatformNotReady)
 
 	patch := client.MergeFromWithOptions(e.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	meta.SetStatusCondition(&e.Status.Conditions, metav1.Condition{

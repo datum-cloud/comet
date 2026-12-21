@@ -7,17 +7,20 @@ rules:
 - apiGroups:
   - comet.datumapis.com
   resources:
+  - activationjournals
   - bgpinstances
   - bgpneighbors
   - bgpnetworks
   - bgppeergroups
   - communitysets
+  - configdeployments
   - interfaces
   - networkelementbindings
   - networkelements
   - platforms
   - policydefinitions
   - prefixsets
+  - releaseauthorizations
   - staticroutes
   - vlans
   verbs:
@@ -42,3 +45,13 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - comet.datumapis.com
+  resources:
+  - configrevisions
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch

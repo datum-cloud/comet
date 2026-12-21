@@ -94,11 +94,7 @@ func checkCoverage(ctx context.Context, c client.Reader, kind string, obj cometv
 		return out, nil
 	}
 
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		return out, fmt.Errorf("encode %s: %w", kind, err)
-	}
-	fields, err := declaration.Uncovered(platform.Status.Declaration.Coverage, kind, raw)
+	fields, err := uncoveredFields(&platform, kind, obj)
 	if err != nil {
 		return out, err
 	}
@@ -111,14 +107,29 @@ func checkCoverage(ctx context.Context, c client.Reader, kind string, obj cometv
 	}
 	// Every field is named, with no cap: the kind's schema bounds the list, and
 	// the author has to remove each one.
-	for i, f := range fields {
-		fields[i] = fmt.Sprintf("%s: not covered by %s", f, platformName)
-	}
 	cond.Status = metav1.ConditionFalse
 	cond.Reason = cometv1alpha1.ReasonNotCovered
 	cond.Message = strings.Join(fields, "; ")
 
 	return out, nil
+}
+
+// uncoveredFields names each field obj sets that platform, which is ready,
+// does not cover, as "<field>: not covered by <platform>".
+func uncoveredFields(platform *cometv1alpha1.Platform, kind string, obj cometv1alpha1.IntentObject) ([]string, error) {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return nil, fmt.Errorf("encode %s: %w", kind, err)
+	}
+	fields, err := declaration.Uncovered(platform.Status.Declaration.Coverage, kind, raw)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range fields {
+		fields[i] = fmt.Sprintf("%s: not covered by %s", f, platform.Name)
+	}
+
+	return fields, nil
 }
 
 // resolvedPlatform is the name of the element's effective platform, or "".
@@ -149,19 +160,22 @@ func setupCoverage(mgr ctrl.Manager) error {
 		if err != nil {
 			return fmt.Errorf("coverage reconciler: %w", err)
 		}
-		err = indexer.IndexField(context.Background(), intent, intentElementIndex, func(obj client.Object) []string {
-			if intent, ok := obj.(cometv1alpha1.IntentObject); ok {
-				return []string{intent.GetNetworkElementRef().Name}
-			}
-
-			return nil
-		})
+		err = indexer.IndexField(context.Background(), intent, intentElementIndex, indexIntent)
 		if err != nil {
 			return fmt.Errorf("index %s by element: %w", gvk.Kind, err)
 		}
 		if err := (&coverageReconciler{client: mgr.GetClient(), scheme: mgr.GetScheme(), gvk: gvk}).setup(mgr, intent); err != nil {
 			return fmt.Errorf("%s coverage reconciler: %w", gvk.Kind, err)
 		}
+	}
+
+	return nil
+}
+
+// indexIntent indexes an intent object by its element.
+func indexIntent(obj client.Object) []string {
+	if intent, ok := obj.(cometv1alpha1.IntentObject); ok {
+		return []string{intent.GetNetworkElementRef().Name}
 	}
 
 	return nil
@@ -175,6 +189,15 @@ type coverageReconciler struct {
 	gvk    schema.GroupVersionKind
 }
 
+// declarationChanged admits an update of a platform only if it changes the
+// declaration. A platform's spec cannot change.
+var declarationChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	before, ok := e.ObjectOld.(*cometv1alpha1.Platform)
+	after, ok2 := e.ObjectNew.(*cometv1alpha1.Platform)
+
+	return !ok || !ok2 || !equality.Semantic.DeepEqual(before.Status.Declaration, after.Status.Declaration)
+}}
+
 func (r *coverageReconciler) setup(mgr ctrl.Manager, intent client.Object) error {
 	// The agent writes an element's status often. Only its platform changes
 	// what covers its intent.
@@ -183,13 +206,6 @@ func (r *coverageReconciler) setup(mgr ctrl.Manager, intent client.Object) error
 		after, ok2 := e.ObjectNew.(*cometv1alpha1.NetworkElement)
 
 		return !ok || !ok2 || resolvedPlatform(before) != resolvedPlatform(after)
-	}}
-	// A platform's spec cannot change.
-	declarationChanged := predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		before, ok := e.ObjectOld.(*cometv1alpha1.Platform)
-		after, ok2 := e.ObjectNew.(*cometv1alpha1.Platform)
-
-		return !ok || !ok2 || !equality.Semantic.DeepEqual(before.Status.Declaration, after.Status.Declaration)
 	}}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -245,49 +261,65 @@ func newIntent(scheme *runtime.Scheme, gvk schema.GroupVersionKind) (cometv1alph
 // platformIntent maps a platform to the intent of every element it is the
 // effective platform of.
 func (r *coverageReconciler) platformIntent(ctx context.Context, platform client.Object) []reconcile.Request {
-	var elements cometv1alpha1.NetworkElementList
-	if err := r.client.List(ctx, &elements, client.InNamespace(platform.GetNamespace()), client.MatchingFields{elementPlatformIndex: platform.GetName()}); err != nil {
-		log.FromContext(ctx).Error(err, "list elements of a platform", "platform", platform.GetName())
-
-		return nil
-	}
 	var requests []reconcile.Request
-	for i := range elements.Items {
-		requests = append(requests, r.elementIntent(ctx, &elements.Items[i])...)
+	for _, element := range elementsOnPlatform(ctx, r.client, platform) {
+		requests = append(requests, r.elementIntent(ctx, &element)...)
 	}
 
 	return requests
 }
 
-// elementIntent maps an element to its intent of the reconciler's kind.
-func (r *coverageReconciler) elementIntent(ctx context.Context, element client.Object) []reconcile.Request {
-	logger := log.FromContext(ctx).WithValues("element", element.GetName())
-	obj, err := r.scheme.New(r.gvk.GroupVersion().WithKind(r.gvk.Kind + "List"))
-	if err != nil {
-		logger.Error(err, "list intent of an element")
+// elementsOnPlatform lists the elements platform is the effective platform of.
+func elementsOnPlatform(ctx context.Context, c client.Reader, platform client.Object) []cometv1alpha1.NetworkElement {
+	var elements cometv1alpha1.NetworkElementList
+	if err := c.List(ctx, &elements, client.InNamespace(platform.GetNamespace()), client.MatchingFields{elementPlatformIndex: platform.GetName()}); err != nil {
+		log.FromContext(ctx).Error(err, "list elements of a platform", "platform", platform.GetName())
 
 		return nil
 	}
-	list, ok := obj.(client.ObjectList)
-	if !ok {
-		return nil
-	}
-	if err := r.client.List(ctx, list, client.InNamespace(element.GetNamespace()), client.MatchingFields{intentElementIndex: element.GetName()}); err != nil {
-		logger.Error(err, "list intent of an element")
+
+	return elements.Items
+}
+
+// elementIntent maps an element to its intent of the reconciler's kind.
+func (r *coverageReconciler) elementIntent(ctx context.Context, element client.Object) []reconcile.Request {
+	objects, err := listIntent(ctx, r.client, r.scheme, r.gvk, client.ObjectKeyFromObject(element))
+	if err != nil {
+		log.FromContext(ctx).Error(err, "list intent of an element", "element", element.GetName())
 
 		return nil
 	}
 	var requests []reconcile.Request
-	err = meta.EachListItem(list, func(item runtime.Object) error {
-		if o, ok := item.(client.Object); ok {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(o)})
-		}
-
-		return nil
-	})
-	if err != nil {
-		logger.Error(err, "list intent of an element")
+	for _, obj := range objects {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
 	}
 
 	return requests
+}
+
+// listIntent lists the element's intent of one kind.
+func listIntent(ctx context.Context, c client.Reader, scheme *runtime.Scheme, gvk schema.GroupVersionKind, element client.ObjectKey) ([]cometv1alpha1.IntentObject, error) {
+	obj, err := scheme.New(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	if err != nil {
+		return nil, err
+	}
+	list, ok := obj.(client.ObjectList)
+	if !ok {
+		return nil, fmt.Errorf("%s has no list kind", gvk.Kind)
+	}
+	if err := c.List(ctx, list, client.InNamespace(element.Namespace), client.MatchingFields{intentElementIndex: element.Name}); err != nil {
+		return nil, fmt.Errorf("list %s: %w", gvk.Kind, err)
+	}
+	var out []cometv1alpha1.IntentObject
+	err = meta.EachListItem(list, func(item runtime.Object) error {
+		intent, ok := item.(cometv1alpha1.IntentObject)
+		if !ok {
+			return fmt.Errorf("%s is not an intent kind", gvk.Kind)
+		}
+		out = append(out, intent)
+
+		return nil
+	})
+
+	return out, err
 }

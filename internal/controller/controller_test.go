@@ -77,6 +77,9 @@ type fixture struct {
 
 	// agent writes as comet-agent.
 	agent client.Client
+
+	// clients write as each writer, by managed-by value.
+	clients map[string]client.Client
 }
 
 // newFixture returns a fixture for the installation namespace. Every case
@@ -107,7 +110,7 @@ func newFixture(t *testing.T, env *controllerEnv) *fixture {
 		})
 	})
 
-	return &fixture{Client: authoringClient{env.clients[deploymentRepo]}, ns: testNamespace, agent: env.clients[cometAgent]}
+	return &fixture{Client: authoringClient{env.clients[deploymentRepo]}, ns: testNamespace, agent: env.clients[cometAgent], clients: env.clients}
 }
 
 func newList(scheme *runtime.Scheme, kind string) (client.ObjectList, error) {

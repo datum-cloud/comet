@@ -49,6 +49,11 @@ const (
 	// NetworkElementInventorySynced is true while the Fleet sync still finds
 	// the element's Fleet record.
 	NetworkElementInventorySynced = "InventorySynced"
+
+	// NetworkElementIntentResolved is true when status.currentRevisionRef
+	// names the revision of the element's current intent. It does not affect
+	// Ready, so bad intent does not block a repair of the element.
+	NetworkElementIntentResolved = "IntentResolved"
 )
 
 // NetworkElement condition reasons.
@@ -61,12 +66,13 @@ const (
 	// a required field.
 	ReasonFieldUnresolved = "FieldUnresolved"
 
-	// ReasonResolved means every required field is resolved.
+	// ReasonResolved means every required field is resolved, or, for
+	// IntentResolved, that the element's intent is.
 	ReasonResolved = "Resolved"
 )
 
-// Reasons of the Reachable and IdentityVerified conditions. Both can also
-// have ReasonFieldUnresolved.
+// Reasons of the Reachable and IdentityVerified conditions. Reachable can also
+// have ReasonFieldUnresolved, and IdentityVerified ReasonSerialMissing.
 const (
 	// ReasonConnected means the agent holds a session to the element.
 	ReasonConnected = "Connected"
@@ -105,12 +111,32 @@ const (
 	// ReasonSerialMismatch means the element reports a different serial.
 	ReasonSerialMismatch = "SerialMismatch"
 
-	// ReasonSerialMissing means the element's spec has no serial, or the
-	// element does not report exactly one chassis with a serial.
-	ReasonSerialMissing = "SerialMissing"
-
 	// ReasonNoSession means there is no session to verify identity on.
 	ReasonNoSession = "NoSession"
+)
+
+// Reasons of the IntentResolved condition. It can also have
+// ReasonPlatformNotReady and ReasonNotCovered.
+const (
+	// ReasonSerialMissing means the element has no spec.serial. On the
+	// IdentityVerified condition it can also mean that the element does not
+	// report exactly one chassis with a serial.
+	ReasonSerialMissing = "SerialMissing"
+
+	// ReasonElementNotReady means the element's Ready condition is not True.
+	ReasonElementNotReady = "ElementNotReady"
+
+	// ReasonReferenceNotFound means an intent object names another that the
+	// element does not have.
+	ReasonReferenceNotFound = "ReferenceNotFound"
+
+	// ReasonRevisionTooLarge means the element's intent does not fit in one
+	// ConfigRevision.
+	ReasonRevisionTooLarge = "RevisionTooLarge"
+
+	// ReasonRevisionConflict means a ConfigRevision with the name of the
+	// element's revision exists and holds something else.
+	ReasonRevisionConflict = "RevisionConflict"
 )
 
 // DefaultGNMIPort is the gNMI port the controller resolves when neither the
@@ -197,6 +223,14 @@ type NetworkElementStatus struct {
 	// +optional
 	Resolved *ResolvedReach `json:"resolved,omitempty"`
 
+	// CurrentRevisionRef is the ConfigRevision that the element's intent
+	// resolves to, written by the controller. While the IntentResolved
+	// condition is not True it keeps its last value, which can be for an
+	// earlier platform or serial.
+	//
+	// +optional
+	CurrentRevisionRef *RevisionReference `json:"currentRevisionRef,omitempty"`
+
 	// Observed is what the agent read from the element.
 	//
 	// +optional
@@ -208,8 +242,8 @@ type NetworkElementStatus struct {
 	// +optional
 	InventorySyncedTime *metav1.Time `json:"inventorySyncedTime,omitempty"`
 
-	// Conditions are Ready, Reachable, IdentityVerified, PlatformSupported
-	// and InventorySynced.
+	// Conditions are Ready, Reachable, IdentityVerified, PlatformSupported,
+	// InventorySynced and IntentResolved.
 	//
 	// +optional
 	// +listType=map
@@ -217,6 +251,22 @@ type NetworkElementStatus struct {
 	// +patchStrategy=merge
 	// +patchMergeKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+}
+
+// RevisionReference names a ConfigRevision in the same namespace.
+type RevisionReference struct {
+	// Name is the revision's name.
+	//
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// Digest is the revision's activation dependency digest.
+	//
+	// +required
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	Digest string `json:"digest"`
 }
 
 // ResolvedReach is an element's effective reach and failure domain, and the

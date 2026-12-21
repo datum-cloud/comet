@@ -8,7 +8,8 @@
 //
 //   - the models in https://github.com/openconfig/public at the commit in
 //     Taskfile.yml and in schema.go's header, under the Apache License 2.0.
-//     LICENSE beside this file is that repository's license.
+//     LICENSE beside this file is that repository's license, and COPYRIGHT
+//     is what its files state about their copyright.
 //   - ../yang/comet-reference-deviations.yang, comet's own module, which
 //     removes the nodes the platform does not support and narrows some
 //     values.

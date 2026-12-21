@@ -1,0 +1,353 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: interfaces.comet.datumapis.com
+spec:
+  group: comet.datumapis.com
+  names:
+    categories:
+    - comet
+    kind: Interface
+    listKind: InterfaceList
+    plural: interfaces
+    shortNames:
+    - cif
+    singular: interface
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.networkElementRef.name
+      name: ELEMENT
+      type: string
+    - jsonPath: .spec.name
+      name: INTERFACE
+      type: string
+    - jsonPath: .spec.type
+      name: TYPE
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Interface is one interface on a network element: a port, an aggregate, a
+          loopback or a subinterface, after OpenConfig's interfaces model.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: InterfaceSpec is an interface's intended configuration.
+            properties:
+              addresses:
+                description: |-
+                  Addresses are the interface's IPv4 and IPv6 addresses, each with its
+                  prefix length, such as 192.0.2.1/31.
+                items:
+                  description: |-
+                    IPPrefix is an IPv4 or IPv6 address with a prefix length, such as
+                    192.0.2.1/31 or 2001:db8::1/64. Host bits may be set; a field that needs a
+                    network prefix says so.
+                  maxLength: 43
+                  minLength: 1
+                  type: string
+                  x-kubernetes-validations:
+                  - message: must be an IPv4 or IPv6 address with a prefix length
+                    rule: isCIDR(self)
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
+              adminState:
+                default: Up
+                description: AdminState is whether the interface is administratively
+                  up.
+                enum:
+                - Up
+                - Down
+                type: string
+              aggregate:
+                description: |-
+                  Aggregate holds a link aggregation's members and LACP settings.
+                  Required with type Aggregate.
+                properties:
+                  lacpMode:
+                    default: Active
+                    description: LACPMode is how the members negotiate LACP.
+                    enum:
+                    - Active
+                    - Passive
+                    - Static
+                    type: string
+                  lacpRate:
+                    description: |-
+                      LACPRate is the PDU rate asked of the partner. Unset leaves the
+                      platform's default.
+                    enum:
+                    - Fast
+                    - Slow
+                    type: string
+                  members:
+                    description: Members are the element's names for the member ports.
+                    items:
+                      description: |-
+                        InterfaceName is an element's own name for an interface, such as eth1/1.
+                        For a port, it equals the Fleet component ID, so that Fleet's cable records
+                        match.
+                      maxLength: 64
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9_./:-]*$
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  minLinks:
+                    description: MinLinks is how many members must be up for the aggregate
+                      to be up.
+                    format: int32
+                    maximum: 64
+                    minimum: 1
+                    type: integer
+                required:
+                - members
+                type: object
+                x-kubernetes-validations:
+                - message: minLinks must not exceed the number of members
+                  rule: '!has(self.minLinks) || self.minLinks <= size(self.members)'
+              description:
+                description: Description is a one-line note configured on the interface.
+                maxLength: 240
+                pattern: ^[^\r\n]*$
+                type: string
+              ipv6LinkLocalOnly:
+                description: |-
+                  IPv6LinkLocalOnly enables IPv6 with only a link-local address, for
+                  unnumbered sessions. It excludes IPv6 entries in addresses.
+                type: boolean
+              mtu:
+                description: |-
+                  MTU is the interface's layer 3 MTU in bytes. Unset leaves the
+                  platform's default.
+                format: int32
+                maximum: 65535
+                minimum: 68
+                type: integer
+              name:
+                description: Name is the element's name for the interface. Immutable.
+                maxLength: 64
+                minLength: 1
+                pattern: ^[A-Za-z0-9][A-Za-z0-9_./:-]*$
+                type: string
+                x-kubernetes-validations:
+                - message: name is immutable
+                  rule: self == oldSelf
+              networkElementRef:
+                description: NetworkElementRef names the element the interface is
+                  on. Immutable.
+                properties:
+                  name:
+                    description: Name is the NetworkElement's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: networkElementRef is immutable
+                  rule: self == oldSelf
+              subinterface:
+                description: |-
+                  Subinterface holds a subinterface's parent and encapsulation.
+                  Required with type Subinterface.
+                properties:
+                  index:
+                    description: Index is the subinterface's index on the parent.
+                    format: int64
+                    maximum: 4294967295
+                    minimum: 1
+                    type: integer
+                  parent:
+                    description: Parent is the element's name for the parent interface.
+                    maxLength: 64
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9_./:-]*$
+                    type: string
+                  vlanID:
+                    description: |-
+                      VLANID is the 802.1Q tag the subinterface matches. Unset matches
+                      untagged traffic.
+                    format: int32
+                    maximum: 4094
+                    minimum: 1
+                    type: integer
+                required:
+                - index
+                - parent
+                type: object
+              switchport:
+                description: Switchport makes the interface a layer 2 port.
+                properties:
+                  accessVLAN:
+                    description: AccessVLAN is an Access port's VLAN.
+                    format: int32
+                    maximum: 4094
+                    minimum: 1
+                    type: integer
+                  mode:
+                    description: Mode is Access or Trunk.
+                    enum:
+                    - Access
+                    - Trunk
+                    type: string
+                  nativeVLAN:
+                    description: NativeVLAN is the VLAN a Trunk port carries untagged.
+                    format: int32
+                    maximum: 4094
+                    minimum: 1
+                    type: integer
+                  trunkVLANs:
+                    description: TrunkVLANs are the VLANs a Trunk port carries tagged.
+                    items:
+                      description: VLANID is an IEEE 802.1Q VLAN identifier. 0 and
+                        4095 are reserved.
+                      format: int32
+                      maximum: 4094
+                      minimum: 1
+                      type: integer
+                    maxItems: 4094
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - mode
+                type: object
+                x-kubernetes-validations:
+                - message: an Access port sets accessVLAN only, and a Trunk port sets
+                    no accessVLAN
+                  rule: 'self.mode == ''Access'' ? has(self.accessVLAN) && !has(self.trunkVLANs)
+                    && !has(self.nativeVLAN) : !has(self.accessVLAN)'
+              type:
+                description: Type is the kind of interface. Immutable.
+                enum:
+                - Ethernet
+                - Aggregate
+                - Loopback
+                - Subinterface
+                type: string
+                x-kubernetes-validations:
+                - message: type is immutable
+                  rule: self == oldSelf
+            required:
+            - name
+            - networkElementRef
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: aggregate is required with, and only with, type Aggregate
+              rule: 'self.type == ''Aggregate'' ? has(self.aggregate) : !has(self.aggregate)'
+            - message: subinterface is required with, and only with, type Subinterface
+              rule: 'self.type == ''Subinterface'' ? has(self.subinterface) : !has(self.subinterface)'
+            - message: switchport is not allowed on a Loopback or Subinterface
+              rule: '!(self.type in [''Loopback'', ''Subinterface'']) || !has(self.switchport)'
+            - message: a switchport has no addresses
+              rule: '!has(self.switchport) || !has(self.addresses) || size(self.addresses)
+                == 0'
+            - message: ipv6LinkLocalOnly excludes IPv6 addresses
+              rule: '!has(self.ipv6LinkLocalOnly) || !self.ipv6LinkLocalOnly || !has(self.addresses)
+                || self.addresses.all(a, !isCIDR(a) || cidr(a).ip().family() == 4)'
+          status:
+            description: IntentStatus is the observed state every intent kind reports.
+            properties:
+              conditions:
+                description: Conditions are the object's conditions.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation this status
+                  describes.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

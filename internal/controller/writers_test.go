@@ -242,6 +242,11 @@ func TestWriterRulesOutsideTheTable(t *testing.T) {
 		"the owner's delete in another namespace": {
 			testConfig(), with(func(r *review) { r.operation, r.namespace = admissionv1.Delete, "other" }), "",
 		},
+		"a subresource delete by the namespace controller": {
+			testConfig(), with(func(r *review) {
+				r.operation, r.subresource, r.username = admissionv1.Delete, "status", testConfig().NamespaceController
+			}), "may not write this status",
+		},
 		"another writer's delete in another namespace": {
 			testConfig(), with(func(r *review) {
 				r.operation, r.namespace, r.username = admissionv1.Delete, "other", testUsername(deploymentRepo)

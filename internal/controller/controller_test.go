@@ -6,26 +6,39 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/testenv"
 )
 
+// controllerEnv is an API server with comet-controller running against it.
+type controllerEnv struct {
+	*testenv.Env
+	*identities
+
+	// cached reads through the controller's cache.
+	cached client.Client
+}
+
 // startController runs comet-controller's reconcilers and webhooks, as Setup
-// registers them, against a new API server until the test ends.
-func startController(t *testing.T) *testenv.Env {
+// registers them and under its own identity, against a new API server until
+// the test ends.
+func startController(t *testing.T) *controllerEnv {
 	t.Helper()
 	env := testenv.Start(t, testenv.WithWebhooks())
-	mgr, err := ctrl.NewManager(env.Config, ctrl.Options{
+	ids := newIdentities(t, env)
+	mgr, err := ctrl.NewManager(ids.configs[cometController], ctrl.Options{
 		Scheme:        env.Scheme,
 		Metrics:       metricsserver.Options{BindAddress: "0"},
 		WebhookServer: env.WebhookServer(),
@@ -36,10 +49,12 @@ func startController(t *testing.T) *testenv.Env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Setup(mgr); err != nil {
+	if err := Setup(mgr, testConfig()); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
+	// Not t.Context(), which ends before the cleanups that delete objects
+	// through the webhooks.
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
 	// Runs before the cleanup that stops the API server.
@@ -52,23 +67,63 @@ func startController(t *testing.T) *testenv.Env {
 	started := mgr.GetWebhookServer().StartedChecker()
 	eventually(t, func() error { return started(nil) })
 
-	return env
+	return &controllerEnv{Env: env, identities: ids, cached: mgr.GetClient()}
 }
 
-// fixture is one case's namespace.
+// fixture writes one case's objects as the deployment repo.
 type fixture struct {
 	client.Client
 	ns string
+
+	// agent writes as comet-agent.
+	agent client.Client
+
+	// clients write as each writer, by managed-by value.
+	clients map[string]client.Client
 }
 
-func newFixture(t *testing.T, env *testenv.Env) *fixture {
+// newFixture returns a fixture for the installation namespace. Every case
+// shares it, so they cannot run in parallel. When the case ends, its objects
+// are deleted and gone from the controller's cache.
+func newFixture(t *testing.T, env *controllerEnv) *fixture {
 	t.Helper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "case-"}}
-	if err := env.Client.Create(t.Context(), ns); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		if err := env.deleteAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, func() error {
+			for kind := range writersByKind {
+				list, err := newList(env.Scheme, kind)
+				if err != nil {
+					return err
+				}
+				if err := env.cached.List(ctx, list); err != nil {
+					return err
+				}
+				if n := meta.LenList(list); n > 0 {
+					return fmt.Errorf("%d %s objects left", n, kind)
+				}
+			}
+
+			return nil
+		})
+	})
+
+	return &fixture{Client: authoringClient{env.clients[deploymentRepo]}, ns: testNamespace, agent: env.clients[cometAgent], clients: env.clients}
+}
+
+func newList(scheme *runtime.Scheme, kind string) (client.ObjectList, error) {
+	obj, err := scheme.New(cometv1alpha1.GroupVersion.WithKind(kind + "List"))
+	if err != nil {
+		return nil, err
+	}
+	list, ok := obj.(client.ObjectList)
+	if !ok {
+		return nil, fmt.Errorf("%T is not a list", obj)
 	}
 
-	return &fixture{Client: env.Client, ns: ns.Name}
+	return list, nil
 }
 
 // eventually calls check until it returns nil, and fails with its last error

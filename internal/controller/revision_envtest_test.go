@@ -109,7 +109,29 @@ func (f *fixture) patch(t *testing.T, obj client.Object, mutate func()) {
 		t.Fatalf("%T is not a client object", obj)
 	}
 	mutate()
-	if err := f.Patch(t.Context(), obj, client.MergeFrom(before)); err != nil {
+	if err := f.writer(obj).Patch(t.Context(), obj, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writer returns the client of obj's writer.
+func (f *fixture) writer(obj client.Object) client.Client {
+	return f.clients[obj.GetLabels()[cometv1alpha1.ManagedByLabel]]
+}
+
+// createAs creates obj as writer's.
+func (f *fixture) createAs(t *testing.T, writer string, obj client.Object) {
+	t.Helper()
+	setWriter(obj, writer)
+	if err := f.clients[writer].Create(t.Context(), obj); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// remove deletes obj as its writer.
+func (f *fixture) remove(t *testing.T, obj client.Object) {
+	t.Helper()
+	if err := f.writer(obj).Delete(t.Context(), obj); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -184,7 +206,7 @@ func testUnchangedIntent(t *testing.T, f *fixture) {
 	e := f.ready(t, unchanged)
 	first := f.waitRevision(t, holds(`"peerASN":64501`))
 
-	f.patch(t, n, func() { n.Labels = map[string]string{"example.com/team": "network"} })
+	f.patch(t, n, func() { n.Labels["example.com/team"] = "network" })
 	// The failure domain is not in the revision. The new generation shows
 	// when the element has been resolved again.
 	f.patch(t, e, func() { e.Spec.FailureDomain = "rack-2" })
@@ -252,8 +274,15 @@ func (f *fixture) wantNoRevision(t *testing.T, e *cometv1alpha1.NetworkElement) 
 	if e.Status.CurrentRevisionRef != nil {
 		t.Errorf("currentRevisionRef = %+v, want none", e.Status.CurrentRevisionRef)
 	}
-	if names := revisionNames(t, f, f.ns); len(names) != 0 {
-		t.Errorf("revisions = %v, want none", names)
+	var revisions cometv1alpha1.ConfigRevisionList
+	if err := f.List(t.Context(), &revisions, client.InNamespace(f.ns)); err != nil {
+		t.Fatal(err)
+	}
+	for _, rev := range revisions.Items {
+		// One of an earlier case's element can still be waiting for cleanup.
+		if rev.Spec.Target.UID == string(e.UID) {
+			t.Errorf("revision %s exists, want none", rev.Name)
+		}
 	}
 }
 
@@ -345,18 +374,14 @@ func testElementDeleted(t *testing.T, f *fixture) {
 		t.Errorf("revisions = %v, want %s", names, rev.Name)
 	}
 
-	if err := f.Delete(t.Context(), d); err != nil {
-		t.Fatal(err)
-	}
+	f.remove(t, d)
 	f.waitCollected(t, rev)
 }
 
 func testRevisionDeleted(t *testing.T, f *fixture) {
 	f.ready(t, unchanged)
 	first := f.waitRevision(t, anyRevision)
-	if err := f.Delete(t.Context(), first); err != nil {
-		t.Fatal(err)
-	}
+	f.remove(t, first)
 	if again := f.waitRevision(t, anyRevision); again.Name != first.Name || again.UID == first.UID {
 		t.Errorf("revision is %s (%s), want %s recreated", again.Name, again.UID, first.Name)
 	}
@@ -377,11 +402,10 @@ func testNameConflict(t *testing.T, f *fixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreign.Labels = nil
 	foreign.Spec.Configuration = runtime.RawExtension{Raw: []byte(`{"resources":["other"]}`)}
-	if err := f.Create(t.Context(), foreign); err != nil {
-		t.Fatal(err)
-	}
+	// The deployment keeps the revision from cleanup.
+	d := f.deployment(t, func(d *cometv1alpha1.ConfigDeployment) { d.Spec.CandidateRevisionRef = revisionRef(foreign) })
+	f.createAs(t, cometController, foreign)
 
 	f.patch(t, e, func() { e.Spec.Serial = "SN0001" })
 	got := f.waitIntent(t, cometv1alpha1.ReasonRevisionConflict, foreign.Name)
@@ -393,9 +417,7 @@ func testNameConflict(t *testing.T, f *fixture) {
 		t.Errorf("the foreign revision went from version %s to %s, error %v", version, foreign.ResourceVersion, err)
 	}
 
-	if err := f.Delete(t.Context(), foreign); err != nil {
-		t.Fatal(err)
-	}
+	f.remove(t, d)
 	f.waitIntent(t, cometv1alpha1.ReasonResolved)
 	f.waitRevision(t, holds(`{"resources":[]}`))
 }
@@ -427,9 +449,7 @@ func (f *fixture) oldRevision(t *testing.T, digit string) *cometv1alpha1.ConfigR
 	t.Helper()
 	rev := oldRevision(f.ns, digit)
 	rev.UID = ""
-	if err := f.Create(t.Context(), rev); err != nil {
-		t.Fatal(err)
-	}
+	f.createAs(t, cometController, rev)
 
 	return rev
 }
@@ -456,9 +476,7 @@ func (f *fixture) deployment(t *testing.T, mutate func(*cometv1alpha1.ConfigDepl
 		},
 	}
 	mutate(d)
-	if err := f.Create(t.Context(), d); err != nil {
-		t.Fatal(err)
-	}
+	f.createAs(t, cometController, d)
 
 	return d
 }
@@ -490,7 +508,7 @@ func (f *fixture) deploymentStatus(t *testing.T, status cometv1alpha1.ConfigDepl
 	d := f.deployment(t, func(*cometv1alpha1.ConfigDeployment) {})
 	before := d.DeepCopy()
 	d.Status = status
-	if err := f.Status().Patch(t.Context(), d, client.MergeFrom(before)); err != nil {
+	if err := f.agent.Status().Patch(t.Context(), d, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -509,9 +527,7 @@ func (f *fixture) journal(t *testing.T, mutate func(*cometv1alpha1.ActivationJou
 		},
 	}
 	mutate(&j.Spec)
-	if err := f.Create(t.Context(), j); err != nil {
-		t.Fatal(err)
-	}
+	f.createAs(t, cometAgent, j)
 
 	return j
 }
@@ -611,9 +627,7 @@ func TestRevisionGC(t *testing.T) {
 				t.Fatalf("revisions = %v, want %s and %s kept", names, kept.Name, current.Name)
 			}
 
-			if err := f.Delete(t.Context(), user); err != nil {
-				t.Fatal(err)
-			}
+			f.remove(t, user)
 			f.waitCollected(t, kept)
 		})
 	}
@@ -648,7 +662,7 @@ func TestRevisionGC(t *testing.T) {
 			}
 			before := release.DeepCopy()
 			release.Status.Phase = phase
-			if err := f.Status().Patch(t.Context(), release, client.MergeFrom(before)); err != nil {
+			if err := f.clients[cometController].Status().Patch(t.Context(), release, client.MergeFrom(before)); err != nil {
 				t.Fatal(err)
 			}
 		}

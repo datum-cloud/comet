@@ -576,12 +576,19 @@ func testForeignCondition(t *testing.T, f *fixture) {
 func testSettingsChanged(t *testing.T, f *fixture) {
 	f.start(t, testSerial)
 	f.waitVerified(t)
+	first, _ := f.sessions.Get(f.key)
 	old := f.target
 	f.startTarget(t, testSerial)
 	resolved := f.resolved(t)
 	f.updateStatus(t, func(s *cometv1alpha1.NetworkElementStatus) { s.Resolved = resolved })
 	f.eventually(t, "the session moves to the new target", func() bool {
 		return old.Connections() == 0 && f.target.Connections() == 1
+	})
+	// The conditions can still be those of the first session.
+	f.eventually(t, "there is a new session", func() bool {
+		s, ok := f.sessions.Get(f.key)
+
+		return ok && s != first
 	})
 	f.waitVerified(t)
 }

@@ -284,7 +284,8 @@ func sourceConflicts(from cometv1alpha1.ConfigSource, enrollment *cometv1alpha1.
 
 // follow returns stored with the enrollment's fields copied into it, and with
 // candidate. An enrollment on Managed keeps the deployment on Shadow until the
-// agent has staged the candidate it already has as NoChange.
+// agent has staged the candidate it already has as NoChange, that result is
+// current, and the enrollment does not pause the deployment.
 func follow(stored *cometv1alpha1.ConfigDeployment, enrollment *cometv1alpha1.EnrollmentSpec, candidate *cometv1alpha1.RolloutObjectReference) (*cometv1alpha1.ConfigDeployment, metav1.Condition) {
 	enrollment = enrollment.DeepCopy()
 	desired := stored.DeepCopy()
@@ -295,7 +296,13 @@ func follow(stored *cometv1alpha1.ConfigDeployment, enrollment *cometv1alpha1.En
 	desired.Spec.CandidateRevisionRef = candidate
 
 	if enrollment.Source == cometv1alpha1.ConfigSourceManaged && stored.Spec.Source != cometv1alpha1.ConfigSourceManaged {
-		if waiting := awaitingNoChange(stored, candidate); waiting != "" {
+		waiting := awaitingNoChange(stored, candidate)
+		if enrollment.Paused {
+			// A result can be current now, but the agent stages nothing once
+			// the pause lands, so nothing would check the element after it.
+			waiting = "the enrollment pauses it, and the agent stages nothing for a paused deployment"
+		}
+		if waiting != "" {
 			desired.Spec.Source = cometv1alpha1.ConfigSourceShadow
 
 			return desired, notAccepted(cometv1alpha1.EnrollmentReasonAwaitingNoChange, "the deployment stays on Shadow: "+waiting)
@@ -314,15 +321,27 @@ func awaitingNoChange(stored *cometv1alpha1.ConfigDeployment, candidate *cometv1
 	if candidate == nil {
 		return "it has no candidate revision, because the element's intent has not resolved"
 	}
+	waiting := fmt.Sprintf("the agent has not staged candidate %s yet", candidate.Name)
 	staged, had := stored.Status.Staged, stored.Spec.CandidateRevisionRef
-	if stored.Spec.Source != cometv1alpha1.ConfigSourceShadow || had == nil || had.Name != candidate.Name || staged == nil || staged.Revision != candidate.Name {
-		return fmt.Sprintf("the agent has not staged candidate %s yet", candidate.Name)
+	if stored.Spec.Source != cometv1alpha1.ConfigSourceShadow || had == nil || had.Name != candidate.Name {
+		// The agent's Staged condition is not about candidate.
+		return waiting
 	}
-	if staged.Class != cometv1alpha1.ChangeClassNoChange {
+	now, refusal := stagedNow(stored)
+	switch {
+	case staged == nil || staged.Revision != candidate.Name:
+	case !now:
+		waiting = fmt.Sprintf("the staged result for candidate %s is out of date", candidate.Name)
+	case staged.Class != cometv1alpha1.ChangeClassNoChange:
 		return fmt.Sprintf("candidate %s is staged as %s, not NoChange", candidate.Name, staged.Class)
+	default:
+		return ""
+	}
+	if refusal != "" {
+		waiting += ": " + refusal
 	}
 
-	return ""
+	return waiting
 }
 
 func notAccepted(reason, message string) metav1.Condition {
@@ -362,14 +381,26 @@ type deploymentState struct {
 	generation int64
 	staged     string
 	class      cometv1alpha1.ChangeClass
+	// observedGeneration and condition, the Staged condition without its time,
+	// tell whether staged is current.
+	observedGeneration int64
+	condition          metav1.Condition
 	// outcome of the active epoch ends a release's hold on the candidate.
 	outcome epochOutcome
 }
 
 func deploymentInputs(deployment *cometv1alpha1.ConfigDeployment) deploymentState {
-	s := deploymentState{generation: deployment.Generation, outcome: activeOutcome(deployment)}
+	s := deploymentState{
+		generation:         deployment.Generation,
+		observedGeneration: deployment.Status.ObservedGeneration,
+		outcome:            activeOutcome(deployment),
+	}
 	if staged := deployment.Status.Staged; staged != nil {
 		s.staged, s.class = staged.Revision, staged.Class
+	}
+	if c := meta.FindStatusCondition(deployment.Status.Conditions, cometv1alpha1.DeploymentConditionStaged); c != nil {
+		s.condition = *c
+		s.condition.LastTransitionTime = metav1.Time{}
 	}
 
 	return s

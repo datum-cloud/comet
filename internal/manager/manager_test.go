@@ -6,10 +6,15 @@ package manager
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
 func TestRunVersion(t *testing.T) {
@@ -51,6 +56,57 @@ func TestRunNoKubeconfig(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "load kubeconfig") {
 		t.Errorf("stderr = %q, want the kubeconfig error", stderr.String())
+	}
+}
+
+// Run calls the setups in order, with a manager whose scheme knows comet's
+// kinds, and fails without starting the manager when one fails.
+func TestRunSetups(t *testing.T) {
+	isolateKubeconfig(t)
+	// Nothing listens here; the manager is never started.
+	const kubeconfig = `apiVersion: v1
+kind: Config
+clusters: [{name: test, cluster: {server: "http://127.0.0.1:1"}}]
+contexts: [{name: test, context: {cluster: test}}]
+current-context: test
+`
+	if err := os.WriteFile(os.Getenv("KUBECONFIG"), []byte(kubeconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	first := func(mgr ctrl.Manager) error {
+		calls = append(calls, "first")
+		if !mgr.GetScheme().Recognizes(cometv1alpha1.GroupVersion.WithKind("NetworkElement")) {
+			t.Error("the manager's scheme does not know NetworkElement")
+		}
+
+		return nil
+	}
+	second := func(ctrl.Manager) error {
+		calls = append(calls, "second")
+
+		return errors.New("setup refused")
+	}
+	third := func(ctrl.Manager) error {
+		calls = append(calls, "third")
+
+		return nil
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"--health-probe-bind-address=0"}
+	if code := Run("comet-test", "v1.2.3", args, &stdout, &stderr, first, second, third); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if got := strings.Join(calls, " "); got != "first second" {
+		t.Errorf("setups called = %q, want first second", got)
+	}
+
+	// Run logs the error, but controller-runtime keeps the first logger a
+	// process sets, which an earlier test's Run may have done. So the error
+	// itself is checked on start.
+	err := start("comet-test", "0", "0", false, []Setup{second})
+	if err == nil || err.Error() != "set up comet-test: setup refused" {
+		t.Errorf("start error = %v, want the setup error", err)
 	}
 }
 

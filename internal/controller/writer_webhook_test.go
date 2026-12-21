@@ -23,8 +23,10 @@ import (
 )
 
 const (
-	specPatch   = `{"metadata":{"annotations":{"example.com/note":"changed"}}}`
-	pausePatch  = `{"spec":{"paused":true}}`
+	specPatch = `{"metadata":{"annotations":{"example.com/note":"changed"}}}`
+	// Not paused, which the controller sets on a deployment itself.
+	rebindSpec  = `"spec":{"rebind":{"fromDeploymentUID":"uid-4","approvedBy":"operator","approvedAt":"2026-01-01T00:00:00Z"}}`
+	rebindPatch = `{` + rebindSpec + `}`
 	statusPatch = `{"status":{"conditions":[{"type":"Test","status":"True","reason":"Test","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`
 )
 
@@ -59,7 +61,8 @@ func everyKind(t *testing.T, scheme *runtime.Scheme) map[string]*unstructured.Un
 				ActivationDependencyDigest: digest,
 			},
 		},
-		"ConfigDeployment": &cometv1alpha1.ConfigDeployment{Spec: cometv1alpha1.ConfigDeploymentSpec{NetworkElementRef: identity, Source: cometv1alpha1.ConfigSourceBaseline}},
+		// Paused, as the controller would make it, since it has no enrollment.
+		"ConfigDeployment": &cometv1alpha1.ConfigDeployment{Spec: cometv1alpha1.ConfigDeploymentSpec{NetworkElementRef: identity, Source: cometv1alpha1.ConfigSourceBaseline, Paused: true}},
 		"ActivationJournal": &cometv1alpha1.ActivationJournal{
 			Spec: cometv1alpha1.ActivationJournalSpec{NetworkElementRef: identity, DeploymentUID: "uid-3", ClusterID: "cluster-1"},
 		},
@@ -288,20 +291,20 @@ func testSpecAndStatus(t *testing.T, env *controllerEnv) {
 				t.Fatal(err)
 			}
 			wantRefused(t, "spec by the status writer", env.clients[writer.status], func(c client.Client) error {
-				return c.Patch(t.Context(), obj.DeepCopy(), mergePatch(pausePatch))
+				return c.Patch(t.Context(), obj.DeepCopy(), mergePatch(rebindPatch))
 			}, "")
 			wantRefused(t, "status by the spec writer", env.clients[writer.spec], func(c client.Client) error {
 				return c.Status().Patch(t.Context(), obj.DeepCopy(), mergePatch(statusPatch))
 			}, "")
 			// A status write that also names the spec and the label leaves both.
-			both := `{"metadata":{"labels":null},"spec":{"paused":true},` + strings.TrimPrefix(statusPatch, "{")
+			both := `{"metadata":{"labels":null},` + rebindSpec + `,` + strings.TrimPrefix(statusPatch, "{")
 			got := obj.DeepCopy()
 			wantAllowed(t, "status by the status writer", env.clients[writer.status].Status().Patch(t.Context(), got, mergePatch(both)))
-			if paused, _, _ := unstructured.NestedBool(got.Object, "spec", "paused"); paused || got.GetLabels()[cometv1alpha1.ManagedByLabel] != writer.spec {
-				t.Errorf("a status write left paused = %t and labels %v", paused, got.GetLabels())
+			if rebind, set, _ := unstructured.NestedMap(got.Object, "spec", "rebind"); set || got.GetLabels()[cometv1alpha1.ManagedByLabel] != writer.spec {
+				t.Errorf("a status write left rebind = %v and labels %v", rebind, got.GetLabels())
 			}
-			wantAllowed(t, "spec by the spec writer", env.clients[writer.spec].Patch(t.Context(), got, mergePatch(pausePatch)))
-			if paused, _, _ := unstructured.NestedBool(got.Object, "spec", "paused"); !paused {
+			wantAllowed(t, "spec by the spec writer", env.clients[writer.spec].Patch(t.Context(), got, mergePatch(rebindPatch)))
+			if _, set, _ := unstructured.NestedMap(got.Object, "spec", "rebind"); !set {
 				t.Error("the spec writer's change is not stored")
 			}
 		})

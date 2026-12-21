@@ -93,6 +93,23 @@ func TestControllerRoleHasNoSecrets(t *testing.T) {
 	}
 }
 
+// The agent's journal is bound to a deployment's UID, so the controller creates
+// and changes deployments but must not delete one.
+func TestControllerRoleNeverDeletesDeployments(t *testing.T) {
+	var verbs []string
+	for _, r := range readRoles(t, "role.yaml", "comet-controller") {
+		for _, rule := range r.Rules {
+			if slices.Contains(rule.Resources, "configdeployments") || slices.Contains(rule.Resources, "*") {
+				verbs = append(verbs, rule.Verbs...)
+			}
+		}
+	}
+	slices.Sort(verbs)
+	if want := []string{"create", "get", "list", "patch", "watch"}; !slices.Equal(verbs, want) {
+		t.Errorf("the controller may %v deployments, want %v", verbs, want)
+	}
+}
+
 // The agent reads Secrets, in the installation's namespace only.
 func TestAgentRoleReadsSecretsInOneNamespace(t *testing.T) {
 	found := false

@@ -13,7 +13,7 @@ rules:
   - bgpnetworks
   - bgppeergroups
   - communitysets
-  - configdeployments
+  - enrollments
   - interfaces
   - networkelementbindings
   - networkelements
@@ -35,6 +35,7 @@ rules:
   - bgpnetworks/status
   - bgppeergroups/status
   - communitysets/status
+  - enrollments/status
   - interfaces/status
   - networkelements/status
   - platforms/status
@@ -45,6 +46,16 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - comet.datumapis.com
+  resources:
+  - configdeployments
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - comet.datumapis.com
   resources:

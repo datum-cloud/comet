@@ -486,12 +486,12 @@ func (f *fixture) deployment(t *testing.T, mutate func(*cometv1alpha1.ConfigDepl
 	return d
 }
 
-// promote creates the element's deployment and promotes active on it, with
-// recovery as the revision to fall back to if set.
+// promote enrolls the element and promotes active on its deployment, with
+// recovery as the revision to fall back to if set. A deployment without an
+// enrollment is paused, and could not be promoted.
 func (f *fixture) promote(t *testing.T, active, recovery *cometv1alpha1.ConfigRevision) client.Object {
 	t.Helper()
-	d := f.deployment(t, func(*cometv1alpha1.ConfigDeployment) {})
-	f.patch(t, d, func() { d.Spec.Source = cometv1alpha1.ConfigSourceManaged })
+	d := f.manage(t, f.enroll(t, cometv1alpha1.ConfigSourceShadow))
 	f.patch(t, d, func() {
 		d.Spec.ActivationEpoch = 1
 		d.Spec.ActiveRevisionRef = revisionRef(active)

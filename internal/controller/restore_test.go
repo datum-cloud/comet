@@ -70,8 +70,17 @@ func TestRestoredPrefixes(t *testing.T) {
 		}, revoked},
 		"lifted earlier, by another release": {revokedAs(otherRevoked), notRevoked},
 		"lifted by this release": {func(r rel, o obj) {
+			inPhase(r, cometv1alpha1.ReleasePhaseStarted)
 			revokedAs(otherRevoked)(r, o)
 			activate(o.deployment, o.revision, 1, string(r.UID))
+		}, ""},
+		// A withdrawal of another prefix has promoted the deployment since, and
+		// rolled back, so the release takes the target up again.
+		"lifted by this release, then promoted by a withdrawal": {func(r rel, o obj) {
+			inPhase(r, cometv1alpha1.ReleasePhaseStarted)
+			revokedAs(otherRevoked, keptPrefix)(r, o)
+			setResources(t, o.revision, network(withdrawnPrefix))
+			activate(o.deployment, o.revision, 2, "withdrawal-uid")
 		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

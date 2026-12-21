@@ -366,10 +366,15 @@ func checkTarget(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alp
 
 // checkRestored returns a targetError unless the deployment lists every prefix
 // the release restores as a revoked entry. A prefix inside an entry does not
-// count, because only a whole entry is lifted. A deployment already promoted
-// under the release has lifted them, so it is not checked again.
+// count, because only a whole entry is lifted.
+//
+// It checks only before the release starts. After that no other Release runs
+// and a withdrawal only adds entries, so a deployment that no longer lists a
+// restored prefix had it lifted by this release. That holds even once another
+// authorization has promoted the deployment since, which takes the target out
+// of promotedUnder and lets the release promote it again.
 func checkRestored(release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment, refuse func(reason, format string, args ...any) error) error {
-	if len(release.Spec.RestoredPrefixes) == 0 || promotedUnder(d, release) {
+	if len(release.Spec.RestoredPrefixes) == 0 || started(release) {
 		return nil
 	}
 	var revoked []string

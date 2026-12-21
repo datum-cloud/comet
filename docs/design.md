@@ -528,7 +528,7 @@ The agent writes the result to the element's `OutOfBandManagement` condition, an
 
 The agent runs the check once for each session, because a change of the management address ends the session. The result counts only while the element's current settings are the ones the session was opened with: the reach settings in `status.resolved`, the serial, the element's UID and the contents of the Secrets. The controller must also have resolved the current spec. Until then the agent reports `OutOfBandManagement` and `PlatformSupported` as `Unknown` with reason `CheckPending`.
 
-Two cases can leave `Ready` true for longer than the check allows. After a binding changes the address, the earlier result counts until the agent's next write, because the controller writes the new address and `Ready` together. An address that moves in band without ending the session keeps its earlier result. The agent repeats the check on the live session before each activation, so neither case reaches a `Set`.
+Two cases can leave `Ready` true for longer than the check allows. After a binding changes the address, the earlier result counts until the agent's next write, because the controller writes the new address and `Ready` together. An address that moves in band without ending the session keeps its earlier result. [#52](https://github.com/datum-cloud/comet/issues/52), which is not built yet, repeats the check on the live session before each activation, so that neither case reaches a `Set`.
 
 A failed read is retried. At most 16 elements are checked at once, for at most 30 seconds each, so a slow element does not hold up the others.
 

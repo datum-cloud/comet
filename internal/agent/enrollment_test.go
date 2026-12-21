@@ -237,7 +237,9 @@ func (e *enrollment) testInBand(t *testing.T) {
 }
 
 // testAddressChanged moves a ready element to an address that does not answer,
-// and then to one that does.
+// and then to one that does. It shows that the status settles in between.
+// TestOldSession covers the moment before the old session closes, which this
+// test cannot hold still.
 func (e *enrollment) testAddressChanged(t *testing.T) {
 	e.create(t, testPlatform("moved", "provider-moved", "router-os"))
 	f := e.element(t, "moved", "moved", outOfBandConfig)

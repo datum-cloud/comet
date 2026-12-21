@@ -560,6 +560,25 @@ func TestOldSession(t *testing.T) {
 	}
 }
 
+// A Secret that changes while the check reads the element makes its result one
+// of an old session.
+func TestSecretChangedDuringCheck(t *testing.T) {
+	h := newHungChecks(t, testingclock.NewFakeClock(time.Unix(1700000000, 0)), 0)
+	h.reconciler.check = func(context.Context, managedElement, []string) (outcome, error) {
+		for _, data := range h.secrets {
+			data[corev1.BasicAuthUsernameKey] = []byte("another")
+		}
+
+		return outcome{metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed"}, nil
+	}
+	if _, err := h.reconciler.Reconcile(t.Context(), h.requests[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.outOfBand(t, "quick"); got == nil || got.Status != metav1.ConditionUnknown || got.Reason != cometv1alpha1.ReasonCheckPending {
+		t.Errorf("condition = %+v, want Unknown CheckPending", got)
+	}
+}
+
 // Hung elements do not hold up another one: neither while there is a place
 // left, nor, when they take every place, beyond the time limit.
 func TestHungChecks(t *testing.T) {

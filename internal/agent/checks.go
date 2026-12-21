@@ -96,7 +96,7 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 	if current, err := r.current(ctx, &element, &opened); err != nil {
 		return reconcile.Result{}, err
 	} else if !current {
-		setBoth(&element, cometv1alpha1.ReasonCheckPending, "the agent has no session yet that was opened with the element's current settings")
+		setPending(&element)
 
 		return reconcile.Result{}, r.elements.patchStatus(ctx, before, &element)
 	}
@@ -134,6 +134,14 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 			r.remember(req.NamespacedName, checked{session: st.session, platform: platform.UID, outcome: result})
 		} else {
 			result = outcome{metav1.ConditionUnknown, cometv1alpha1.ReasonGNMIFailed, err.Error()}
+		}
+		// A Secret can change during the check, which the patch does not notice.
+		if current, currentErr := r.current(ctx, &element, &opened); currentErr != nil {
+			return reconcile.Result{}, currentErr
+		} else if !current {
+			setPending(&element)
+
+			return reconcile.Result{}, r.elements.patchStatus(ctx, before, &element)
 		}
 	}
 	set(&element, cometv1alpha1.NetworkElementOutOfBandManagement, result)
@@ -280,6 +288,12 @@ func platformSupported(platform *cometv1alpha1.Platform, osVersion string, redac
 
 func set(element *cometv1alpha1.NetworkElement, conditionType string, o outcome) {
 	setCondition(element, conditionType, o.status, o.reason, o.message)
+}
+
+// setPending records that both checks wait for a session with the element's
+// current settings.
+func setPending(element *cometv1alpha1.NetworkElement) {
+	setBoth(element, cometv1alpha1.ReasonCheckPending, "the agent has no session yet that was opened with the element's current settings")
 }
 
 // setBoth records why neither check can run.

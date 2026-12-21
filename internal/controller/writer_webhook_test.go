@@ -101,11 +101,20 @@ func everyKind(t *testing.T, scheme *runtime.Scheme) map[string]*unstructured.Un
 	return objects
 }
 
-// wantRefused checks that the writer webhook refused, with this message.
-func wantRefused(t *testing.T, what string, err error, message string) {
+// wantRefused checks that the writer webhook refuses the write c makes, with
+// this message. It sends the write as a dry run first, and for real only if
+// that is refused. So a write that is wrongly allowed fails here and stores
+// nothing, such as an object that no writer can delete and every later cleanup
+// waits for.
+func wantRefused(t *testing.T, what string, c client.Client, write func(client.Client) error, message string) {
 	t.Helper()
-	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), `admission webhook "writer.comet.datumapis.com" denied the request: `) || !strings.Contains(err.Error(), message) {
-		t.Errorf("%s: %v, want a refusal by the writer webhook with %q", what, err, message)
+	for _, c := range []client.Client{client.NewDryRunClient(c), c} {
+		err := write(c)
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), `admission webhook "writer.comet.datumapis.com" denied the request: `) || !strings.Contains(err.Error(), message) {
+			t.Errorf("%s: %v, want a refusal by the writer webhook with %q", what, err, message)
+
+			return
+		}
 	}
 }
 
@@ -178,7 +187,9 @@ func testWriters(t *testing.T, env *controllerEnv) {
 					if name == label && slices.Contains(writers.object, name) {
 						wantAllowed(t, what, env.clients[name].Create(t.Context(), try, client.DryRunAll))
 					} else {
-						wantRefused(t, what, env.clients[name].Create(t.Context(), try), "")
+						wantRefused(t, what, env.clients[name], func(c client.Client) error {
+							return c.Create(t.Context(), try)
+						}, "")
 					}
 				}
 			}
@@ -198,16 +209,26 @@ func testWriters(t *testing.T, env *controllerEnv) {
 				for _, name := range names {
 					c := env.clients[name]
 					if name != owner {
-						wantRefused(t, "update by "+name, c.Patch(t.Context(), live.DeepCopy(), mergePatch(specPatch)), "is not the identity of writer "+owner)
-						wantRefused(t, "relabel by "+name, c.Patch(t.Context(), live.DeepCopy(), labelPatch(`"`+name+`"`)), "is not the identity of writer "+owner)
-						wantRefused(t, "delete by "+name, c.Delete(t.Context(), live.DeepCopy()), "is not the identity of writer "+owner)
+						wantRefused(t, "update by "+name, c, func(c client.Client) error {
+							return c.Patch(t.Context(), live.DeepCopy(), mergePatch(specPatch))
+						}, "is not the identity of writer "+owner)
+						wantRefused(t, "relabel by "+name, c, func(c client.Client) error {
+							return c.Patch(t.Context(), live.DeepCopy(), labelPatch(`"`+name+`"`))
+						}, "is not the identity of writer "+owner)
+						wantRefused(t, "delete by "+name, c, func(c client.Client) error {
+							return c.Delete(t.Context(), live.DeepCopy())
+						}, "is not the identity of writer "+owner)
 					} else {
 						for _, value := range []string{`"` + stranger + `"`, `"` + cometGalactic + `x"`, `"` + otherThan(owner) + `"`, "null"} {
-							wantRefused(t, "relabel to "+value+" by the owner", c.Patch(t.Context(), live.DeepCopy(), labelPatch(value)), "cannot change")
+							wantRefused(t, "relabel to "+value+" by the owner", c, func(c client.Client) error {
+								return c.Patch(t.Context(), live.DeepCopy(), labelPatch(value))
+							}, "cannot change")
 						}
 					}
 					if len(writers.status) > 0 && !writesStatus(name) {
-						wantRefused(t, "status by "+name, c.Status().Patch(t.Context(), live.DeepCopy(), mergePatch(statusPatch)), "may not write this status")
+						wantRefused(t, "status by "+name, c, func(c client.Client) error {
+							return c.Status().Patch(t.Context(), live.DeepCopy(), mergePatch(statusPatch))
+						}, "may not write this status")
 					}
 				}
 				if after := env.stored(t, live); !reflect.DeepEqual(before, after) {
@@ -252,8 +273,12 @@ func testSpecAndStatus(t *testing.T, env *controllerEnv) {
 			if err := env.clients[writer.spec].Create(t.Context(), obj); err != nil {
 				t.Fatal(err)
 			}
-			wantRefused(t, "spec by the status writer", env.clients[writer.status].Patch(t.Context(), obj.DeepCopy(), mergePatch(pausePatch)), "")
-			wantRefused(t, "status by the spec writer", env.clients[writer.spec].Status().Patch(t.Context(), obj.DeepCopy(), mergePatch(statusPatch)), "")
+			wantRefused(t, "spec by the status writer", env.clients[writer.status], func(c client.Client) error {
+				return c.Patch(t.Context(), obj.DeepCopy(), mergePatch(pausePatch))
+			}, "")
+			wantRefused(t, "status by the spec writer", env.clients[writer.spec], func(c client.Client) error {
+				return c.Status().Patch(t.Context(), obj.DeepCopy(), mergePatch(statusPatch))
+			}, "")
 			// A status write that also names the spec and the label leaves both.
 			both := `{"metadata":{"labels":null},"spec":{"paused":true},` + strings.TrimPrefix(statusPatch, "{")
 			got := obj.DeepCopy()
@@ -272,7 +297,9 @@ func testSpecAndStatus(t *testing.T, env *controllerEnv) {
 func testOtherNamespace(t *testing.T, env *controllerEnv) {
 	obj := testNeighbor("default")
 	setWriter(obj, deploymentRepo)
-	wantRefused(t, "create", env.clients[deploymentRepo].Create(t.Context(), obj), "comet objects belong in namespace comet-system, not default")
+	wantRefused(t, "create", env.clients[deploymentRepo], func(c client.Client) error {
+		return c.Create(t.Context(), obj)
+	}, "comet objects belong in namespace comet-system, not default")
 	if err := env.Client.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
 		t.Errorf("get after a refused create = %v, want not found", err)
 	}
@@ -322,33 +349,51 @@ func testKubernetesControllers(t *testing.T, env *controllerEnv) {
 		t.Helper()
 		created := v.DeepCopy()
 		created.ObjectMeta = metav1.ObjectMeta{Namespace: v.Namespace, Name: "vlan-11", Labels: v.Labels}
-		wantRefused(t, "create", c.Create(t.Context(), created), notTheIdentity)
-		wantRefused(t, "update", c.Patch(t.Context(), v.DeepCopy(), mergePatch(specPatch)), notTheIdentity)
-		wantRefused(t, "relabel", c.Patch(t.Context(), v.DeepCopy(), labelPatch("null")), notTheIdentity)
-		wantRefused(t, "status", c.Status().Patch(t.Context(), v.DeepCopy(), mergePatch(statusPatch)), "may not write this status")
+		wantRefused(t, "create", c, func(c client.Client) error {
+			return c.Create(t.Context(), created)
+		}, notTheIdentity)
+		wantRefused(t, "update", c, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(specPatch))
+		}, notTheIdentity)
+		wantRefused(t, "relabel", c, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), labelPatch("null"))
+		}, notTheIdentity)
+		wantRefused(t, "status", c, func(c client.Client) error {
+			return c.Status().Patch(t.Context(), v.DeepCopy(), mergePatch(statusPatch))
+		}, "may not write this status")
 	}
 
 	t.Run("namespace controller", func(t *testing.T) {
 		v := newVLAN(t)
 		otherWrites(t, namespaceController, v)
-		wantRefused(t, "adding a finalizer", namespaceController.Patch(t.Context(), v.DeepCopy(), mergePatch(hold)), notTheIdentity)
+		wantRefused(t, "adding a finalizer", namespaceController, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(hold))
+		}, notTheIdentity)
 		wantAllowed(t, "delete", namespaceController.DeleteAllOf(t.Context(), &cometv1alpha1.VLAN{}, client.InNamespace(testNamespace)))
 		gone(t, v)
 	})
 	t.Run("namespace controller, finalizers", func(t *testing.T) {
 		v := newVLAN(t)
 		wantAllowed(t, "delete by the owner", owner.Delete(t.Context(), v.DeepCopy(), client.PropagationPolicy(foreground)))
-		wantRefused(t, "removing the finalizer", namespaceController.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)), notTheIdentity)
+		wantRefused(t, "removing the finalizer", namespaceController, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers))
+		}, notTheIdentity)
 		wantAllowed(t, "removing the finalizer by the owner", owner.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)))
 	})
 	t.Run("garbage collector, object in use", func(t *testing.T) {
 		v := newVLAN(t)
 		otherWrites(t, garbageCollector, v)
-		wantRefused(t, "adding a finalizer", garbageCollector.Patch(t.Context(), v.DeepCopy(), mergePatch(hold)), notTheIdentity)
-		wantRefused(t, "delete", garbageCollector.Delete(t.Context(), v.DeepCopy()), notTheIdentity)
+		wantRefused(t, "adding a finalizer", garbageCollector, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(hold))
+		}, notTheIdentity)
+		wantRefused(t, "delete", garbageCollector, func(c client.Client) error {
+			return c.Delete(t.Context(), v.DeepCopy())
+		}, notTheIdentity)
 		// The finalizer alone does not make the object one being deleted.
 		wantAllowed(t, "finalizers by the owner", owner.Patch(t.Context(), v.DeepCopy(), mergePatch(holdAndDelete)))
-		wantRefused(t, "removing its finalizer", garbageCollector.Patch(t.Context(), v.DeepCopy(), mergePatch(hold)), notTheIdentity)
+		wantRefused(t, "removing its finalizer", garbageCollector, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(hold))
+		}, notTheIdentity)
 		wantAllowed(t, "no finalizers by the owner", owner.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)))
 	})
 	for _, policy := range []metav1.DeletionPropagation{foreground, orphan} {
@@ -356,7 +401,9 @@ func testKubernetesControllers(t *testing.T, env *controllerEnv) {
 			v := newVLAN(t)
 			wantAllowed(t, "delete by the owner", owner.Delete(t.Context(), v.DeepCopy(), client.PropagationPolicy(policy)))
 			otherWrites(t, garbageCollector, v)
-			wantRefused(t, "removing the finalizer by another writer", env.clients[cometAgent].Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)), notTheIdentity)
+			wantRefused(t, "removing the finalizer by another writer", env.clients[cometAgent], func(c client.Client) error {
+				return c.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers))
+			}, notTheIdentity)
 			wantAllowed(t, "removing the finalizer", garbageCollector.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)))
 			gone(t, v)
 		})
@@ -365,10 +412,16 @@ func testKubernetesControllers(t *testing.T, env *controllerEnv) {
 		v := newVLAN(t)
 		wantAllowed(t, "finalizers by the owner", owner.Patch(t.Context(), v.DeepCopy(), mergePatch(hold)))
 		wantAllowed(t, "delete by the owner", owner.Delete(t.Context(), v.DeepCopy(), client.PropagationPolicy(foreground)))
-		wantRefused(t, "removing every finalizer", garbageCollector.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)), notTheIdentity)
-		wantRefused(t, "changing more than finalizers", garbageCollector.Patch(t.Context(), v.DeepCopy(), mergePatch(finalizerAndTag)), notTheIdentity)
+		wantRefused(t, "removing every finalizer", garbageCollector, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers))
+		}, notTheIdentity)
+		wantRefused(t, "changing more than finalizers", garbageCollector, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(finalizerAndTag))
+		}, notTheIdentity)
 		wantAllowed(t, "removing its own finalizer", garbageCollector.Patch(t.Context(), v.DeepCopy(), mergePatch(hold)))
-		wantRefused(t, "removing the last finalizer", garbageCollector.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)), notTheIdentity)
+		wantRefused(t, "removing the last finalizer", garbageCollector, func(c client.Client) error {
+			return c.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers))
+		}, notTheIdentity)
 		wantAllowed(t, "removing the last finalizer by the owner", owner.Patch(t.Context(), v.DeepCopy(), mergePatch(noFinalizers)))
 		gone(t, v)
 	})

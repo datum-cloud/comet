@@ -241,6 +241,14 @@ func (t *Target) Connections() int {
 	return len(t.lis.conns)
 }
 
+// Subscriptions counts the open Subscribe calls that the target accepted, a
+// stalled one included.
+func (t *Target) Subscriptions() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.subs)
+}
+
 // DropConnections closes every open client connection. The target goes on
 // accepting new ones.
 func (t *Target) DropConnections() {

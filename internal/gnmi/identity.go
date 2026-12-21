@@ -6,6 +6,7 @@ package gnmi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -83,7 +84,8 @@ func (s *Session) read(ctx context.Context, names ...string) ([]*gpb.Update, err
 	return s.get(ctx, gpb.GetRequest_STATE, path)
 }
 
-// get is read for any path and data type.
+// get is read for any path and data type. An update that names no origin gets
+// the requested one.
 func (s *Session) get(ctx context.Context, dataType gpb.GetRequest_DataType, path *gpb.Path) ([]*gpb.Update, error) {
 	resp, err := s.client.Get(ctx, &gpb.GetRequest{Path: []*gpb.Path{path}, Type: dataType, Encoding: s.enc})
 	if status.Code(err) == codes.NotFound {
@@ -102,7 +104,8 @@ func (s *Session) get(ctx context.Context, dataType gpb.GetRequest_DataType, pat
 	for _, n := range resp.GetNotification() {
 		for _, u := range n.GetUpdate() {
 			elems := slices.Concat(n.GetPrefix().GetElem(), u.GetPath().GetElem())
-			updates = append(updates, &gpb.Update{Path: &gpb.Path{Elem: elems}, Val: u.GetVal()})
+			origin := cmp.Or(u.GetPath().GetOrigin(), n.GetPrefix().GetOrigin(), path.GetOrigin())
+			updates = append(updates, &gpb.Update{Path: &gpb.Path{Origin: origin, Elem: elems}, Val: u.GetVal()})
 		}
 	}
 

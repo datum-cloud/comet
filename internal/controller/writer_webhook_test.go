@@ -197,6 +197,20 @@ func testWriters(t *testing.T, env *controllerEnv) {
 				t.Errorf("get after the refused creates = %v, want not found", err)
 			}
 
+			if kind == "ConfigRevision" {
+				// The controller deletes a revision that nothing names.
+				user := objects["ConfigDeployment"].DeepCopy()
+				setWriter(user, cometController)
+				user.Object["spec"] = map[string]any{
+					"networkElementRef":    map[string]any{"name": "element-1", "uid": "uid-1"},
+					"source":               "Shadow",
+					"activationEpoch":      int64(0),
+					"candidateRevisionRef": map[string]any{"name": obj.GetName()},
+				}
+				if err := env.clients[cometController].Create(t.Context(), user); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, owner := range writers.object {
 				live := obj.DeepCopy()
 				setWriter(live, owner)

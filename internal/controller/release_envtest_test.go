@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,7 +29,6 @@ func TestReleases(t *testing.T) {
 		"intent changes during it":     testIntentDuringRelease,
 		"paused after the start":       testPausedAfterStart,
 		"element returned to Managed":  testReturnedToManaged,
-		"emergency withdrawal waits":   testWithdrawalWaits,
 		"rollout policy created later": testPolicyCreatedLater,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -309,23 +307,6 @@ func testReturnedToManaged(t *testing.T, f *fixture) {
 	if d := f.waitEpoch(t, "element-1", 2); d.Spec.Recovery != nil || d.Spec.ManagedFromEpoch != 1 {
 		t.Errorf("spec = %+v, want no recovery and managedFromEpoch 1", d.Spec)
 	}
-}
-
-// testWithdrawalWaits checks that a withdrawal, which the controller does not
-// run yet, neither changes a deployment nor holds back a release.
-func testWithdrawalWaits(t *testing.T, f *fixture) {
-	f.policy(t)
-	f.member(t, "element-1")
-	w := f.releaseOf(t, "withdrawal-1", 1, "element-1")
-	w.Spec.Type, w.Spec.WithdrawnPrefixes = cometv1alpha1.ReleaseTypeEmergencyWithdrawal, []string{"192.0.2.0/24"}
-	before := f.deploymentOf(t, "element-1")
-	f.waitRelease(t, f.authorize(t, w), cometv1alpha1.ReleasePhasePending, cometv1alpha1.ReleaseReasonNotSupported)
-	if after := f.deploymentOf(t, "element-1"); !equality.Semantic.DeepEqual(before.Spec, after.Spec) {
-		t.Errorf("spec = %+v, want %+v", after.Spec, before.Spec)
-	}
-	f.authorize(t, f.releaseOf(t, "release-2", 2, "element-1"))
-	f.waitEpoch(t, "element-1", 1)
-	f.waitRelease(t, w, cometv1alpha1.ReleasePhasePending, cometv1alpha1.ReleaseReasonNotSupported)
 }
 
 func testPolicyCreatedLater(t *testing.T, f *fixture) {

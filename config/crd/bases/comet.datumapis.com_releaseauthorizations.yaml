@@ -40,10 +40,11 @@ spec:
         description: |-
           ReleaseAuthorization permits the rollout manager to promote named
           revisions, or, as a DriftRestore, to reactivate committed ones. Its spec
-          is immutable. A Release starts only while no other started Release or
-          EmergencyWithdrawal is outstanding in the installation, and sequences only
-          rise; the controller enforces that. It reaches the cluster only through the
-          deployment repo.
+          is immutable, and the controller enforces the order between them. A Release
+          starts only while no other started Release and no EmergencyWithdrawal is
+          outstanding in the installation, and its sequence must be above that of every
+          one that has started. An EmergencyWithdrawal waits only for another
+          EmergencyWithdrawal. It reaches the cluster only through the deployment repo.
 
           Admission refuses to delete a Release or EmergencyWithdrawal that has
           started and is still outstanding.
@@ -248,8 +249,10 @@ spec:
                 minLength: 1
                 type: string
               sequence:
-                description: Sequence orders releases in the installation. It only
-                  rises.
+                description: |-
+                  Sequence orders releases in the installation. It only rises: a Release
+                  is cancelled if one with the same or a higher sequence has started. An
+                  EmergencyWithdrawal is not, but later releases must exceed its sequence.
                 format: int64
                 minimum: 1
                 type: integer
@@ -270,7 +273,8 @@ spec:
               withdrawnPrefixes:
                 description: |-
                   WithdrawnPrefixes are the originations an EmergencyWithdrawal
-                  removes; its revisions may change nothing else.
+                  removes; its revisions may change nothing else. Each promotion adds them
+                  to the deployment's revoked prefixes, of which it can hold 64.
                 items:
                   maxLength: 43
                   type: string

@@ -244,7 +244,9 @@ in the platforms file.
 manager. Only `comet-controller` and `comet-agent` have controllers so far. The
 webhooks of `comet-controller` need a serving certificate and the
 `--writer-identity` flags before it can start (see
-[Admission](docs/design.md#admission)), and `comet-agent` needs `--site` and
+[Admission](docs/design.md#admission)). It also needs `--leader-elect`, because
+only one replica may run releases, and leader election needs a namespace, which
+it takes from the pod it runs in. `comet-agent` needs `--site` and
 the TLS files for platform providers, `--provider-tls-cert`,
 `--provider-tls-key` and `--provider-ca` (see
 [Running providers](docs/design.md#running-providers)).

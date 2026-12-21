@@ -14,9 +14,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	testingclock "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -233,6 +239,10 @@ func TestReleaseStart(t *testing.T) {
 	}
 	withdrawal := func(phase cometv1alpha1.ReleasePhase) *cometv1alpha1.ReleaseAuthorization {
 		r := other(1, phase)
+		if phase == pending {
+			// It goes first whatever its sequence.
+			r.Spec.Sequence = 3
+		}
 		r.Spec.Type = cometv1alpha1.ReleaseTypeEmergencyWithdrawal
 
 		return r
@@ -268,7 +278,8 @@ func TestReleaseStart(t *testing.T) {
 		"the same sequence completed":    {other: other(2, cometv1alpha1.ReleasePhaseCompleted), phase: cancelled, reason: cometv1alpha1.ReleaseReasonSuperseded},
 		"a higher sequence is cancelled": {other: other(3, cancelled), phase: begun, reason: promoting},
 		"a drift restore is active":      {other: drift, phase: begun, reason: promoting},
-		"a pending withdrawal":           {other: withdrawal(pending), phase: begun, reason: promoting},
+		"a pending withdrawal":           {other: withdrawal(pending), phase: pending, reason: waits},
+		"a withdrawal completed":         {other: withdrawal(cometv1alpha1.ReleasePhaseCompleted), phase: begun, reason: promoting},
 		"a started withdrawal":           {other: withdrawal(begun), phase: pending, reason: waits},
 		"before the deadline":            {change: deadline(1), phase: begun, reason: promoting},
 		"at the deadline":                {change: deadline(0), phase: cancelled, reason: cometv1alpha1.ReleaseReasonStartDeadlinePassed},
@@ -587,5 +598,41 @@ func TestOutstandingReleases(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"release-1"}) {
 		t.Errorf("wakes %v, want release-1", names)
+	}
+}
+
+// recordingManager keeps what is added to the manager.
+type recordingManager struct {
+	ctrl.Manager
+	added []manager.Runnable
+}
+
+func (m *recordingManager) Add(r manager.Runnable) error {
+	m.added = append(m.added, r)
+
+	return m.Manager.Add(r)
+}
+
+// TestReleasesNeedLeaderElection checks that the manager runs releases on the
+// leader only.
+func TestReleasesNeedLeaderElection(t *testing.T) {
+	// Nothing listens here; the manager is never started.
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+		Scheme:     fakeClient().Scheme(),
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := &recordingManager{Manager: mgr}
+	if err := (&releaseReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader()}).setup(recorder); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.added) != 1 {
+		t.Fatalf("setup added %d runnables, want the one controller", len(recorder.added))
+	}
+	if r, ok := recorder.added[0].(manager.LeaderElectionRunnable); !ok || !r.NeedLeaderElection() {
+		t.Error("the release controller does not need leader election")
 	}
 }

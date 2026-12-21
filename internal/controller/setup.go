@@ -13,8 +13,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Setup registers every comet-controller reconciler and webhook with mgr. It
-// fails if cfg does not name the installation's writers.
+// Leader election needs the leases and events.
+//
+// +kubebuilder:rbac:groups=coordination.k8s.io,namespace=comet-system,resources=leases,verbs=get;create;update
+// +kubebuilder:rbac:groups="";events.k8s.io,namespace=comet-system,resources=events,verbs=create;patch
+
+// Setup registers every comet-controller reconciler and webhook with mgr, which
+// must use leader election. It fails if cfg does not name the installation's
+// writers.
 func Setup(mgr ctrl.Manager, cfg *Config) error {
 	if err := cfg.validate(); err != nil {
 		return fmt.Errorf("configuration: %w", err)

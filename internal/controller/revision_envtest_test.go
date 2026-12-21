@@ -537,15 +537,17 @@ func (f *fixture) journal(t *testing.T, mutate func(*cometv1alpha1.ActivationJou
 	return j
 }
 
-// release creates an authorization for rev that stays Pending. The controller
-// would cancel a Release, because the deployment does not exist.
+// release creates a release of rev that stays Pending. On its own the controller
+// would cancel it, because the deployment does not exist, so it waits for one
+// before it, which has no rollout policy.
 func (f *fixture) release(t *testing.T, rev *cometv1alpha1.ConfigRevision) *cometv1alpha1.ReleaseAuthorization {
 	t.Helper()
+	f.member(t, "element-2")
+	f.waitRelease(t, f.authorize(t, f.releaseOf(t, "release-1", 1, "element-2")), cometv1alpha1.ReleasePhasePending, cometv1alpha1.ReleaseReasonWaitingForPolicy)
 	r := &cometv1alpha1.ReleaseAuthorization{
-		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "release-1"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "release-2"},
 		Spec: cometv1alpha1.ReleaseAuthorizationSpec{
-			Type: cometv1alpha1.ReleaseTypeEmergencyWithdrawal, ReleaseID: "release-1", Sequence: 1,
-			WithdrawnPrefixes: []string{"192.0.2.0/24"},
+			Type: cometv1alpha1.ReleaseTypeRelease, ReleaseID: "release-2", Sequence: 2,
 			Deployments: []cometv1alpha1.ReleaseTarget{{
 				Deployment: "element-1", DeploymentUID: "deployment-uid",
 				Revision: rev.Name, ActivationDependencyDigest: rev.Spec.ActivationDependencyDigest,

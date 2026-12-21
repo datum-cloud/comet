@@ -273,6 +273,14 @@ func TestMalformedConfig(t *testing.T) {
 			`{"config":{"name":"eth2","type":"iana-if-type:ethernetCsmacd"}}`,
 			eth1 + "/config/name", `"eth2"`,
 		},
+		"index other than the key": {
+			`{"config":{"name":"eth1","type":"iana-if-type:ethernetCsmacd"},"subinterfaces":{"subinterface":[{"index":0,"config":{"index":5}}]}}`,
+			eth1 + "/subinterfaces/subinterface[index=0]/config/index", `5`,
+		},
+		"null in place of the key": {
+			`{"config":{"name":"eth1","type":"iana-if-type:ethernetCsmacd"},"subinterfaces":{"subinterface":[{"index":0,"config":{"index":null},"ipv6":{"config":{"enabled":true}}}]}}`,
+			eth1 + "/subinterfaces/subinterface[index=0]/config/index", `null`,
+		},
 		"key the schema refuses": {
 			`{"config":{"name":"eth1","type":"iana-if-type:ethernetCsmacd"},"subinterfaces":{"subinterface":[{"index":0,"ipv6":{"config":{"enabled":true},"addresses":{"address":[{"ip":"::ffff:192.0.2.1","config":{"prefix-length":64}}]}}}]}}`,
 			eth1 + "/subinterfaces/subinterface[index=0]/ipv6/addresses/address[ip=::ffff:192.0.2.1]/config/prefix-length", `64`,
@@ -292,6 +300,9 @@ func TestMalformedConfig(t *testing.T) {
 			once := normalize(t, payload)
 			if got := leafValues(once)[tc.refused]; got != tc.value {
 				t.Errorf("Normalize gives %s = %s, want %s", tc.refused, got, tc.value)
+			}
+			if len(leafValues(once)) != len(once.GetUpdate()) {
+				t.Errorf("a path is in the result twice: %v", once)
 			}
 			again := normalize(t, gnmiPayload(&providerv1alpha1.GNMIPayload{Notifications: []*gnmi.Notification{once}}))
 			if !proto.Equal(once, again) {

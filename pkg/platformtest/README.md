@@ -66,6 +66,7 @@ Each check is a subtest named by a constant (`platformtest.Checks()` lists them)
 | `Determinism` | `valid`, `uncovered`, `never-owned`, `schema/*` | 32 calls each of `Describe`, and of `Import`, `Compile` and `Normalize` on each `valid` case, give the same bytes, with deterministic proto marshaling. So do 32 calls of `Compile` on each case it refuses |
 | `SchemaRefusal` | `schema/*` | `Compile` renders no payload, and refuses each path the case lists by path |
 | `DeclarationConsistency` | `valid`, `uncovered` | `valid` cases compile with nothing refused. Every declared coverage entry is set by at least one `valid` case, as `Import` reads it, in the subtest `coverage`. In an `uncovered` case every refusal is by name, and names a field the request sets outside the coverage. A refusal of an ancestor field fails if the resource sets a covered field under it. Every emitted path is at or under a declared ownable path, and every emitted leaf matches a change-class pattern at or above it. The declared transports include `gnmi` |
+| `ImportRefusal` | `import-refusal` | `Import` refuses every leaf of the config at or under a path the case lists. Each such leaf comes back in `refused_leaves` from an update that carries a value, has a refusal by a path at or above it with a reason, and is in none of the returned resources: compiling them emits no leaf at or under it. A provider that drops the leaf instead would let a later replace over its owned subtree erase it on the element |
 
 A check with no fixture cases fails, so a provider cannot pass by leaving a directory empty.
 
@@ -81,6 +82,7 @@ testdata/conformance/
     normalize/<case>.json              optional
     uncovered/<case>.json              at least one
     never-owned/<case>.json            at least one
+    import-refusal/<case>.json         at least one
     schema/
       out-of-range/<case>.json         at least one
       missing-mandatory/<case>.json    at least one
@@ -121,6 +123,20 @@ A list of whole typed objects. Each needs `apiVersion`, `kind` and `metadata.nam
 ```
 
 An `uncovered` case must set at least one field the coverage leaves out. A `never-owned` case holds config the provider would render under a never-owned path, such as an `Interface` for the management interface.
+
+### import-refusal: element config and refused paths
+
+Element config, in the form `valid` uses, holding leaves the provider cannot represent as typed config, and the paths `Import` must refuse. A path may name a leaf or a container. It covers every leaf of `config` at or under it, and must cover at least one.
+
+```json
+{
+  "config": [
+    {"path": "/interfaces/interface[name=eth0]", "value": {"name": "eth0", "config": {"name": "eth0", "mtu": 1500, "speed": "fast"}}},
+    {"path": "/system/clock", "value": {"config": {"timezone": "UTC"}}}
+  ],
+  "refused": ["/interfaces/interface[name=eth0]/config/speed", "/system/clock"]
+}
+```
 
 ### schema: resources and refused paths
 

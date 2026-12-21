@@ -404,6 +404,129 @@ func checkDeclaration(t tb, e *env) {
 	}
 }
 
+// checkImportRefusal imports each import-refusal case and checks every leaf
+// of its config at or under a refused path. Each must come back in the
+// refused leaves with its value, be refused by a path at or above it with a
+// reason, and be in none of the typed resources Import returns, which the
+// kit sees by compiling them. A provider that drops such a leaf instead
+// would let a later replace over its owned subtree erase it on the element.
+func checkImportRefusal(t tb, e *env) {
+	requireCases(t, e.fixtures.importRefusal, dirImportRefusal)
+	for _, c := range e.fixtures.importRefusal {
+		t.Run(c.name, func(t tb) {
+			want, err := configLeavesUnder(c.payload, c.refused)
+			if err != nil {
+				t.Fatalf("%v", err)
+			}
+			resp := e.importConfig(t, c.payload)
+			got, valueless, err := refusedLeaves(resp.GetRefusedLeaves())
+			if err != nil {
+				t.Fatalf("refused leaves: %v", err)
+			}
+			for _, p := range valueless {
+				t.Errorf("refused leaf %s comes back without its value", formatPath(p))
+			}
+			var compiled []*gnmi.Path
+			if len(resp.GetResources()) > 0 {
+				comp := e.compile(t, resp.GetResources())
+				if comp.GetPayload() == nil {
+					t.Errorf("Compile refused the resources Import returned: %s", refusalsString(comp.GetRefusals()))
+				}
+				if compiled, err = emittedLeaves(comp.GetPayload()); err != nil {
+					t.Fatalf("compiled payload: %v", err)
+				}
+			}
+			for _, l := range want {
+				if !slices.ContainsFunc(got, func(g *gnmi.Path) bool { return samePath(g, l) }) {
+					t.Errorf("leaf %s is not in the refused leaves", formatPath(l))
+				}
+				if !refusedAtOrAbove(l, resp.GetRefusals()) {
+					t.Errorf("leaf %s has no refusal with a reason by a path at or above it; refusals: %s", formatPath(l), refusalsString(resp.GetRefusals()))
+				}
+				if slices.ContainsFunc(compiled, func(p *gnmi.Path) bool { return under(p, l) }) {
+					t.Errorf("leaf %s is in the typed resources Import returned: compiling them emits it", formatPath(l))
+				}
+			}
+		})
+	}
+}
+
+// configLeavesUnder lists the leaves of element config at or under any of
+// paths. Each path must name at least one leaf.
+func configLeavesUnder(p *providerv1alpha1.Payload, paths []*gnmi.Path) ([]*gnmi.Path, error) {
+	var all []*gnmi.Path
+	for _, n := range p.GetGnmi().GetNotifications() {
+		for _, u := range n.GetUpdate() {
+			l, err := leaves(join(n.GetPrefix(), u.GetPath()), u.GetVal())
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, l...)
+		}
+	}
+	var out []*gnmi.Path
+	for _, want := range paths {
+		var found bool
+		for _, l := range all {
+			if under(l, want) {
+				out = append(out, l)
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("refused path %s names no leaf of the fixture's config", formatPath(want))
+		}
+	}
+	return out, nil
+}
+
+// refusedLeaves lists the leaves of Import's refused leaves, and the path of
+// each refused update that carries no value.
+func refusedLeaves(p *providerv1alpha1.Payload) (got, valueless []*gnmi.Path, err error) {
+	for _, n := range p.GetGnmi().GetNotifications() {
+		for _, u := range n.GetUpdate() {
+			full := join(n.GetPrefix(), u.GetPath())
+			if u.GetVal() == nil {
+				valueless = append(valueless, full)
+				continue
+			}
+			l, err := leaves(full, u.GetVal())
+			if err != nil {
+				return nil, nil, err
+			}
+			got = append(got, l...)
+		}
+	}
+	return got, valueless, nil
+}
+
+// emittedLeaves lists every leaf a compiled payload writes.
+func emittedLeaves(p *providerv1alpha1.Payload) ([]*gnmi.Path, error) {
+	var out []*gnmi.Path
+	for _, u := range emitted(p) {
+		if u.val == nil {
+			continue
+		}
+		l, err := leaves(u.path, u.val)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l...)
+	}
+	return out, nil
+}
+
+// refusedAtOrAbove reports whether a refusal with a reason names a path at
+// or above leaf.
+func refusedAtOrAbove(leaf *gnmi.Path, refusals []*providerv1alpha1.Refusal) bool {
+	for _, r := range refusals {
+		if r.GetPath() != nil && r.GetReason() != "" && under(leaf, r.GetPath()) {
+			return true
+		}
+	}
+	return false
+}
+
 // declarationErrors lists every emitted path outside the ownable paths and
 // every emitted leaf with no change class.
 func (e *env) declarationErrors(p *providerv1alpha1.Payload) []string {

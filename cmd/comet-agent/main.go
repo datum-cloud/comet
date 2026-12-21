@@ -4,12 +4,13 @@
 
 // Command comet-agent holds the element sessions for a site: it stages,
 // applies, watches, commits and recovers element configuration.
-// It registers no reconcilers yet.
+// So far it only holds the sessions and reports each element's identity.
 package main
 
 import (
 	"os"
 
+	"go.datum.net/comet/internal/agent"
 	"go.datum.net/comet/internal/buildinfo"
 	"go.datum.net/comet/internal/manager"
 )
@@ -18,5 +19,7 @@ import (
 var version = ""
 
 func main() {
-	os.Exit(manager.Run("comet-agent", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr))
+	var opts agent.Options
+	flags := manager.Flags{Add: opts.AddFlags, Check: opts.Check}
+	os.Exit(manager.RunWithFlags("comet-agent", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr, flags, opts.Setup))
 }

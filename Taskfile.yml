@@ -116,11 +116,22 @@ tasks:
       - >-
         go run sigs.k8s.io/controller-tools/cmd/controller-gen@{{.CONTROLLER_TOOLS_VERSION}}
         object:headerFile=hack/boilerplate.go.txt
-        crd rbac:roleName=comet webhook
+        crd webhook
         paths=./...
         output:crd:artifacts:config=config/crd/bases
-        output:rbac:artifacts:config=config/rbac
         output:webhook:artifacts:config=config/webhook
+      # Each component gets a role of its own, from the RBAC markers under its
+      # own package, so that only the agent's role grants access to Secrets.
+      - >-
+        go run sigs.k8s.io/controller-tools/cmd/controller-gen@{{.CONTROLLER_TOOLS_VERSION}}
+        rbac:roleName=comet-controller
+        paths=./internal/controller/...
+        output:rbac:artifacts:config=config/rbac
+      - >-
+        go run sigs.k8s.io/controller-tools/cmd/controller-gen@{{.CONTROLLER_TOOLS_VERSION}}
+        rbac:roleName=comet-agent,fileName=agent_role.yaml
+        paths=./internal/agent/...
+        output:rbac:artifacts:config=config/rbac
 
   generate-proto:
     desc: Generate Go from the protos under pkg/ with buf, protoc-gen-go and protoc-gen-go-grpc

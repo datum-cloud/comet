@@ -65,6 +65,54 @@ const (
 	ReasonResolved = "Resolved"
 )
 
+// Reasons of the Reachable and IdentityVerified conditions. Both can also
+// have ReasonFieldUnresolved.
+const (
+	// ReasonConnected means the agent holds a session to the element.
+	ReasonConnected = "Connected"
+
+	// ReasonConnecting means the agent has not finished its first attempt
+	// with the element's current settings.
+	ReasonConnecting = "Connecting"
+
+	// ReasonConnectionLost means the session's connection ended and the agent
+	// is opening another.
+	ReasonConnectionLost = "ConnectionLost"
+
+	// ReasonConnectionFailed means the agent could not connect to any of the
+	// element's addresses.
+	ReasonConnectionFailed = "ConnectionFailed"
+
+	// ReasonTLSRefused means the element's certificate did not verify, or the
+	// element refused the agent's.
+	ReasonTLSRefused = "TLSRefused"
+
+	// ReasonGNMIFailed means the agent connected, but a gNMI call it needs
+	// failed.
+	ReasonGNMIFailed = "GNMIFailed"
+
+	// ReasonCredentialsInvalid means a Secret the element names is missing or
+	// does not hold what a session needs.
+	ReasonCredentialsInvalid = "CredentialsInvalid"
+
+	// ReasonIdentityRefused means the agent closed the session because it
+	// could not verify the element's identity.
+	ReasonIdentityRefused = "IdentityRefused"
+
+	// ReasonSerialMatches means the element reports the serial in its spec.
+	ReasonSerialMatches = "SerialMatches"
+
+	// ReasonSerialMismatch means the element reports a different serial.
+	ReasonSerialMismatch = "SerialMismatch"
+
+	// ReasonSerialMissing means the element's spec has no serial, or the
+	// element does not report exactly one chassis with a serial.
+	ReasonSerialMissing = "SerialMissing"
+
+	// ReasonNoSession means there is no session to verify identity on.
+	ReasonNoSession = "NoSession"
+)
+
 // DefaultGNMIPort is the gNMI port the controller resolves when neither the
 // element nor a binding supplies one. IANA assigns it to gNMI.
 const DefaultGNMIPort int32 = 9339

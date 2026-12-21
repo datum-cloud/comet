@@ -5,11 +5,14 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -24,8 +27,8 @@ type commit struct {
 
 // committed returns the last epoch committed since the deployment last moved
 // to Managed, or nil. The baseline can have changed the element after an
-// earlier one. An epoch above the deployment's own was counted under another
-// deployment.
+// earlier one. The agent reports no commit of an earlier deployment, whose
+// epochs were counted apart, so one above the deployment's own is not trusted.
 func committed(d *cometv1alpha1.ConfigDeployment) *commit {
 	s := &d.Status
 	if s.AppliedEpoch <= d.Spec.ManagedFromEpoch || s.AppliedEpoch > d.Spec.ActivationEpoch {
@@ -139,12 +142,18 @@ const (
 	targetWaiting targetState = iota
 	targetActivating
 	targetCommitted
+
+	// targetSuperseded committed the revision of an emergency withdrawal that
+	// started after the release, which leaves it alone.
+	targetSuperseded
+
 	targetFailed
 )
 
 // stateOf reads a target's state from its deployment, which is nil if there is
-// none.
-func stateOf(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget) targetState {
+// none, and from the installation's authorizations.
+func stateOf(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
+	authorizations []cometv1alpha1.ReleaseAuthorization) targetState {
 	if d == nil || string(d.UID) != target.DeploymentUID {
 		return targetFailed
 	}
@@ -158,8 +167,12 @@ func stateOf(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAu
 			return targetFailed
 		}
 	}
-	// A target that asks for a new epoch gets one on the revision it has.
-	if !target.Reactivate && !target.Retire {
+	if supersededTarget(d, release, authorizations) {
+		return targetSuperseded
+	}
+	// A target that asks for a new epoch gets one on the revision it has. So
+	// does a withdrawal's, because its promotion also revokes the prefixes.
+	if !target.Reactivate && !target.Retire && !withdraws(release) {
 		if c := committed(d); c != nil && c.epoch == d.Spec.ActivationEpoch && c.revision == target.Revision && c.digest == target.ActivationDependencyDigest {
 			return targetCommitted
 		}
@@ -170,6 +183,37 @@ func stateOf(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAu
 
 func promotedUnder(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization) bool {
 	return d.Spec.AuthorizationRef != nil && d.Spec.AuthorizationRef.UID == string(release.UID)
+}
+
+// supersededTarget reports whether the deployment is on the revision of an
+// emergency withdrawal that started after the release. If the withdrawal's
+// epoch did not commit, the release still has the target to deal with.
+func supersededTarget(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) bool {
+	if withdraws(release) || release.Status.StartedAt == nil {
+		return false
+	}
+
+	return slices.ContainsFunc(authorizations, func(other cometv1alpha1.ReleaseAuthorization) bool {
+		return withdraws(&other) && promotedUnder(d, &other) && activeOutcome(d) == epochCommitted && release.Status.StartedAt.Before(other.Status.StartedAt)
+	})
+}
+
+// startTime returns the start time of an authorization that starts now. It is
+// after that of every other one, so that start times give the order whatever
+// their resolution of one second and the clocks of the replicas make of it.
+func startTime(now time.Time, authorizations []cometv1alpha1.ReleaseAuthorization) metav1.Time {
+	start := now.Truncate(time.Second)
+	for i := range authorizations {
+		if other := authorizations[i].Status.StartedAt; other != nil && !start.After(other.Time) {
+			start = other.Add(time.Second)
+		}
+	}
+
+	return metav1.NewTime(start)
+}
+
+func withdraws(release *cometv1alpha1.ReleaseAuthorization) bool {
+	return release.Spec.Type == cometv1alpha1.ReleaseTypeEmergencyWithdrawal
 }
 
 // recovered reports whether a failed release left nothing to repair at a
@@ -183,9 +227,10 @@ func recovered(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Release
 	return activeOutcome(d).safe()
 }
 
-// running reports whether a release may promote its targets.
+// running reports whether a Release or an EmergencyWithdrawal may promote its
+// targets.
 func running(release *cometv1alpha1.ReleaseAuthorization) bool {
-	return release.Spec.Type == cometv1alpha1.ReleaseTypeRelease &&
+	return release.Spec.Type != cometv1alpha1.ReleaseTypeDriftRestore &&
 		(release.Status.Phase == cometv1alpha1.ReleasePhaseStarted || release.Status.Phase == cometv1alpha1.ReleasePhaseUnknown)
 }
 
@@ -200,12 +245,16 @@ func started(release *cometv1alpha1.ReleaseAuthorization) bool {
 }
 
 // heldRevision names the revision a running release still wants on the
-// deployment, or returns "". It holds a failed target's too, until the release
-// records the failure: another candidate is a new generation of the deployment,
-// for which the agent has not reported its refusal.
-func heldRevision(d *cometv1alpha1.ConfigDeployment, releases []cometv1alpha1.ReleaseAuthorization) string {
-	for i := range releases {
-		release := &releases[i]
+// deployment, or returns "". An emergency withdrawal goes before a release.
+//
+// An epoch without a commit goes before both, and a failed one keeps its
+// revision until its release records the failure. Another candidate is a new
+// generation of the deployment, for which the agent may report a refusal no
+// more, and both authorizations would wait for that epoch forever.
+func heldRevision(d *cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) string {
+	var byWithdrawal, byRelease string
+	for i := range authorizations {
+		release := &authorizations[i]
 		if !running(release) {
 			continue
 		}
@@ -214,13 +263,19 @@ func heldRevision(d *cometv1alpha1.ConfigDeployment, releases []cometv1alpha1.Re
 			if target.Deployment != d.Name || target.DeploymentUID != string(d.UID) {
 				continue
 			}
-			if stateOf(d, release, target) != targetCommitted {
+			switch state := stateOf(d, release, target, authorizations); {
+			case state == targetActivating || state == targetFailed:
 				return target.Revision
+			case state != targetWaiting:
+			case withdraws(release):
+				byWithdrawal = target.Revision
+			default:
+				byRelease = target.Revision
 			}
 		}
 	}
 
-	return ""
+	return cmp.Or(byWithdrawal, byRelease)
 }
 
 // targetError is why a target cannot be promoted. Its reason goes in the
@@ -235,7 +290,8 @@ type targetObjects struct {
 	deployment *cometv1alpha1.ConfigDeployment
 	enrollment *cometv1alpha1.Enrollment
 	element    *cometv1alpha1.NetworkElement
-	revision   *cometv1alpha1.ConfigRevision
+	// revision is the one to promote, and previous the one last committed.
+	revision, previous *cometv1alpha1.ConfigRevision
 }
 
 // checkTarget returns a targetError if the target cannot be promoted, whether
@@ -298,8 +354,132 @@ func checkTarget(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alp
 			}
 		}
 	}
+	if withdraws(release) {
+		return checkWithdrawal(release, objects, refuse)
+	}
 
 	return nil
+}
+
+// checkWithdrawal returns a targetError unless promoting the target only
+// withdraws the prefixes the authorization names.
+func checkWithdrawal(release *cometv1alpha1.ReleaseAuthorization, objects *targetObjects, refuse func(reason, format string, args ...any) error) error {
+	d, revision, previous := objects.deployment, objects.revision, objects.previous
+	switch last := committed(d); {
+	case last == nil:
+		return refuse(cometv1alpha1.ReleaseReasonNotCommitted, "it has no committed revision to compare the withdrawal with")
+	case activeOutcome(d) == epochDegraded:
+		return refuse(cometv1alpha1.ReleaseReasonDeploymentDegraded, "epoch %d left its element on no confirmed revision", d.Spec.ActivationEpoch)
+	case previous == nil:
+		return refuse(cometv1alpha1.ReleaseReasonRevisionNotFound, "its committed revision %s does not exist", last.revision)
+	case previous.Spec.Target != revision.Spec.Target:
+		return refuse(cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, "its hardware was replaced since it committed revision %s", previous.Name)
+	// Another platform or semantics version can render everything differently.
+	case previous.Spec.Platform != revision.Spec.Platform:
+		return refuse(cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, "revision %s is for platform %s with semantics version %s, and committed revision %s for %s with %s",
+			revision.Name, revision.Spec.Platform.Name, revision.Spec.Platform.SemanticsVersion, previous.Name, previous.Spec.Platform.Name, previous.Spec.Platform.SemanticsVersion)
+	}
+	if n := len(revokedPrefixes(d, release)); n > maxRevokedPrefixes {
+		return refuse(cometv1alpha1.ReleaseReasonTooManyRevokedPrefixes, "it would have %d revoked prefixes, and the limit is %d", n, maxRevokedPrefixes)
+	}
+
+	withdrawn := release.Spec.WithdrawnPrefixes
+	prefix, err := originatedWithin(revision, withdrawn)
+	if err != nil {
+		return err
+	}
+	if prefix != "" {
+		return refuse(cometv1alpha1.ReleaseReasonPrefixNotWithdrawn, "revision %s still originates %s", revision.Name, prefix)
+	}
+	changed, err := changedBeside(previous, revision, withdrawn)
+	if err != nil {
+		return err
+	}
+	if changed != "" {
+		return refuse(cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, "revision %s changes %s, compared with committed revision %s, in more than the withdrawn prefixes; "+
+			"the element's intent probably holds a change that is not committed there: put it back to that revision without the prefixes, and cut a new withdrawal",
+			revision.Name, changed, previous.Name)
+	}
+
+	return nil
+}
+
+// changedBeside names an object that differs between two revisions once the
+// withdrawn prefixes are taken out of both, or returns "".
+func changedBeside(from, to *cometv1alpha1.ConfigRevision, withdrawn []string) (string, error) {
+	before, err := configurationWithout(from, withdrawn)
+	if err != nil {
+		return "", err
+	}
+	after, err := configurationWithout(to, withdrawn)
+	if err != nil {
+		return "", err
+	}
+	var changed []string
+	for name, spec := range before {
+		if other, ok := after[name]; !ok || !equality.Semantic.DeepEqual(spec, other) {
+			changed = append(changed, name)
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			changed = append(changed, name)
+		}
+	}
+	if len(changed) == 0 {
+		return "", nil
+	}
+
+	return slices.Min(changed), nil
+}
+
+// configurationWithout returns the specs of the revision's objects by kind and
+// name, without the prefixes within withdrawn. A BGPNetwork that originated
+// nothing else is left out, since the schema allows none without a prefix.
+func configurationWithout(revision *cometv1alpha1.ConfigRevision, withdrawn []string) (map[string]any, error) {
+	covers, err := parsePrefixes(withdrawn)
+	if err != nil {
+		return nil, err
+	}
+	var config cometv1alpha1.RevisionConfiguration
+	if err := json.Unmarshal(revision.Spec.Configuration.Raw, &config); err != nil {
+		return nil, fmt.Errorf("decode configuration of revision %s: %w", revision.Name, err)
+	}
+	specs := map[string]any{}
+	for _, resource := range config.Resources {
+		name := resource.Kind + " " + resource.Name
+		if resource.Kind != "BGPNetwork" {
+			var spec any
+			if err := json.Unmarshal(resource.Spec.Raw, &spec); err != nil {
+				return nil, fmt.Errorf("decode %s of revision %s: %w", name, revision.Name, err)
+			}
+			specs[name] = spec
+
+			continue
+		}
+		var network cometv1alpha1.BGPNetworkSpec
+		if err := json.Unmarshal(resource.Spec.Raw, &network); err != nil {
+			return nil, fmt.Errorf("decode %s of revision %s: %w", name, revision.Name, err)
+		}
+		kept := network.Prefixes[:0]
+		for _, prefix := range network.Prefixes {
+			p, err := netip.ParsePrefix(string(prefix))
+			if err != nil {
+				return nil, fmt.Errorf("parse a prefix of %s of revision %s: %w", name, revision.Name, err)
+			}
+			if !within(p, covers) {
+				kept = append(kept, prefix)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		slices.Sort(kept)
+		network.Prefixes = kept
+		specs[name] = network
+	}
+
+	return specs, nil
 }
 
 // checkManifest returns a targetError if the release's input manifest lists an
@@ -338,13 +518,9 @@ func originatedWithin(revision *cometv1alpha1.ConfigRevision, prefixes []string)
 	if len(prefixes) == 0 {
 		return "", nil
 	}
-	var covers []netip.Prefix
-	for _, p := range prefixes {
-		cover, err := netip.ParsePrefix(p)
-		if err != nil {
-			return "", fmt.Errorf("parse revoked prefix: %w", err)
-		}
-		covers = append(covers, cover.Masked())
+	covers, err := parsePrefixes(prefixes)
+	if err != nil {
+		return "", err
 	}
 	networks, err := revisionSpecs[cometv1alpha1.BGPNetworkSpec](revision, "BGPNetwork")
 	if err != nil {
@@ -356,13 +532,31 @@ func originatedWithin(revision *cometv1alpha1.ConfigRevision, prefixes []string)
 			if err != nil {
 				return "", fmt.Errorf("parse a prefix of BGPNetwork %s: %w", network.name, err)
 			}
-			if slices.ContainsFunc(covers, func(cover netip.Prefix) bool { return cover.Bits() <= p.Bits() && cover.Contains(p.Addr()) }) {
+			if within(p, covers) {
 				return string(originated), nil
 			}
 		}
 	}
 
 	return "", nil
+}
+
+func parsePrefixes(prefixes []string) ([]netip.Prefix, error) {
+	var parsed []netip.Prefix
+	for _, s := range prefixes {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("parse a revoked or withdrawn prefix: %w", err)
+		}
+		parsed = append(parsed, p.Masked())
+	}
+
+	return parsed, nil
+}
+
+// within reports whether p is one of covers or inside one.
+func within(p netip.Prefix, covers []netip.Prefix) bool {
+	return slices.ContainsFunc(covers, func(cover netip.Prefix) bool { return cover.Bits() <= p.Bits() && cover.Contains(p.Addr()) })
 }
 
 type namedSpec[S any] struct {

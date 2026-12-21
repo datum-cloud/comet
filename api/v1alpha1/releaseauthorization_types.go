@@ -66,7 +66,9 @@ const ReleaseConditionProgressing = "Progressing"
 
 // Progressing condition reasons.
 const (
-	// ReleaseReasonWaitingForRelease means another release is outstanding.
+	// ReleaseReasonWaitingForRelease means another authorization has to end
+	// first. A started Release has it while an EmergencyWithdrawal beside it is
+	// outstanding.
 	ReleaseReasonWaitingForRelease = "WaitingForRelease"
 
 	// ReleaseReasonWaitingForPolicy means a target's RolloutPolicy does not
@@ -78,18 +80,14 @@ const (
 	// report Staged as True for it.
 	ReleaseReasonWaitingForStaging = "WaitingForStaging"
 
-	// ReleaseReasonWaitingForActivation means a deployment that is not the
-	// release's own is still activating.
+	// ReleaseReasonWaitingForActivation means a deployment is still activating
+	// under another authorization.
 	ReleaseReasonWaitingForActivation = "WaitingForActivation"
-
-	// ReleaseReasonNotSupported means the controller does not run this type
-	// of authorization yet.
-	ReleaseReasonNotSupported = "NotSupported"
 
 	ReleaseReasonStartDeadlinePassed = "StartDeadlinePassed"
 
-	// ReleaseReasonSuperseded means a release with the same or a higher
-	// sequence has already started.
+	// ReleaseReasonSuperseded means an authorization with the same or a higher
+	// sequence started before this Release did.
 	ReleaseReasonSuperseded = "Superseded"
 
 	ReleaseReasonPromoting    = "Promoting"
@@ -118,12 +116,31 @@ const (
 	ReleaseReasonPromotionInvalid      = "PromotionInvalid"
 )
 
+// Progressing condition reasons for a target of an EmergencyWithdrawal.
+const (
+	// ReleaseReasonPrefixNotWithdrawn means the target's revision still
+	// originates a withdrawn prefix.
+	ReleaseReasonPrefixNotWithdrawn = "PrefixNotWithdrawn"
+
+	// ReleaseReasonNotOnlyWithdrawal means the target's revision differs from
+	// the committed one in more than the withdrawn prefixes.
+	ReleaseReasonNotOnlyWithdrawal = "NotOnlyWithdrawal"
+
+	ReleaseReasonTooManyRevokedPrefixes = "TooManyRevokedPrefixes"
+
+	// ReleaseReasonDeploymentDegraded means the element is on no confirmed
+	// revision, so the withdrawal cannot be all that changes.
+	ReleaseReasonDeploymentDegraded = "DeploymentDegraded"
+)
+
 // ReleaseAuthorization permits the rollout manager to promote named
 // revisions, or, as a DriftRestore, to reactivate committed ones. Its spec
-// is immutable. A Release starts only while no other started Release or
-// EmergencyWithdrawal is outstanding in the installation, and sequences only
-// rise; the controller enforces that. It reaches the cluster only through the
-// deployment repo.
+// is immutable, and the controller enforces the order between them. A Release
+// starts only while no other started Release and no EmergencyWithdrawal is
+// outstanding in the installation, and its sequence must be above that of every
+// one that has started. An EmergencyWithdrawal waits only while another one is
+// Started or Unknown, or is Pending with a lower sequence. It reaches the
+// cluster only through the deployment repo.
 //
 // Admission refuses to delete a Release or EmergencyWithdrawal that has
 // started and is still outstanding.
@@ -164,7 +181,9 @@ type ReleaseAuthorizationSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	ReleaseID string `json:"releaseID"`
 
-	// Sequence orders releases in the installation. It only rises.
+	// Sequence orders releases in the installation. It only rises: a Release
+	// is cancelled if one with the same or a higher sequence has started. An
+	// EmergencyWithdrawal is not, but later releases must exceed its sequence.
 	// +kubebuilder:validation:Minimum=1
 	Sequence int64 `json:"sequence"`
 
@@ -182,10 +201,12 @@ type ReleaseAuthorizationSpec struct {
 	DeploymentSelector *DeploymentSelector `json:"deploymentSelector,omitempty"`
 
 	// WithdrawnPrefixes are the originations an EmergencyWithdrawal
-	// removes; its revisions may change nothing else.
+	// removes; its revisions may change nothing else. There are at most 64,
+	// because each promotion adds them to the deployment's revoked prefixes,
+	// which hold 64 in all.
 	// +optional
 	// +listType=set
-	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="withdrawn prefixes are prefixes"
 	WithdrawnPrefixes []string `json:"withdrawnPrefixes,omitempty"`
@@ -320,7 +341,8 @@ type DomainStatus struct {
 }
 
 // Outstanding reports whether the authorization still blocks another
-// Release or EmergencyWithdrawal. A DriftRestore never does.
+// Release. An EmergencyWithdrawal waits for less, and a DriftRestore blocks
+// nothing.
 func (r *ReleaseAuthorization) Outstanding() bool {
 	if r.Spec.Type == ReleaseTypeDriftRestore {
 		return false

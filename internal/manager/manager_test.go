@@ -81,6 +81,35 @@ func TestRunWithFlags(t *testing.T) {
 	}
 }
 
+// A component that must not run beside another replica refuses to start without
+// leader election.
+func TestRunNeedsLeaderElection(t *testing.T) {
+	isolateKubeconfig(t)
+	const refusal = "Error: comet-test needs --leader-elect: only one may write"
+	for name, tc := range map[string]struct {
+		args   []string
+		code   int
+		stderr string
+	}{
+		"unset":        {nil, 2, refusal},
+		"switched off": {[]string{"--leader-elect=false"}, 2, refusal},
+		// It gets as far as the component's own check.
+		"set":          {[]string{"--leader-elect"}, 2, "Error: checked"},
+		"with version": {[]string{"--version"}, 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			flags := Flags{Check: func() error { return errors.New("checked") }, LeaderElectionReason: "only one may write"}
+			var stdout, stderr bytes.Buffer
+			if code := RunWithFlags("comet-test", "v1.2.3", tc.args, &stdout, &stderr, flags); code != tc.code {
+				t.Errorf("exit code = %d, want %d (stderr %q)", code, tc.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.stderr) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tc.stderr)
+			}
+		})
+	}
+}
+
 // Without a kubeconfig the manager fails before it starts.
 func TestRunNoKubeconfig(t *testing.T) {
 	isolateKubeconfig(t)

@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -309,8 +310,61 @@ func TestCandidateHeldByRelease(t *testing.T) {
 	}
 }
 
+// TestAwaitingNoChange starts from a deployment on Shadow whose candidate is
+// staged as NoChange, and changes what makes that result current. Each change
+// must also trigger a reconcile.
+func TestAwaitingNoChange(t *testing.T) {
+	type dep = *cometv1alpha1.ConfigDeployment
+	rev := oldRevision(elementKey.Namespace, "a")
+	outOfDate := "the staged result for candidate " + rev.Name + " is out of date"
+	notStaged := "the agent has not staged candidate " + rev.Name + " yet"
+	long := strings.Repeat("x", 32768)
+	for name, tc := range map[string]struct {
+		change func(dep)
+		want   string
+	}{
+		"result of an earlier generation": {func(d dep) { d.Status.ObservedGeneration-- }, outOfDate},
+		"condition of an earlier generation": {func(d dep) {
+			d.Status.Conditions[0].ObservedGeneration--
+		}, outOfDate},
+		"no condition": {func(d dep) { d.Status.Conditions = nil }, outOfDate},
+		"condition unknown": {func(d dep) {
+			setStaged(d, metav1.ConditionUnknown, "NoSession", "no session to the element")
+		}, outOfDate + ": NoSession: no session to the element"},
+		"condition false": {func(d dep) {
+			setStaged(d, metav1.ConditionFalse, "Paused", "the deployment is paused")
+		}, outOfDate + ": Paused: the deployment is paused"},
+		"candidate refused": {func(d dep) {
+			d.Status.Staged = nil
+			setStaged(d, metav1.ConditionFalse, "CompileRefused", "the provider refuses it")
+		}, notStaged + ": CompileRefused: the provider refuses it"},
+		// The message must fit in the enrollment's condition.
+		"longest message": {func(d dep) {
+			setStaged(d, metav1.ConditionUnknown, "ReadFailed", long)
+		}, outOfDate + ": ReadFailed: " + long[:4096]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDeployment(readyElement())
+			d.Generation = 3
+			d.Spec.Source, d.Spec.CandidateRevisionRef = shadow, revisionRef(rev)
+			stageRevision(d, rev, cometv1alpha1.ChangeClassNoChange)
+			if got := awaitingNoChange(d, revisionRef(rev)); got != "" {
+				t.Fatalf("a current NoChange waits: %s", got)
+			}
+			before := deploymentInputs(d)
+			tc.change(d)
+			if got := awaitingNoChange(d, revisionRef(rev)); got != tc.want {
+				t.Errorf("waits for %q, want %q", got, tc.want)
+			}
+			if deploymentInputs(d) == before {
+				t.Error("the change does not trigger a reconcile")
+			}
+		})
+	}
+}
+
 // TestDeploymentChange checks what each enrollment source does to a deployment
-// on each source, all of them unpaused.
+// on each source, unpaused unless the case says so.
 func TestDeploymentChange(t *testing.T) {
 	const (
 		accepted = cometv1alpha1.EnrollmentReasonAccepted
@@ -327,6 +381,8 @@ func TestDeploymentChange(t *testing.T) {
 		// candidate and staged are digits of revisions, or "".
 		candidate, staged string
 		class             cometv1alpha1.ChangeClass
+		// paused is the enrollment's spec.paused.
+		paused bool
 
 		source        cometv1alpha1.ConfigSource
 		reason        string
@@ -343,6 +399,7 @@ func TestDeploymentChange(t *testing.T) {
 		"managed, candidate moves on":     {from: shadow, to: managed, candidate: earlier, staged: earlier, class: cometv1alpha1.ChangeClassNoChange, source: shadow, reason: awaiting, wantCandidate: current},
 		"managed, candidate set just now": {from: shadow, to: managed, candidate: earlier, staged: current, class: cometv1alpha1.ChangeClassNoChange, source: shadow, reason: awaiting, wantCandidate: current},
 		"managed, NoChange staged":        {from: shadow, to: managed, candidate: current, staged: current, class: cometv1alpha1.ChangeClassNoChange, source: managed, reason: accepted, wantCandidate: current},
+		"managed and paused at once":      {from: shadow, to: managed, paused: true, candidate: current, staged: current, class: cometv1alpha1.ChangeClassNoChange, source: shadow, reason: awaiting, wantCandidate: current},
 		"returned to managed":             {from: shadow, to: managed, epoch: 4, managedFrom: 4, candidate: current, staged: current, class: cometv1alpha1.ChangeClassNoChange, source: managed, reason: accepted, wantCandidate: current},
 		"managed stays, promoted":         {from: managed, to: managed, epoch: 4, candidate: earlier, source: managed, reason: accepted, wantCandidate: current},
 		"managed stays":                   {from: managed, to: managed, candidate: earlier, source: managed, reason: accepted, wantCandidate: current},
@@ -355,15 +412,17 @@ func TestDeploymentChange(t *testing.T) {
 			element, platform := readyElement(), fakePlatform()
 			rev := currentOn(element, platform, current)
 			d := newDeployment(element)
+			d.Generation = 3
 			d.Spec.Source, d.Spec.ActivationEpoch = tc.from, tc.epoch
 			if tc.candidate != "" {
 				d.Spec.CandidateRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: ref(tc.candidate)}
 			}
 			if tc.staged != "" {
-				d.Status.Staged = &cometv1alpha1.StagedRevision{Revision: ref(tc.staged), Class: tc.class}
+				stageRevision(d, oldRevision(elementKey.Namespace, tc.staged), tc.class)
 			}
 			enrollment := fakeEnrollment(tc.to)
 			enrollment.Spec.SourceHandoff = tc.handoff
+			enrollment.Spec.Paused = tc.paused
 			enrollment.Spec.Rebind = &cometv1alpha1.Rebind{FromDeploymentUID: "old-uid", ApprovedBy: "operator"}
 
 			c := fakeClient(platform, rev)
@@ -381,6 +440,7 @@ func TestDeploymentChange(t *testing.T) {
 				want.Spec.Paused = true
 			} else {
 				want.Spec.SourceHandoff, want.Spec.Rebind = tc.handoff, enrollment.Spec.Rebind
+				want.Spec.Paused = tc.paused
 			}
 			if !equalSpec(got, want) {
 				t.Errorf("spec = %+v, want %+v", got.Spec, want.Spec)

@@ -19,8 +19,11 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
-// maxRequiredPeers is the schema's bound on activation.requiredPeers.
-const maxRequiredPeers = 128
+// The schema's bounds on activation.requiredPeers and recovery.revokedPrefixes.
+const (
+	maxRequiredPeers   = 128
+	maxRevokedPrefixes = 64
+)
 
 // activationSettings returns the settings an activation of the revision runs
 // with. It returns a targetError if they do not fit the schema.
@@ -72,40 +75,65 @@ func sortedSet(values []string) []string {
 	return slices.Compact(values)
 }
 
+// revokedPrefixes returns the deployment's revoked prefixes once the
+// authorization has promoted it: a withdrawal adds the ones it withdraws.
+func revokedPrefixes(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization) []string {
+	var revoked []string
+	if d.Spec.Recovery != nil {
+		revoked = slices.Clone(d.Spec.Recovery.RevokedPrefixes)
+	}
+	for _, prefix := range release.Spec.WithdrawnPrefixes {
+		if !slices.Contains(revoked, prefix) {
+			revoked = append(revoked, prefix)
+		}
+	}
+
+	return revoked
+}
+
 // recoveryTarget returns the commit the agent may restore if the target's
-// activation fails, or nil if there is none. previous is the revision of the
-// deployment's last commit, nil if it does not exist, and promoted the one to
-// activate.
-func recoveryTarget(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget, promoted, previous *cometv1alpha1.ConfigRevision) (*commit, error) {
-	c := committed(d)
+// activation fails, or nil if there is none.
+func recoveryTarget(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget, objects *targetObjects) (*commit, error) {
+	c, previous := committed(objects.deployment), objects.previous
 	if c == nil || previous == nil || target.Retire || c.revision == target.Revision {
 		return nil, nil
 	}
 	// It was made for hardware that has been replaced since.
-	if previous.Spec.Target != promoted.Spec.Target {
+	if previous.Spec.Target != objects.revision.Spec.Target {
 		return nil, nil
 	}
-	if d.Spec.Recovery != nil {
-		if prefix, err := originatedWithin(previous, d.Spec.Recovery.RevokedPrefixes); err != nil || prefix != "" {
-			return nil, err
-		}
+	if prefix, err := originatedWithin(previous, revokedPrefixes(objects.deployment, release)); err != nil || prefix != "" {
+		return nil, err
 	}
 
 	return c, nil
 }
 
-// awaitingStaging returns why the target's staged revision cannot be promoted
-// yet, or "" if it can. The result must be for the deployment's current
-// generation. The element can also change under it, and the agent then keeps the
-// result and takes back its Staged condition.
-func awaitingStaging(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) string {
-	s, cond := d.Status.Staged, meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionStaged)
-	current := cond != nil && cond.ObservedGeneration == d.Generation
-	if current && cond.Status != metav1.ConditionTrue {
-		return fmt.Sprintf("the agent reports %s as not staged: %s: %s", d.Name, cond.Reason, cond.Message)
+// stagedNow reports whether status.staged is for the deployment and its element
+// as they are now. The result must be for the deployment's current generation.
+// The element can also change under it, and the agent then keeps the result and
+// takes back its Staged condition. refusal is why the agent did, or "".
+func stagedNow(d *cometv1alpha1.ConfigDeployment) (now bool, refusal string) {
+	cond := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionStaged)
+	if cond == nil || cond.ObservedGeneration != d.Generation {
+		return false, ""
 	}
-	if !current || d.Status.ObservedGeneration != d.Generation ||
-		s == nil || s.Revision != target.Revision || s.Digest != target.ActivationDependencyDigest {
+	if cond.Status != metav1.ConditionTrue {
+		// The agent's message can fill a condition, and this goes into another.
+		return false, fmt.Sprintf("%s: %.4096s", cond.Reason, cond.Message)
+	}
+
+	return d.Status.ObservedGeneration == d.Generation, ""
+}
+
+// awaitingStaging returns why the target's staged revision cannot be promoted
+// yet, or "" if it can.
+func awaitingStaging(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) string {
+	now, refusal := stagedNow(d)
+	if refusal != "" {
+		return fmt.Sprintf("the agent reports %s as not staged: %s", d.Name, refusal)
+	}
+	if s := d.Status.Staged; !now || s == nil || s.Revision != target.Revision || s.Digest != target.ActivationDependencyDigest {
 		return fmt.Sprintf("the agent has not staged revision %s for %s as it is now", target.Revision, d.Name)
 	}
 
@@ -124,10 +152,7 @@ func promotionSpec(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 	spec.AuthorizationRef = &cometv1alpha1.ObjectIdentity{Name: release.Name, UID: string(release.UID)}
 	spec.Activation = settings
 
-	recovery := &cometv1alpha1.Recovery{Retired: target.Retire}
-	if d.Spec.Recovery != nil {
-		recovery.RevokedPrefixes = slices.Clone(d.Spec.Recovery.RevokedPrefixes)
-	}
+	recovery := &cometv1alpha1.Recovery{Retired: target.Retire, RevokedPrefixes: revokedPrefixes(d, release)}
 	if restore != nil {
 		recovery.TargetRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: restore.revision}
 		recovery.TargetDependencyDigest = restore.digest
@@ -147,19 +172,11 @@ func promotionSpec(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 func (r *releaseReconciler) promote(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
 	objects *targetObjects, settings *cometv1alpha1.ActivationSettings) error {
 	d := objects.deployment
-	last := committed(d)
-	if class := d.Status.Staged.Class; last == nil && class != cometv1alpha1.ChangeClassNoChange {
+	if class := d.Status.Staged.Class; committed(d) == nil && class != cometv1alpha1.ChangeClassNoChange {
 		return &targetError{cometv1alpha1.ReleaseReasonFirstPromotionChanges,
 			fmt.Sprintf("deployment %s: revision %s is staged as %s; the first promotion on Managed has no recovery target, so it must be NoChange", d.Name, target.Revision, class)}
 	}
-	var previous *cometv1alpha1.ConfigRevision
-	if last != nil {
-		var err error
-		if previous, err = find[cometv1alpha1.ConfigRevision](ctx, r.live, client.ObjectKey{Namespace: d.Namespace, Name: last.revision}); err != nil {
-			return err
-		}
-	}
-	restore, err := recoveryTarget(d, target, objects.revision, previous)
+	restore, err := recoveryTarget(release, target, objects)
 	if err != nil {
 		return err
 	}

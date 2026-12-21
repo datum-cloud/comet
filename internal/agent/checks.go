@@ -84,10 +84,19 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 	}
 
 	before := element.DeepCopy()
-	st, open := r.elements.sessions.verified(req.NamespacedName)
+	st, opened, open := r.elements.sessions.verified(req.NamespacedName)
 	if !open {
 		r.forget(req.NamespacedName)
 		setBoth(&element, cometv1alpha1.ReasonNoSession, "the agent holds no session to the element")
+
+		return reconcile.Result{}, r.elements.patchStatus(ctx, before, &element)
+	}
+	// What an earlier session tells must not count for the element's current
+	// settings. A change to the element after this fails the status patch.
+	if current, err := r.current(ctx, &element, &opened); err != nil {
+		return reconcile.Result{}, err
+	} else if !current {
+		setBoth(&element, cometv1alpha1.ReasonCheckPending, "the agent has no session yet that was opened with the element's current settings")
 
 		return reconcile.Result{}, r.elements.patchStatus(ctx, before, &element)
 	}
@@ -131,6 +140,25 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 
 	// A failed read is retried with the queue's backoff.
 	return reconcile.Result{}, errors.Join(err, r.elements.patchStatus(ctx, before, &element))
+}
+
+// current reports whether opened are the settings the element has now. They
+// can change without a new generation, through a binding or a Secret, and
+// status.resolved can be behind a new one.
+func (r *checkReconciler) current(ctx context.Context, element *cometv1alpha1.NetworkElement, opened *settings) (bool, error) {
+	if element.Status.ObservedGeneration != element.Generation {
+		return false, nil
+	}
+	want, err := loadSettings(ctx, r.elements.secrets, element)
+	if _, invalid := errors.AsType[*settingsError](err); invalid {
+		// The session's reconciler closes the session.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	return opened.equal(want), nil
 }
 
 // run calls the check with a time limit.

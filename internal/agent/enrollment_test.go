@@ -65,7 +65,7 @@ func (e *enrollment) testShadowToManaged(t *testing.T) {
 	e.create(t, referencePlatform(t, name, "provider-managed"))
 	e.net.serveProvider(t, "provider-managed", "", newHookedProvider())
 	f := e.elementRunning(t, name, name, elementConfig(
-		[]string{iface("mgmt0", 0, "ipv4", "127.0.0.1"), eth1Config(1500)},
+		[]string{iface("mgmt0", 0, "ipv4", "127.0.0.1"), eth1Config},
 		[]string{instance("default", "DEFAULT_INSTANCE"), instance("mgmt", "L3VRF", "mgmt0.0")},
 	), reference.OSTrain)
 	e.create(t, &cometv1alpha1.NetworkElementBinding{

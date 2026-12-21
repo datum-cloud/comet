@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -29,6 +30,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -92,7 +94,7 @@ type stagingRig struct {
 // own. wrap can put another server in front of the target.
 func newStagingRig(t *testing.T, wrap func(*settings), names ...string) *stagingRig {
 	t.Helper()
-	f, want := offlineWith(t, elementConfig([]string{eth1Config(1500)}, nil))
+	f, want := offlineWith(t, elementConfig([]string{eth1Config}, nil))
 	if wrap != nil {
 		wrap(&want)
 	}
@@ -348,6 +350,242 @@ func TestStagingSpecChanged(t *testing.T) {
 	}
 }
 
+// A deployment that changes after the last read makes the patch fail.
+func TestStagingPatchIsLocked(t *testing.T) {
+	rig := newStagingRig(t, nil, "leaf1")
+	stale := rig.deployment("leaf1")
+	changed := stale.DeepCopy()
+	changed.Generation, changed.Spec.Paused = 2, true
+	if err := rig.Update(t.Context(), changed); err != nil {
+		t.Fatal(err)
+	}
+	err := rig.report(t.Context(), stale, nothingStaged(cometv1alpha1.DeploymentReasonNoCandidate, "nothing"))
+	if !apierrors.IsConflict(err) {
+		t.Errorf("error = %v, want a conflict", err)
+	}
+	if got := rig.deployment("leaf1").Status; got.ObservedGeneration != 0 || len(got.Conditions) != 0 {
+		t.Errorf("status = %+v, want none", got)
+	}
+}
+
+// The end of the session during a comparison leaves the status to the
+// reconcile that Sessions queues.
+func TestStagingSessionEnds(t *testing.T) {
+	rig := newStagingRig(t, nil, "leaf1")
+	rig.subscribe("leaf1")
+	before := rig.deployment("leaf1").ResourceVersion
+	st, _ := rig.elements.sessions.verified(rigKey("leaf1"))
+	rig.provider.onNormalize(func(context.Context, *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
+		st.session.Close()
+
+		return nil, nil
+	})
+	rig.mustReconcile("leaf1")
+	if d := rig.deployment("leaf1"); d.ResourceVersion != before {
+		t.Errorf("status = %+v was written for a session that ended", d.Status)
+	}
+}
+
+// A provider call has a deadline, so a hung provider gives its slot back.
+func TestStagingCallsHaveDeadlines(t *testing.T) {
+	rig := newStagingRig(t, nil, "leaf1")
+	rig.subscribe("leaf1")
+	check := func(ctx context.Context, call string) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > providerTimeout {
+			t.Errorf("%s has deadline %v (%t), want at most %s", call, deadline, ok, providerTimeout)
+		}
+	}
+	rig.provider.onCompile(func(ctx context.Context, _ *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+		check(ctx, "Compile")
+
+		return nil, nil
+	})
+	rig.provider.onNormalize(func(ctx context.Context, _ *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
+		check(ctx, "Normalize")
+
+		return nil, nil
+	})
+	rig.mustReconcile("leaf1")
+	if rig.deployment("leaf1").Status.Staged == nil {
+		t.Error("nothing was staged")
+	}
+}
+
+// A revision made for anything but the element and platform as they are is
+// not staged.
+func TestStagingRevisionMismatch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*cometv1alpha1.ConfigRevisionSpec)
+		want   string
+	}{
+		"element":           {func(s *cometv1alpha1.ConfigRevisionSpec) { s.Target.Name = "leaf2" }, `made for element "leaf2", and element leaf1 now has "leaf1"`},
+		"element UID":       {func(s *cometv1alpha1.ConfigRevisionSpec) { s.Target.UID = "old" }, `made for element UID "old", and element leaf1 now has "uid-leaf1"`},
+		"serial":            {func(s *cometv1alpha1.ConfigRevisionSpec) { s.Target.Serial = "old" }, `made for serial "old", and element leaf1 now has "` + testSerial + `"`},
+		"platform":          {func(s *cometv1alpha1.ConfigRevisionSpec) { s.Platform.Name = "old" }, `made for Platform "old", and element leaf1 now has "provider-reference"`},
+		"platform UID":      {func(s *cometv1alpha1.ConfigRevisionSpec) { s.Platform.UID = "old" }, `made for Platform UID "old", and element leaf1 now has "uid-provider-reference"`},
+		"semantics version": {func(s *cometv1alpha1.ConfigRevisionSpec) { s.Platform.SemanticsVersion = "old" }, `made for semantics version "old", and element leaf1 now has "`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newStagingRig(t, nil, "leaf1")
+			rig.subscribe("leaf1")
+			d := rig.deployment("leaf1")
+			// A result for an earlier generation, which must not stay.
+			d.Status.Staged = &cometv1alpha1.StagedRevision{Revision: "leaf1-0123456789"}
+			if err := rig.Status().Update(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
+			var revision cometv1alpha1.ConfigRevision
+			if err := rig.Get(t.Context(), types.NamespacedName{Namespace: installNamespace, Name: d.Spec.CandidateRevisionRef.Name}, &revision); err != nil {
+				t.Fatal(err)
+			}
+			tc.change(&revision.Spec)
+			if err := rig.Update(t.Context(), &revision); err != nil {
+				t.Fatal(err)
+			}
+			rig.mustReconcile("leaf1")
+			d = rig.deployment("leaf1")
+			c := stagedCondition(d)
+			if c.Reason != cometv1alpha1.DeploymentReasonRevisionMismatch || !strings.Contains(c.Message, tc.want) || d.Status.Staged != nil || d.Status.ObservedGeneration != d.Generation {
+				t.Errorf("status = %+v, want nothing staged and a message with %q", d.Status, tc.want)
+			}
+		})
+	}
+}
+
+// What blocks staging, one thing at a time, for a deployment that could be
+// staged otherwise.
+func TestNotStageable(t *testing.T) {
+	type input struct {
+		deployment *cometv1alpha1.ConfigDeployment
+		element    *cometv1alpha1.NetworkElement
+		platform   *cometv1alpha1.Platform
+		watch      *configWatch
+	}
+	for name, tc := range map[string]struct {
+		change       func(*input)
+		reason, want string
+	}{
+		"nothing": {change: func(*input) {}},
+		"a recreated element": {
+			func(in *input) { in.element.UID = "new" },
+			cometv1alpha1.DeploymentReasonElementNotReady, "names an earlier NetworkElement leaf1, which was deleted: delete this ConfigDeployment",
+		},
+		"no platform": {
+			func(in *input) { in.platform = nil },
+			cometv1alpha1.DeploymentReasonPlatformNotSupported, "element leaf1 has no Platform that exists: set platformRef",
+		},
+		"readiness of an earlier spec": {
+			func(in *input) {
+				in.element.Generation = 2
+				setCondition(in.element, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionTrue, cometv1alpha1.ReasonOSTrainDeclared, "")
+			},
+			cometv1alpha1.DeploymentReasonElementNotReady, "the Ready condition of NetworkElement leaf1 does not cover its current spec yet",
+		},
+		"support of an earlier spec": {
+			func(in *input) {
+				in.element.Generation = 2
+				setCondition(in.element, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved, "")
+			},
+			cometv1alpha1.DeploymentReasonPlatformNotSupported, "the PlatformSupported condition of NetworkElement leaf1 does not cover its current spec yet",
+		},
+		"no declaration": {
+			func(in *input) { in.platform.Status.Declaration = nil },
+			cometv1alpha1.DeploymentReasonPlatformNotSupported, "Platform platform-1 has no published declaration of semantics version",
+		},
+		"a declaration of another version": {
+			func(in *input) { in.platform.Status.Declaration.SemanticsVersion = "other" },
+			cometv1alpha1.DeploymentReasonPlatformNotSupported, "Platform platform-1 has no published declaration of semantics version",
+		},
+		"no subscription yet": {
+			func(in *input) { in.watch.synced = false },
+			cometv1alpha1.DeploymentReasonSubscriptionPending, "waiting for element leaf1 to confirm the subscription",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := input{
+				deployment: &cometv1alpha1.ConfigDeployment{Spec: cometv1alpha1.ConfigDeploymentSpec{
+					NetworkElementRef: cometv1alpha1.ObjectIdentity{Name: "leaf1", UID: "uid"}, Source: cometv1alpha1.ConfigSourceShadow,
+					CandidateRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: "leaf1-0123456789"},
+				}},
+				element:  &cometv1alpha1.NetworkElement{ObjectMeta: metav1.ObjectMeta{Name: "leaf1", UID: "uid", Generation: 1}},
+				platform: referencePlatform(t, "platform-1", "provider-1"),
+				watch:    &configWatch{owner: newConfigWatches(clock.RealClock{}), synced: true},
+			}
+			setCondition(in.element, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved, "")
+			setCondition(in.element, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionTrue, cometv1alpha1.ReasonOSTrainDeclared, "")
+			in.platform.Status.Declaration = &cometv1alpha1.PlatformDeclaration{SemanticsVersion: in.platform.Spec.SemanticsVersion}
+			tc.change(&in)
+			got := notStageable(in.deployment, in.element, in.platform, true, in.watch)
+			if tc.reason == "" {
+				if got != nil {
+					t.Errorf("blocked by %+v, want nothing", got)
+				}
+
+				return
+			}
+			if got == nil || got.decided || got.reason != tc.reason || !strings.Contains(got.message, tc.want) {
+				t.Errorf("outcome = %+v, want undecided with reason %s and a message with %q", got, tc.reason, tc.want)
+			}
+		})
+	}
+}
+
+// Without its provider a candidate waits, and keeps the last result.
+func TestStagingProviderDown(t *testing.T) {
+	rig := newStagingRig(t, nil, "leaf1")
+	rig.subscribe("leaf1")
+	rig.providers.mu.Lock()
+	rig.providers.workers["provider-reference"].conn = nil
+	rig.providers.mu.Unlock()
+	rig.mustReconcile("leaf1")
+	c := stagedCondition(rig.deployment("leaf1"))
+	if c.Status != metav1.ConditionUnknown || c.Reason != cometv1alpha1.DeploymentReasonProviderUnavailable ||
+		!strings.Contains(c.Message, "no connection to provider provider-reference of Platform provider-reference") {
+		t.Errorf("Staged = %+v, want Unknown and the provider named", c)
+	}
+}
+
+// Changes that staging does not depend on, such as an element's heartbeat,
+// do not queue it. The ones it depends on do.
+func TestStagingPredicates(t *testing.T) {
+	element := &cometv1alpha1.NetworkElement{ObjectMeta: metav1.ObjectMeta{Name: "leaf1", UID: "uid", Generation: 1}}
+	for name, tc := range map[string]struct {
+		change func(*cometv1alpha1.NetworkElement)
+		want   bool
+	}{
+		"another condition": {func(e *cometv1alpha1.NetworkElement) {
+			setCondition(e, cometv1alpha1.NetworkElementReachable, metav1.ConditionTrue, "Connected", "")
+		}, false},
+		"ready": {func(e *cometv1alpha1.NetworkElement) {
+			setCondition(e, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved, "")
+		}, true},
+		"supported": {func(e *cometv1alpha1.NetworkElement) {
+			setCondition(e, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionTrue, cometv1alpha1.ReasonOSTrainDeclared, "")
+		}, true},
+		"platform": {func(e *cometv1alpha1.NetworkElement) {
+			e.Status.Resolved = &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{PlatformRef: &cometv1alpha1.InventoryObjectReference{Name: "p"}}}
+		}, true},
+		"spec":      {func(e *cometv1alpha1.NetworkElement) { e.Generation = 2 }, true},
+		"recreated": {func(e *cometv1alpha1.NetworkElement) { e.UID = "new" }, true},
+	} {
+		changed := element.DeepCopy()
+		tc.change(changed)
+		if got := elementChanged().Update(event.UpdateEvent{ObjectOld: element, ObjectNew: changed}); got != tc.want {
+			t.Errorf("%s: queued = %t, want %t", name, got, tc.want)
+		}
+	}
+
+	platform := &cometv1alpha1.Platform{}
+	published := platform.DeepCopy()
+	published.Status.Declaration = &cometv1alpha1.PlatformDeclaration{SemanticsVersion: "1"}
+	if !declarationChanged().Update(event.UpdateEvent{ObjectOld: platform, ObjectNew: published}) {
+		t.Error("a new declaration does not queue the platform's elements")
+	}
+	if declarationChanged().Update(event.UpdateEvent{ObjectOld: published, ObjectNew: published.DeepCopy()}) {
+		t.Error("an equal declaration queues the platform's elements")
+	}
+}
+
 // A provider that hangs holds only its own share of the workers.
 func TestStagingProviderLimit(t *testing.T) {
 	if 2*maxPerProvider > maxStagings {
@@ -426,6 +664,24 @@ func TestStagingErrorsHoldNoValues(t *testing.T) {
 	d := rig.deployment("leaf1")
 	if d.Status.Staged == nil || !strings.Contains(d.Status.Staged.Diff, "- "+eth1Path+"/config/description: (value withheld)\n") {
 		t.Errorf("staged = %+v, want the description without its value", d.Status.Staged)
+	}
+}
+
+// A refusal names an interface in the element's own words, which could repeat
+// the credentials that the element was sent.
+func TestStagingRefusalHoldsNoCredentials(t *testing.T) {
+	const password = "made-up-password"
+	rig := newStagingRig(t, func(want *settings) { want.config.Username, want.config.Password = "agent", password }, "leaf1")
+	w := rig.subscribe("leaf1")
+	before := w.begin()
+	if err := rig.target.ChangeOutOfBand(outOfBand("/interfaces/interface[name="+password+"]/config/mtu", "1500")); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the change is reported", func() bool { return w.begin() > before })
+	rig.mustReconcile("leaf1")
+	c := stagedCondition(rig.deployment("leaf1"))
+	if want := `interface "[redacted]": no Interface names it and the element reports no type for it: name it in intent, or remove it from the element`; c.Reason != cometv1alpha1.DeploymentReasonRequestRefused || !strings.Contains(c.Message, want) {
+		t.Errorf("Staged = %+v, want a message with %q", c, want)
 	}
 }
 

@@ -103,10 +103,8 @@ func referencePlatform(t *testing.T, name, provider string) *cometv1alpha1.Platf
 	return p
 }
 
-// eth1Config is an entry of /interfaces for a port with an MTU.
-func eth1Config(mtu int) string {
-	return fmt.Sprintf(`{"name": "eth1", "config": {"name": "eth1", "type": "iana-if-type:ethernetCsmacd", "mtu": %d}}`, mtu)
-}
+// eth1Config is an entry of /interfaces for a port with an MTU of 1500.
+const eth1Config = `{"name": "eth1", "config": {"name": "eth1", "type": "iana-if-type:ethernetCsmacd", "mtu": 1500}}`
 
 func eth1Intent(mtu int) cometv1alpha1.RevisionResource {
 	return cometv1alpha1.RevisionResource{
@@ -346,7 +344,7 @@ func TestStaging(t *testing.T) {
 		{"never-owned", testStageNeverOwned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := env.element(t, tc.name, reference.OSTrain, eth1Config(1500), `{"name": "mgmt0", "config": {"name": "mgmt0", "mtu": 1400}}`)
+			f := env.element(t, tc.name, reference.OSTrain, eth1Config, `{"name": "mgmt0", "config": {"name": "mgmt0", "mtu": 1400}}`)
 			t.Cleanup(func() {
 				env.provider.onCompile(nil)
 				if n := len(f.target.SetRequests()); n != 0 {
@@ -357,7 +355,7 @@ func TestStaging(t *testing.T) {
 		})
 	}
 	t.Run("not-supported", func(t *testing.T) {
-		f := env.element(t, "not-supported", "9.9", eth1Config(1500))
+		f := env.element(t, "not-supported", "9.9", eth1Config)
 		f.waitCondition(t, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionFalse, cometv1alpha1.ReasonOSTrainNotDeclared)
 		f.deploy(t, cometv1alpha1.ConfigSourceShadow, f.revision(t, eth1Intent(1500)))
 		wantNotStaged(t, f.waitReason(t, cometv1alpha1.DeploymentReasonPlatformNotSupported), metav1.ConditionFalse,

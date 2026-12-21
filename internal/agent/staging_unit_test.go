@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -85,6 +86,8 @@ type stagingRig struct {
 	t        *testing.T
 	target   *gnmitest.Target
 	provider *hookedProvider
+	// secrets holds what the elements' sessions were opened with.
+	secrets secretReader
 	// queue records what the reconciler's own queue would get.
 	queue *queueLog
 }
@@ -104,6 +107,10 @@ func newStagingRig(t *testing.T, wrap func(*settings), names ...string) *staging
 	}
 	net := newProviderNet(t)
 	rig := &stagingRig{t: t, target: f.target, provider: newHookedProvider(), queue: &queueLog{}}
+	rig.secrets = secretReader{f.key.Name: {
+		"ca.crt": want.caBundle, corev1.TLSCertKey: want.certificate, corev1.TLSPrivateKeyKey: want.key,
+		corev1.BasicAuthUsernameKey: []byte(want.config.Username), corev1.BasicAuthPasswordKey: []byte(want.config.Password),
+	}}
 	net.serveProvider(t, "provider-reference", "", rig.provider)
 	net.serveProvider(t, "provider-other", "", newHookedProvider())
 	providers := net.providers(clock.RealClock{})
@@ -143,7 +150,10 @@ func newStagingRig(t *testing.T, wrap func(*settings), names ...string) *staging
 			ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: name, UID: types.UID("uid-" + name), Generation: 1},
 			Spec:       cometv1alpha1.NetworkElementSpec{Site: testSite, Serial: testSerial},
 		}
-		element.Status.Resolved = &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{PlatformRef: &cometv1alpha1.InventoryObjectReference{Name: platform.Name}}}
+		element.Status.ObservedGeneration = 1
+		element.Status.Resolved = f.resolved(t)
+		element.Status.Resolved.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: platform.Name}
+		element.Status.Resolved.GNMI.Port = want.config.Port
 		setCondition(element, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved, "")
 		setCondition(element, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionTrue, cometv1alpha1.ReasonOSTrainDeclared, "")
 		revision := newRevision(t, element, platform, eth1Intent(9000))
@@ -156,13 +166,15 @@ func newStagingRig(t *testing.T, wrap func(*settings), names ...string) *staging
 			},
 		}
 		objects = append(objects, element, revision, deployment)
-		f.sessions.ensure(client.ObjectKeyFromObject(element), want)
+		opened := want
+		opened.uid = element.UID
+		f.sessions.ensure(client.ObjectKeyFromObject(element), opened)
 		until(t, "the session is open", func() bool { _, ok := f.sessions.Get(client.ObjectKeyFromObject(element)); return ok })
 	}
 	rig.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithStatusSubresource(&cometv1alpha1.ConfigDeployment{}).Build()
 	rig.stagingReconciler = newStagingReconciler(
-		networkElementReconciler{client: rig.Client, sessions: f.sessions, site: testSite, namespace: installNamespace},
+		networkElementReconciler{client: rig.Client, secrets: rig.secrets, sessions: f.sessions, site: testSite, namespace: installNamespace},
 		rig.Client, providers, clock.RealClock{})
 	rig.stagingReconciler.queue = recordingQueue{log: rig.queue}
 	watchesDone := make(chan struct{})
@@ -227,6 +239,12 @@ func (r *stagingRig) subscribe(name string) *configWatch {
 	r.watches.mu.Unlock()
 	until(r.t, "the subscription is in place", func() bool { synced, _ := w.state(); return synced })
 	r.queue.take()
+	// A subscription that is in place at once lets the reconciler stage.
+	d := r.deployment(name)
+	d.Status = cometv1alpha1.ConfigDeploymentStatus{}
+	if err := r.Status().Update(r.t.Context(), d); err != nil {
+		r.t.Fatal(err)
+	}
 
 	return w
 }
@@ -565,6 +583,10 @@ func TestStagingPredicates(t *testing.T) {
 		"platform": {func(e *cometv1alpha1.NetworkElement) {
 			e.Status.Resolved = &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{PlatformRef: &cometv1alpha1.InventoryObjectReference{Name: "p"}}}
 		}, true},
+		"address": {func(e *cometv1alpha1.NetworkElement) {
+			e.Status.Resolved = &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{GNMI: &cometv1alpha1.GNMIReach{Port: 9339}}}
+		}, true},
+		"resolved":  {func(e *cometv1alpha1.NetworkElement) { e.Status.ObservedGeneration = 1 }, true},
 		"spec":      {func(e *cometv1alpha1.NetworkElement) { e.Generation = 2 }, true},
 		"recreated": {func(e *cometv1alpha1.NetworkElement) { e.UID = "new" }, true},
 	} {
@@ -611,7 +633,11 @@ func TestStagingProviderLimit(t *testing.T) {
 	<-hung
 
 	// Neither waits for the provider that hangs.
+	reads := len(rig.target.GetRequests())
 	rig.mustReconcile("leaf2")
+	if got := len(rig.target.GetRequests()); got != reads {
+		t.Errorf("the element was read %d times while its provider had no slot", got-reads)
+	}
 	rig.mustReconcile("other")
 	if rig.deployment("leaf2").Status.Staged != nil || rig.deployment("other").Status.Staged == nil {
 		t.Error("want the element of the other provider staged, and the second of the hung one waiting")
@@ -630,6 +656,116 @@ func TestStagingProviderLimit(t *testing.T) {
 	rig.mustReconcile("leaf2")
 	if rig.deployment("leaf2").Status.Staged == nil {
 		t.Error("the element that waited is not staged")
+	}
+}
+
+// An element that is slow to answer does not keep its provider from the
+// others, and still waits for a slot before it calls the provider.
+func TestStagingSlowElement(t *testing.T) {
+	front := &frontServer{}
+	rig := newStagingRig(t, before(t, front), "leaf1", "leaf2")
+	rig.slots = newSlots(1)
+	rig.subscribe("leaf1")
+	rig.subscribe("leaf2")
+	const provider = "provider-reference"
+	// slowly reconciles leaf1, and calls meanwhile while its read hangs.
+	slowly := func(meanwhile func()) {
+		t.Helper()
+		hung, release := make(chan struct{}), make(chan struct{})
+		front.holdNextGet(func() { close(hung); <-release })
+		done := make(chan error, 1)
+		go func() {
+			_, err := rig.reconcile("leaf1")
+			done <- err
+		}()
+		<-hung
+		meanwhile()
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	slowly(func() {
+		if !rig.slots.acquire(provider, rigKey("busy")) {
+			t.Error("an element that is being read holds a slot of its provider")
+		}
+	})
+	if rig.deployment("leaf1").Status.Staged != nil {
+		t.Error("the element was staged without a slot")
+	}
+	if waiting := rig.slots.release(provider); !slices.Equal(waiting, []types.NamespacedName{rigKey("leaf1")}) {
+		t.Errorf("%v wait for a slot, want leaf1", waiting)
+	}
+
+	slowly(func() {
+		rig.mustReconcile("leaf2")
+		if rig.deployment("leaf2").Status.Staged == nil {
+			t.Error("an element waits for another one of its provider that is slow to answer")
+		}
+	})
+	if rig.deployment("leaf1").Status.Staged == nil {
+		t.Error("the slow element is not staged")
+	}
+}
+
+// Nothing is staged on a session that was opened with other settings than
+// the element has now, whether they changed before or during the comparison.
+func TestStagingOldSession(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*stagingRig, *cometv1alpha1.NetworkElement)
+		reason string
+	}{
+		"spec that is not resolved yet": {func(_ *stagingRig, e *cometv1alpha1.NetworkElement) {
+			e.Generation = 2
+			setCondition(e, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved, "")
+			setCondition(e, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionTrue, cometv1alpha1.ReasonOSTrainDeclared, "")
+		}, cometv1alpha1.DeploymentReasonNoSession},
+		"binding": {func(_ *stagingRig, e *cometv1alpha1.NetworkElement) {
+			e.Status.Resolved.GNMI.Addresses = []string{"192.0.2.1"}
+		}, cometv1alpha1.DeploymentReasonNoSession},
+		"Secret": {func(r *stagingRig, _ *cometv1alpha1.NetworkElement) {
+			for _, data := range r.secrets {
+				data[corev1.BasicAuthUsernameKey] = []byte("another")
+			}
+		}, cometv1alpha1.DeploymentReasonNoSession},
+		"readiness": {func(_ *stagingRig, e *cometv1alpha1.NetworkElement) {
+			setCondition(e, cometv1alpha1.NetworkElementReady, metav1.ConditionFalse, cometv1alpha1.ReasonManagementAddressNotFound, "")
+		}, cometv1alpha1.DeploymentReasonElementNotReady},
+	} {
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, during=%t", name, during), func(t *testing.T) {
+				rig := newStagingRig(t, nil, "leaf1")
+				rig.subscribe("leaf1")
+				change := func() error {
+					var e cometv1alpha1.NetworkElement
+					if err := rig.Get(context.Background(), rigKey("leaf1"), &e); err != nil {
+						return err
+					}
+					tc.change(rig, &e)
+
+					return rig.Update(context.Background(), &e)
+				}
+				if during {
+					rig.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+						return nil, change()
+					})
+				} else if err := change(); err != nil {
+					t.Fatal(err)
+				}
+				reads := len(rig.target.GetRequests())
+				rig.mustReconcile("leaf1")
+				if read := len(rig.target.GetRequests()) > reads; read != during {
+					t.Errorf("the element was read: %t, want %t", read, during)
+				}
+				d := rig.deployment("leaf1")
+				if c := stagedCondition(d); d.Status.Staged != nil || d.Status.ObservedGeneration != 0 || c.Reason != tc.reason || c.Status == metav1.ConditionTrue {
+					t.Errorf("Staged = %+v with result %+v, want reason %s and no result", c, d.Status.Staged, tc.reason)
+				} else if tc.reason == cometv1alpha1.DeploymentReasonNoSession && !strings.Contains(c.Message, "opened with the current settings of element leaf1: staging starts once it does") {
+					t.Errorf("message = %q, want it to say what the agent waits for", c.Message)
+				}
+			})
+		}
 	}
 }
 
@@ -685,28 +821,71 @@ func TestStagingRefusalHoldsNoCredentials(t *testing.T) {
 	}
 }
 
-// noSubscribe forwards to a target, and refuses every subscription.
-type noSubscribe struct {
+// frontServer forwards to a target.
+type frontServer struct {
 	gpb.UnimplementedGNMIServer
 	target gpb.GNMIClient
+	// refuse answers every subscription, if set.
+	refuse error
+
+	mu sync.Mutex
+	// hold runs before the next Get, and only before that one.
+	hold func()
 }
 
-func (s *noSubscribe) Capabilities(ctx context.Context, req *gpb.CapabilityRequest) (*gpb.CapabilityResponse, error) {
+func (s *frontServer) holdNextGet(hold func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hold = hold
+}
+
+func (s *frontServer) Capabilities(ctx context.Context, req *gpb.CapabilityRequest) (*gpb.CapabilityResponse, error) {
 	return s.target.Capabilities(ctx, req)
 }
 
-func (s *noSubscribe) Get(ctx context.Context, req *gpb.GetRequest) (*gpb.GetResponse, error) {
+func (s *frontServer) Get(ctx context.Context, req *gpb.GetRequest) (*gpb.GetResponse, error) {
+	s.mu.Lock()
+	hold := s.hold
+	s.hold = nil
+	s.mu.Unlock()
+	if hold != nil {
+		hold()
+	}
+
 	return s.target.Get(ctx, req)
 }
 
-func (*noSubscribe) Subscribe(gpb.GNMI_SubscribeServer) error {
-	return status.Error(codes.InvalidArgument, "ON_CHANGE is not supported for counters")
+func (s *frontServer) Subscribe(stream gpb.GNMI_SubscribeServer) error {
+	if s.refuse != nil {
+		return s.refuse
+	}
+	req, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	target, err := s.target.Subscribe(stream.Context())
+	if err != nil {
+		return err
+	}
+	if err := target.Send(req); err != nil {
+		return err
+	}
+	for {
+		resp, err := target.Recv()
+		if err != nil {
+			return err
+		}
+		if err := stream.Send(resp); err != nil {
+			return err
+		}
+	}
 }
 
-// An element that refuses the subscription is never read, and the condition
-// says why.
-func TestStagingSubscriptionRefused(t *testing.T) {
-	rig := newStagingRig(t, func(want *settings) {
+// before puts front before the target that the settings reach.
+func before(t *testing.T, front *frontServer) func(*settings) {
+	t.Helper()
+
+	return func(want *settings) {
 		direct, err := gnmi.Dial(t.Context(), want.config)
 		if err != nil {
 			t.Fatal(err)
@@ -725,12 +904,20 @@ func TestStagingSubscriptionRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
-		gpb.RegisterGNMIServer(srv, &noSubscribe{target: direct.Client()})
+		front.target = direct.Client()
+		gpb.RegisterGNMIServer(srv, front)
 		go func() { _ = srv.Serve(listener) }()
 		t.Cleanup(srv.Stop)
 		want.config.RootCAs = ca.Pool()
 		want.config.Port = int32(netip.MustParseAddrPort(listener.Addr().String()).Port())
-	}, "leaf1")
+	}
+}
+
+// An element that refuses the subscription is never read, and the condition
+// says why.
+func TestStagingSubscriptionRefused(t *testing.T) {
+	front := &frontServer{refuse: status.Error(codes.InvalidArgument, "ON_CHANGE is not supported for counters")}
+	rig := newStagingRig(t, before(t, front), "leaf1")
 	pending := "the agent is waiting for element leaf1 to confirm the subscription to its owned config: staging starts once it does"
 	rig.mustReconcile("leaf1")
 	first := stagedCondition(rig.deployment("leaf1"))

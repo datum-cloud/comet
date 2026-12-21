@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/internal/render"
 	"go.datum.net/comet/pkg/declaration"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
@@ -41,8 +42,8 @@ import (
 
 const (
 	// maxStagings bounds the elements staged at once, and maxPerProvider
-	// those that wait for one provider. So a provider that hangs leaves room
-	// for the elements of others.
+	// those that call one provider. So a provider that hangs leaves room for
+	// the elements of others.
 	maxStagings    = 64
 	maxPerProvider = 16
 
@@ -159,7 +160,7 @@ func (r *stagingReconciler) Reconcile(ctx context.Context, req reconcile.Request
 
 	// The subscription is kept under every source, also while nothing can be
 	// staged, so that staging can start at once.
-	st, _, open := r.elements.sessions.verified(key)
+	st, opened, open := r.elements.sessions.verified(key)
 	platform, err := r.platform(ctx, &element)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -180,6 +181,11 @@ func (r *stagingReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if blocked := notStageable(&deployment, &element, platform, open, watch); blocked != nil {
 		return reconcile.Result{}, r.report(ctx, &deployment, blocked)
 	}
+	if blocked, err := r.oldSession(ctx, &element, &opened); err != nil {
+		return reconcile.Result{}, err
+	} else if blocked != nil {
+		return reconcile.Result{}, r.report(ctx, &deployment, blocked)
+	}
 	provider, ok := r.providers.live(platform)
 	if !ok {
 		// The provider's next answer queues the element.
@@ -187,15 +193,11 @@ func (r *stagingReconciler) Reconcile(ctx context.Context, req reconcile.Request
 			"the agent has no connection to provider %s of Platform %s that serves semantics version %s: check that the provider runs; the agent keeps trying to connect",
 			platform.Spec.Provider, platform.Name, platform.Spec.SemanticsVersion))
 	}
-	if !r.slots.acquire(platform.Spec.Provider, key) {
-		// The next one done with the provider queues the element.
+	if r.slots.full(platform.Spec.Provider, key) {
+		// Reading the element now would be for nothing. The next one done
+		// with the provider queues it.
 		return reconcile.Result{}, nil
 	}
-	defer func() {
-		for _, waiting := range r.slots.release(platform.Spec.Provider) {
-			r.enqueue(waiting, 0)
-		}
-	}()
 	revision, blocked, err := r.candidate(ctx, &deployment, &element, platform)
 	if blocked != nil {
 		return reconcile.Result{}, errors.Join(err, r.report(ctx, &deployment, blocked))
@@ -204,10 +206,47 @@ func (r *stagingReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	}
 
 	seen := watch.begin()
-	result, err := r.stage(ctx, st, bounded{provider}, revision, platform)
+	config, result, err := r.read(ctx, st, platform, element.Name)
+	if err == nil {
+		// A slow element holds no slot, so it does not keep the provider from
+		// the others.
+		if !r.slots.acquire(platform.Spec.Provider, key) {
+			return reconcile.Result{}, nil
+		}
+		func() {
+			defer func() {
+				for _, waiting := range r.slots.release(platform.Spec.Provider) {
+					r.enqueue(waiting, 0)
+				}
+			}()
+			result, err = r.compare(ctx, st, bounded{provider}, revision, platform, config)
+		}()
+	}
 	if st.session.Err() != nil {
 		// Sessions queues the element again.
 		return reconcile.Result{}, nil
+	}
+	if err == nil {
+		// The element can have moved to another address meanwhile, or no
+		// longer be ready, and the deployment does not change with it.
+		var latest cometv1alpha1.NetworkElement
+		if err := r.live.Get(ctx, key, &latest); err != nil {
+			return reconcile.Result{}, client.IgnoreNotFound(err)
+		}
+		if latest.UID != element.UID || !r.elements.holds(&latest) || resolvedPlatform(&latest) != platform.Name {
+			// The change queues the element.
+			return reconcile.Result{}, nil
+		}
+		blocked, err := r.oldSession(ctx, &latest, &opened)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if blocked == nil {
+			blocked = notReady(&latest)
+		}
+		if blocked != nil {
+			result = blocked
+		}
 	}
 
 	// From here to the patch nothing slow may happen. First the element must
@@ -231,6 +270,19 @@ func (r *stagingReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	}
 
 	return next, nil
+}
+
+// oldSession returns why nothing can be staged on a session that was opened
+// with other settings than the element has now, or nil. Such a session can
+// lead to another element.
+func (r *stagingReconciler) oldSession(ctx context.Context, element *cometv1alpha1.NetworkElement, opened *settings) (*staging, error) {
+	current, err := r.elements.current(ctx, element, opened)
+	if err != nil || current {
+		return nil, err
+	}
+
+	return undecided(metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonNoSession,
+		"the agent has no session yet that was opened with the current settings of element %s: staging starts once it does; see the Reachable condition of the NetworkElement", element.Name), nil
 }
 
 // platform returns the element's effective platform, or nil when it has none.
@@ -286,6 +338,28 @@ func notStageable(deployment *cometv1alpha1.ConfigDeployment, element *cometv1al
 		return undecided(metav1.ConditionFalse, cometv1alpha1.DeploymentReasonPlatformNotSupported,
 			"element %s has no Platform that exists: set platformRef on the NetworkElement or its binding to one that does", element.Name)
 	}
+	if blocked := notReady(element); blocked != nil {
+		return blocked
+	}
+	if d := platform.Status.Declaration; d == nil || d.SemanticsVersion != platform.Spec.SemanticsVersion {
+		return undecided(metav1.ConditionFalse, cometv1alpha1.DeploymentReasonPlatformNotSupported,
+			"Platform %s has no published declaration of semantics version %s: check that its provider %s runs that version", platform.Name, platform.Spec.SemanticsVersion, platform.Spec.Provider)
+	}
+	if synced, err := watch.state(); err != nil {
+		return undecided(metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonSubscriptionFailed,
+			"the agent cannot follow config changes on element %s: %v: nothing is staged without the subscription, because a change would go unseen. The agent retries. "+
+				"If this persists, check that the element's software supports ON_CHANGE for the owned paths of Platform %s", element.Name, err, platform.Name)
+	} else if !synced {
+		return undecided(metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonSubscriptionPending,
+			"the agent is waiting for element %s to confirm the subscription to its owned config: staging starts once it does", element.Name)
+	}
+
+	return nil
+}
+
+// notReady returns which condition of an element keeps its candidate from
+// being staged, or nil.
+func notReady(element *cometv1alpha1.NetworkElement) *staging {
 	for _, needed := range []struct{ condition, reason string }{
 		{cometv1alpha1.NetworkElementReady, cometv1alpha1.DeploymentReasonElementNotReady},
 		{cometv1alpha1.NetworkElementPlatformSupported, cometv1alpha1.DeploymentReasonPlatformNotSupported},
@@ -299,18 +373,6 @@ func notStageable(deployment *cometv1alpha1.ConfigDeployment, element *cometv1al
 			return undecided(metav1.ConditionFalse, needed.reason,
 				"the %s condition of NetworkElement %s is %s (%s: %.1024s): staging starts once it is True", needed.condition, element.Name, c.Status, c.Reason, c.Message)
 		}
-	}
-	if d := platform.Status.Declaration; d == nil || d.SemanticsVersion != platform.Spec.SemanticsVersion {
-		return undecided(metav1.ConditionFalse, cometv1alpha1.DeploymentReasonPlatformNotSupported,
-			"Platform %s has no published declaration of semantics version %s: check that its provider %s runs that version", platform.Name, platform.Spec.SemanticsVersion, platform.Spec.Provider)
-	}
-	if synced, err := watch.state(); err != nil {
-		return undecided(metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonSubscriptionFailed,
-			"the agent cannot follow config changes on element %s: %v: nothing is staged without the subscription, because a change would go unseen. The agent retries. "+
-				"If this persists, check that the element's software supports ON_CHANGE for the owned paths of Platform %s", element.Name, err, platform.Name)
-	} else if !synced {
-		return undecided(metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonSubscriptionPending,
-			"the agent is waiting for element %s to confirm the subscription to its owned config: staging starts once it does", element.Name)
 	}
 
 	return nil
@@ -351,24 +413,30 @@ func (r *stagingReconciler) candidate(ctx context.Context, deployment *cometv1al
 	return &revision, nil, nil
 }
 
-// stage reads the element, renders the revision and compares the two. An
-// error is worth another try, and comes with the outcome to report meanwhile.
-func (r *stagingReconciler) stage(ctx context.Context, st state, provider providerv1alpha1.ProviderClient, revision *cometv1alpha1.ConfigRevision, platform *cometv1alpha1.Platform) (*staging, error) {
-	element := revision.Spec.Target.Name
+// read reads the element's owned config. An error is worth another try, and
+// comes with the outcome to report meanwhile.
+func (*stagingReconciler) read(ctx context.Context, st state, platform *cometv1alpha1.Platform, element string) (*gnmi.OwnedConfig, *staging, error) {
 	owned, never, err := ownedPaths(platform)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	config, err := st.session.ReadOwned(ctx, owned, never)
+	if err != nil {
+		return nil, undecided(metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonReadFailed,
+			"the agent could not read the owned config of element %s: %v: the agent retries", element, err), fmt.Errorf("read the owned config of %s: %w", element, err)
+	}
+
+	return config, nil, nil
+}
+
+// compare renders the revision and compares it with the element's config. An
+// error is as read's.
+func (*stagingReconciler) compare(ctx context.Context, st state, provider providerv1alpha1.ProviderClient, revision *cometv1alpha1.ConfigRevision, platform *cometv1alpha1.Platform, config *gnmi.OwnedConfig) (*staging, error) {
 	details, err := declarationDetails(platform.Status.Declaration)
 	if err != nil {
 		return nil, err
-	}
-	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
-	defer cancel()
-	config, err := st.session.ReadOwned(readCtx, owned, never)
-	if err != nil {
-		return undecided(metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonReadFailed,
-			"the agent could not read the owned config of element %s: %v: the agent retries", element, err), fmt.Errorf("read the owned config of %s: %w", element, err)
 	}
 
 	in := render.Input{
@@ -395,7 +463,7 @@ func (r *stagingReconciler) stage(ctx context.Context, st state, provider provid
 
 	return &staging{
 		outcome: outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonStaged,
-			fmt.Sprintf("the agent compared ConfigRevision %s with element %s: the change is %s", revision.Name, element, difference.Class)},
+			fmt.Sprintf("the agent compared ConfigRevision %s with element %s: the change is %s", revision.Name, revision.Spec.Target.Name, difference.Class)},
 		decided: true,
 		staged: &cometv1alpha1.StagedRevision{
 			Revision:       revision.Name,
@@ -505,7 +573,7 @@ func elementChanged() predicate.Predicate {
 		}
 
 		return []any{
-			element.UID, element.Generation, resolvedPlatform(element),
+			element.UID, element.Generation, element.Status.ObservedGeneration, element.Status.Resolved,
 			meta.FindStatusCondition(element.Status.Conditions, cometv1alpha1.NetworkElementReady),
 			meta.FindStatusCondition(element.Status.Conditions, cometv1alpha1.NetworkElementPlatformSupported),
 		}
@@ -560,17 +628,34 @@ func newSlots(limit int) *slots {
 	return &slots{limit: limit, used: map[string]int{}, parked: map[string][]types.NamespacedName{}}
 }
 
+// full reports whether the provider has no slot left. If so, the element is
+// queued when one comes free.
+func (s *slots) full(provider string, key types.NamespacedName) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.park(provider, key)
+}
+
 func (s *slots) acquire(provider string, key types.NamespacedName) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.used[provider] >= s.limit {
-		if !slices.Contains(s.parked[provider], key) {
-			s.parked[provider] = append(s.parked[provider], key)
-		}
-
+	if s.park(provider, key) {
 		return false
 	}
 	s.used[provider]++
+
+	return true
+}
+
+// park is full for a caller that holds mu.
+func (s *slots) park(provider string, key types.NamespacedName) bool {
+	if s.used[provider] < s.limit {
+		return false
+	}
+	if !slices.Contains(s.parked[provider], key) {
+		s.parked[provider] = append(s.parked[provider], key)
+	}
 
 	return true
 }

@@ -15,13 +15,18 @@ import (
 	"testing"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/providers/reference"
@@ -149,6 +154,7 @@ type stagingEnv struct {
 	sessions *Sessions
 	platform *cometv1alpha1.Platform
 	provider *hookedProvider
+	secrets  *changingSecrets
 	watcher  client.WithWatch
 }
 
@@ -169,7 +175,16 @@ func newStagingEnv(t *testing.T) *stagingEnv {
 	}
 	net := newProviderNet(t)
 	net.serveProvider(t, "provider-reference", "", e.provider)
-	startAgentWith(t, asAgent(t, env), e.sessions, net.providers(clock.RealClock{}), nil)
+	mgr, err := ctrl.NewManager(asAgent(t, env).Config, ctrl.Options{
+		Scheme:     env.Scheme,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.secrets = &changingSecrets{Manager: mgr, Reader: mgr.GetAPIReader()}
+	runAgent(t, e.secrets, e.sessions, net.providers(clock.RealClock{}), false)
 
 	return e
 }
@@ -193,6 +208,7 @@ func (e *stagingEnv) element(t *testing.T, name, osVersion string, interfaces ..
 	f.createElement(t, testSite, testSerial, resolved, metav1.Condition{
 		Type: cometv1alpha1.NetworkElementReady, Status: metav1.ConditionTrue, Reason: cometv1alpha1.ReasonResolved, ObservedGeneration: 1,
 	})
+	f.updateStatus(t, func(s *cometv1alpha1.NetworkElementStatus) { s.ObservedGeneration = 1 })
 
 	return f
 }
@@ -342,6 +358,7 @@ func TestStaging(t *testing.T) {
 		{"revision-missing", testStageRevisionMissing},
 		{"refused", testStageRefused},
 		{"never-owned", testStageNeverOwned},
+		{"secret-changes-back", testStageSecretChangesBack},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := env.element(t, tc.name, reference.OSTrain, eth1Config, `{"name": "mgmt0", "config": {"name": "mgmt0", "mtu": 1400}}`)
@@ -586,6 +603,36 @@ func testStageRefused(t *testing.T, f *stagingFixture) {
 	wantNotStaged(t, d, metav1.ConditionFalse, message)
 	if d.Status.ObservedGeneration != generation {
 		t.Errorf("observedGeneration = %d, want %d: the candidate was refused for it", d.Status.ObservedGeneration, generation)
+	}
+}
+
+// A Secret that changes and changes back can leave the session as it is. Its
+// own event then ends the wait for another session.
+func testStageSecretChangesBack(t *testing.T, f *stagingFixture) {
+	f.deploy(t, cometv1alpha1.ConfigSourceShadow, f.revision(t, eth1Intent(1500)))
+	before := f.waitStaged(t, cometv1alpha1.ChangeClassNoChange, "")
+	first, _ := f.sessions.Get(f.key)
+
+	// Only staging looks at a deployment.
+	f.env.secrets.change(f.key.Name)
+	f.change(t, candidate(f.revision(t, eth1Intent(9000))))
+	d := f.waitReason(t, cometv1alpha1.DeploymentReasonNoSession)
+	if d.Status.ObservedGeneration != before.Generation || !equality.Semantic.DeepEqual(d.Status.Staged, before.Status.Staged) {
+		t.Errorf("status = %+v, want the result of generation %d", d.Status, before.Generation)
+	}
+
+	f.env.secrets.change("")
+	var secret corev1.Secret
+	if err := f.Get(t.Context(), f.key, &secret); err != nil {
+		t.Fatal(err)
+	}
+	secret.Annotations = map[string]string{"example.com/note": "changed back"}
+	if err := f.Update(t.Context(), &secret); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStaged(t, cometv1alpha1.ChangeClassInterfaceFlap, "")
+	if s, ok := f.sessions.Get(f.key); !ok || s != first {
+		t.Error("the session was replaced, so the Secret's event was not what ended the wait")
 	}
 }
 

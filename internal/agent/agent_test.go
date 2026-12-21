@@ -64,6 +64,8 @@ func TestAgent(t *testing.T) {
 		"serial-differs":          testSerialDiffers,
 		"serial-not-reported":     testSerialNotReported,
 		"serial-not-in-spec":      testSerialNotInSpec,
+		"serial-nowhere":          testSerialNowhere,
+		"other-namespace":         testOtherNamespace,
 		"other-site":              testOtherSite,
 		"not-ready":               testNotReady,
 		"reconnects":              testReconnects,
@@ -368,6 +370,44 @@ func testSerialNotInSpec(t *testing.T, f *fixture) {
 	e := f.waitConditions(t, cometv1alpha1.ReasonIdentityRefused, cometv1alpha1.ReasonSerialMissing)
 	f.wantStatus(t, e, metav1.ConditionFalse, metav1.ConditionFalse)
 	f.wantNoSession(t)
+}
+
+// Two empty serials are equal, but they identify nothing.
+func testSerialNowhere(t *testing.T, f *fixture) {
+	f.startTarget(t, "")
+	f.createSecret(t, f.secretData(t, f.ca))
+	f.createElement(t, testSite, "", f.resolved(t))
+	e := f.waitConditions(t, cometv1alpha1.ReasonIdentityRefused, cometv1alpha1.ReasonSerialMissing)
+	f.wantStatus(t, e, metav1.ConditionFalse, metav1.ConditionFalse)
+	f.wantNoSession(t)
+}
+
+// testOtherNamespace creates an element that only its namespace keeps the
+// agent from connecting to.
+func testOtherNamespace(t *testing.T, f *fixture) {
+	f.key.Namespace = "not-comet-system"
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.key.Namespace}}
+	if err := f.Create(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t, testSerial)
+
+	// The agent reconciles one element at a time, in the order they changed.
+	// Once it has a session to a later one, it has seen this one.
+	later := *f
+	later.key = types.NamespacedName{Namespace: installNamespace, Name: "other-namespace-later"}
+	later.start(t, testSerial)
+	later.waitVerified(t)
+
+	if f.sessions.has(f.key) {
+		t.Error("the agent connects to an element in another namespace")
+	}
+	if got := f.target.Connections(); got != 0 {
+		t.Errorf("the target has %d connections, want none", got)
+	}
+	if s := f.element(t).Status; len(s.Conditions) != 0 || s.Observed != nil {
+		t.Errorf("status = %+v, want nothing from this agent", s)
+	}
 }
 
 // testOtherSite moves an element from another site to the agent's. The

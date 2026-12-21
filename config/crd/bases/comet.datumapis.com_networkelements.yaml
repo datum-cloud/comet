@@ -41,6 +41,9 @@ spec:
           NetworkElement is comet's handle on one network element: anything that
           forwards traffic and speaks gNMI. The Fleet sync writes it from Fleet's
           inventory, or an operator writes it by hand where there is no Fleet.
+
+          Its name is at most 242 characters. A ConfigRevision is named after its
+          element plus a hyphen and ten hex digits, and Kubernetes allows 253.
         properties:
           apiVersion:
             description: |-
@@ -447,6 +450,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 242 characters, so that a ConfigRevision
+            name, which adds 11 characters, fits the Kubernetes limit of 253
+          rule: size(self.metadata.name) <= 242
     served: true
     storage: true
     subresources:

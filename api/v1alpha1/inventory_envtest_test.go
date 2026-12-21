@@ -41,6 +41,9 @@ func TestInventoryKinds(t *testing.T) {
 	t.Run("fleetDeviceRef is settable once and then immutable", func(t *testing.T) {
 		testFleetDeviceRef(ctx, t, c, ns.Name)
 	})
+	t.Run("element name is limited to 242 characters", func(t *testing.T) {
+		testElementNameLength(ctx, t, c, ns.Name)
+	})
 	t.Run("unknown lifecycle is refused", func(t *testing.T) {
 		testLifecycle(ctx, t, c, ns.Name)
 	})
@@ -241,6 +244,20 @@ func testFleetDeviceRef(ctx context.Context, t *testing.T, c client.Client, ns s
 		if err := c.Update(ctx, &current); err != nil {
 			t.Errorf("update lifecycle with fleetDeviceRef set: %v", err)
 		}
+	})
+}
+
+// testElementNameLength checks the limit that leaves room for a
+// ConfigRevision's name: the element name, a hyphen and ten hex digits.
+func testElementNameLength(ctx context.Context, t *testing.T, c client.Client, ns string) {
+	t.Run("242 characters are accepted", func(t *testing.T) {
+		if err := c.Create(ctx, validElement(ns, strings.Repeat("a", 242))); err != nil {
+			t.Errorf("create: %v", err)
+		}
+	})
+	t.Run("243 characters are refused", func(t *testing.T) {
+		wantInvalid(t, c.Create(ctx, validElement(ns, strings.Repeat("a", 243))),
+			"metadata.name must be at most 242 characters", "ConfigRevision")
 	})
 }
 

@@ -266,9 +266,13 @@ type ObservedElement struct {
 // forwards traffic and speaks gNMI. The Fleet sync writes it from Fleet's
 // inventory, or an operator writes it by hand where there is no Fleet.
 //
+// Its name is at most 242 characters. A ConfigRevision is named after its
+// element plus a hyphen and ten hex digits, and Kubernetes allows 253.
+//
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=ne,categories=comet
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 242",message="metadata.name must be at most 242 characters, so that a ConfigRevision name, which adds 11 characters, fits the Kubernetes limit of 253"
 // +kubebuilder:printcolumn:name="Site",type=string,JSONPath=`.spec.site`
 // +kubebuilder:printcolumn:name="Lifecycle",type=string,JSONPath=`.spec.lifecycle`
 // +kubebuilder:printcolumn:name="Platform",type=string,JSONPath=`.status.resolved.platformRef.name`

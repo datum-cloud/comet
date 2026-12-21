@@ -159,6 +159,8 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 | `spec.failureDomain` | Fleet sync, or a binding | The set of elements that back each other up, such as a ToR pair. A rack by default. Fleet has no pairing field, so a binding sets it where a rack is not the right set |
 | `spec.reach` | The author, on a hand-authored element | `role`, `platformRef`, `gnmi` (addresses, port, TLS server name, CA bundle ref) and `credentialsRef` |
 | `status.resolved` | Controller | The effective `reach` values and failure domain, and where each came from: the spec, a named binding or a default |
+| `status.currentRevisionRef` | Controller | The name and digest of the `ConfigRevision` the element's intent resolves to (see [Resolving intent](#resolving-intent)) |
+| `status` | Controller | Conditions `Ready` and `IntentResolved` |
 | `status` | Agent | Observed model, serial, OS version, gNMI capabilities, conditions `Reachable`, `IdentityVerified`, `PlatformSupported` |
 | `status` | Fleet sync | Condition `InventorySynced`, with the time of the last successful read |
 
@@ -280,6 +282,48 @@ These follow the fabric kinds field for field wherever the semantics match.
 - A revision's name is the element name plus the first ten hex digits of its **activation dependency digest**, which covers the target identity, the resolved configuration, the platform identity and the provider semantics version. Identical inputs always map to one object.
 - The **rendered digest** is the SHA-256 of the canonical gNMI `SetRequest`, computed by the agent at staging. The rollout manager copies it into the promotion, and the agent recomputes it before applying.
 - Intent carries no secret material, so the rendered digest covers everything that is sent.
+- A revision's `configuration` is `{"resources": [...]}`, with one entry of `apiVersion`, `kind`, `name` and `spec` per intent object, sorted by kind and then name. `semanticsDigest` is the SHA-256 of its canonical JSON, as `CanonicalJSON` in the [provider contract](provider-contract.md) encodes it.
+- The activation dependency digest is the SHA-256 of the canonical JSON of an object with `target` (name, UID, serial), `platform` (name, UID, semantics version) and `semanticsDigest`.
+- `inputs` lists the intent objects with their UIDs and generations and is in neither digest. Intent that returns to an earlier state gives the earlier revision's name, and if that revision still exists its `inputs` hold the earlier generations.
+
+#### Resolving intent
+
+The controller sets `IntentResolved` on each `NetworkElement`. It checks in this order and reports the first that fails:
+
+| `IntentResolved` | Reason | Meaning |
+|---|---|---|
+| `False` | `SerialMissing` | `spec.serial` is not set |
+| `False` | `ElementNotReady` | `Ready` is not `True` |
+| `False` | `PlatformNotReady` | The platform does not exist or is not ready |
+| `False` | `NotCovered` | An intent object sets a field the platform does not cover. The controller checks coverage again here, because an object's `Covered` condition can be out of date |
+| `False` | `ReferenceNotFound` | An intent object names an object or an interface that the element does not have |
+| `False` | `RevisionTooLarge` | The revision would exceed 1 MiB or 4096 objects |
+| `False` | `RevisionConflict` | A `ConfigRevision` with the expected name exists and holds something else. The controller does not change it |
+| `True` | `Resolved` | `status.currentRevisionRef` names the revision of the element's intent |
+
+- `IntentResolved` does not affect `Ready`, so bad intent does not block a repair of the element.
+- While `IntentResolved` is not `True`, `currentRevisionRef` keeps its last value, which can be for an earlier platform or serial.
+- An element with no intent gets a revision with empty `resources`. That revision sets every physical port to the unused-port config, but like any other it reaches the element only through a release.
+
+Whatever takes a revision from `currentRevisionRef` follows two rules:
+
+- Take a new candidate only while `IntentResolved` is `True` for the element's current generation and the revision's `target` and `platform` match the element's.
+- If the named revision does not exist, read `currentRevisionRef` again. The controller may have replaced it and deleted the old revision between the two reads.
+
+#### Revision cleanup
+
+The controller deletes a revision it created once nothing names it. These fields keep a revision:
+
+| Object | Fields |
+|---|---|
+| `NetworkElement` | `status.currentRevisionRef` |
+| `ConfigDeployment` | `spec.candidateRevisionRef`, `spec.activeRevisionRef`, `spec.recovery.targetRevisionRef`, `status.appliedRevision`, `status.staged.revision`, and `revision` and `recoveryTarget` in `status.epochs` |
+| `ActivationJournal` | `spec.committed.revision`, and `revision` and `recoveryTarget` in `spec.epochs` |
+| `ReleaseAuthorization` | `spec.deployments[].revision`, while the release is outstanding |
+
+- Before it deletes, the controller reads these objects from the API server, not from its cache. If a read fails, it deletes nothing.
+- The controller marks its revisions with the label `comet.datumapis.com/managed-by: comet-controller` and never deletes one without it.
+- Revisions have no owner references. Kubernetes would delete an owned revision together with its element, even one that is the recovery target of an activation in flight. After an element is removed, the controller deletes its revisions by the same rules.
 
 **Staged status is bounded.** `ConfigDeployment.status.staged` carries the change class, the rendered digest, a per-path summary and a redacted diff truncated at 64 KiB. `comet element diff` shows the full diff.
 

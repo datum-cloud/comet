@@ -78,14 +78,19 @@ spec:
               configuration:
                 description: |-
                   Configuration is the resolved typed specs of every intent object
-                  for the element. It is validated by the controller that writes it
+                  for the element, as a RevisionConfiguration: an object whose resources
+                  list holds the apiVersion, kind, name and spec of each, sorted by kind
+                  and name. It is validated by the controller that writes it
                   rather than by this schema, which would otherwise repeat every intent
                   kind's rules.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
               inputs:
-                description: Inputs lists every object the configuration was resolved
-                  from.
+                description: |-
+                  Inputs lists every object the configuration was resolved from, as it
+                  was when the revision was created. It is not part of the digests:
+                  intent that returns to an earlier state gets the earlier revision,
+                  whose inputs hold the earlier generations.
                 items:
                   description: RevisionInput is one source object of a revision.
                   properties:

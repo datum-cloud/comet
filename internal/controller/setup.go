@@ -23,6 +23,11 @@ func Setup(mgr ctrl.Manager) error {
 	if err := setupCoverage(mgr); err != nil {
 		return err
 	}
+	// After setupCoverage, whose cache indexes it uses.
+	revisions := &revisionReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader(), scheme: mgr.GetScheme()}
+	if err := revisions.setup(mgr); err != nil {
+		return fmt.Errorf("revision reconciler: %w", err)
+	}
 	if err := setupWebhooks(mgr); err != nil {
 		return err
 	}

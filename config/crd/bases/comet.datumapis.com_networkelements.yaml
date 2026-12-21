@@ -220,8 +220,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  Conditions are Ready, Reachable, IdentityVerified, PlatformSupported
-                  and InventorySynced.
+                  Conditions are Ready, Reachable, IdentityVerified, PlatformSupported,
+                  InventorySynced and IntentResolved.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -280,6 +280,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              currentRevisionRef:
+                description: |-
+                  CurrentRevisionRef is the ConfigRevision that the element's intent
+                  resolves to, written by the controller. While the IntentResolved
+                  condition is not True it keeps its last value, which can be for an
+                  earlier platform or serial.
+                properties:
+                  digest:
+                    description: Digest is the revision's activation dependency digest.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  name:
+                    description: Name is the revision's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - digest
+                - name
+                type: object
               inventorySyncedTime:
                 description: |-
                   InventorySyncedTime is when the Fleet sync last read the element's

@@ -47,7 +47,9 @@ type ConfigRevisionSpec struct {
 	Platform RevisionPlatform `json:"platform"`
 
 	// Configuration is the resolved typed specs of every intent object
-	// for the element. It is validated by the controller that writes it
+	// for the element, as a RevisionConfiguration: an object whose resources
+	// list holds the apiVersion, kind, name and spec of each, sorted by kind
+	// and name. It is validated by the controller that writes it
 	// rather than by this schema, which would otherwise repeat every intent
 	// kind's rules.
 	// +kubebuilder:validation:Schemaless
@@ -55,7 +57,10 @@ type ConfigRevisionSpec struct {
 	// +kubebuilder:validation:Type=object
 	Configuration runtime.RawExtension `json:"configuration"`
 
-	// Inputs lists every object the configuration was resolved from.
+	// Inputs lists every object the configuration was resolved from, as it
+	// was when the revision was created. It is not part of the digests:
+	// intent that returns to an earlier state gets the earlier revision,
+	// whose inputs hold the earlier generations.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=4096
@@ -72,6 +77,24 @@ type ConfigRevisionSpec struct {
 	// activate identically.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
 	ActivationDependencyDigest string `json:"activationDependencyDigest"`
+}
+
+// RevisionConfiguration is the content of spec.configuration.
+type RevisionConfiguration struct {
+	// Resources are the element's intent objects, sorted by kind and name.
+	// It is empty for an element with no intent.
+	Resources []RevisionResource `json:"resources"`
+}
+
+// RevisionResource is one intent object in a revision. It carries no other
+// metadata and no status.
+type RevisionResource struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+
+	// Spec is the object's spec.
+	Spec runtime.RawExtension `json:"spec"`
 }
 
 // RevisionTarget is the network element a revision configures, by name,

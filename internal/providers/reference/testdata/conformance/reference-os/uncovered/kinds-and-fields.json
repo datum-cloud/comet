@@ -1,0 +1,7 @@
+[
+  {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "Interface", "metadata": {"name": "leaf1-eth1"}, "spec": {"networkElementRef": {"name": "leaf1"}, "name": "eth1", "type": "Ethernet", "speed": "fast"}},
+  {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "VLAN", "metadata": {"name": "leaf1-vlan-10"}, "spec": {"networkElementRef": {"name": "leaf1"}, "vlanID": 10, "sviInterfaceRef": {"name": "leaf1-eth1"}}},
+  {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "BGPNeighbor", "metadata": {"name": "leaf1-peer"}, "spec": {"networkElementRef": {"name": "leaf1"}, "peerASN": 64501, "address": "192.0.2.1", "addressFamilies": [{"afi": "ipv4", "safi": "unicast"}], "importPolicyRef": {"name": "import"}, "familySettings": [{"afi": "ipv4", "safi": "unicast", "routeReflectorClient": true}]}},
+  {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "PolicyDefinition", "metadata": {"name": "import"}, "spec": {"networkElementRef": {"name": "leaf1"}, "terms": [{"sequence": 10, "action": "permit", "match": {"localPreference": 100}, "set": {"localPreference": 200}}]}},
+  {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "CommunitySet", "metadata": {"name": "customers"}, "spec": {"networkElementRef": {"name": "leaf1"}, "type": "Standard", "members": ["64500:1"]}}
+]

@@ -1,0 +1,28 @@
+{
+  "config": [
+    {"path": "/interfaces/interface[name=eth1]", "value": {"name": "eth1", "config": {"name": "eth1", "type": "iana-if-type:ethernetCsmacd", "enabled": true, "description": "uplink", "loopback-mode": "FACILITY"}, "hold-time": {"config": {"up": 100}}}},
+    {"path": "/interfaces/interface[name=eth2]", "value": {"name": "eth2", "config": {"name": "eth2", "type": "iana-if-type:ethernetCsmacd", "enabled": true}, "ethernet": {"config": {"port-speed": "openconfig-if-ethernet:SPEED_100GB"}, "switched-vlan": {"config": {"interface-mode": "TRUNK"}}}}},
+    {"path": "/interfaces/interface[name=eth3]", "value": {"name": "eth3", "config": {"name": "eth3", "type": "iana-if-type:ethernetCsmacd", "enabled": true, "mtu": 70000}}},
+    {"path": "/interfaces/interface[name=vlan10]", "value": {"name": "vlan10", "config": {"name": "vlan10", "type": "iana-if-type:l3ipvlan", "enabled": true}}},
+    {"path": "/network-instances/network-instance[name=default]/vlans", "value": {"vlan": [{"vlan-id": 10, "config": {"vlan-id": 10, "status": "SUSPENDED"}}]}},
+    {"path": "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/global", "value": {"config": {"as": 64500, "router-id": "203.0.113.1"}, "afi-safis": {"afi-safi": [{"afi-safi-name": "IPV4_UNICAST", "config": {"afi-safi-name": "IPV4_UNICAST", "enabled": true}}]}}},
+    {"path": "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/neighbors/neighbor[neighbor-address=192.0.2.1]", "value": {"neighbor-address": "192.0.2.1", "config": {"neighbor-address": "192.0.2.1", "peer-as": 64501, "peer-group": "transit"}, "afi-safis": {"afi-safi": [{"afi-safi-name": "IPV4_UNICAST", "config": {"afi-safi-name": "IPV4_UNICAST", "enabled": true}}]}}},
+    {"path": "/routing-policy/defined-sets/prefix-sets", "value": {"prefix-set": [{"name": "NOT_A_NAME", "config": {"name": "NOT_A_NAME", "mode": "IPV4"}, "prefixes": {"prefix": [{"ip-prefix": "198.51.100.0/24", "masklength-range": "exact", "config": {"ip-prefix": "198.51.100.0/24", "masklength-range": "exact"}}]}}]}},
+    {"path": "/routing-policy/policy-definitions", "value": {"policy-definition": [{"name": "by-name", "config": {"name": "by-name"}, "statements": {"statement": [{"name": "first", "config": {"name": "first"}, "actions": {"config": {"policy-result": "ACCEPT_ROUTE"}}}]}}, {"name": "by-community", "config": {"name": "by-community"}, "statements": {"statement": [{"name": "10", "config": {"name": "10"}, "actions": {"config": {"policy-result": "ACCEPT_ROUTE"}}, "conditions": {"bgp-conditions": {"config": {"med-eq": 5}}}}]}}]}},
+    {"path": "/system/clock", "value": {"config": {"timezone-name": "UTC"}}}
+  ],
+  "refused": [
+    "/interfaces/interface[name=eth1]/config/loopback-mode",
+    "/interfaces/interface[name=eth1]/hold-time",
+    "/interfaces/interface[name=eth2]/ethernet/config/port-speed",
+    "/interfaces/interface[name=eth2]/ethernet/switched-vlan/config/interface-mode",
+    "/interfaces/interface[name=eth3]/config/mtu",
+    "/interfaces/interface[name=vlan10]",
+    "/network-instances/network-instance[name=default]/vlans/vlan[vlan-id=10]/config/status",
+    "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/neighbors/neighbor[neighbor-address=192.0.2.1]/config/peer-group",
+    "/routing-policy/defined-sets/prefix-sets/prefix-set[name=NOT_A_NAME]",
+    "/routing-policy/policy-definitions/policy-definition[name=by-name]",
+    "/routing-policy/policy-definitions/policy-definition[name=by-community]/statements/statement[name=10]/conditions",
+    "/system/clock"
+  ]
+}

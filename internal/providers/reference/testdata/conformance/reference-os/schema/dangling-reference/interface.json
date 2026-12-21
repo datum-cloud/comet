@@ -1,0 +1,12 @@
+{
+  "resources": [
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "StaticRoute", "metadata": {"name": "leaf1-default-route"}, "spec": {"networkElementRef": {"name": "leaf1"}, "addressFamily": "ipv4", "destination": "0.0.0.0/0", "action": "NextHop", "nextHop": "192.0.2.1", "interface": "eth9"}},
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "BGPNeighbor", "metadata": {"name": "leaf1-peer"}, "spec": {"networkElementRef": {"name": "leaf1"}, "peerASN": 64501, "address": "192.0.2.1", "addressFamilies": [{"afi": "ipv4", "safi": "unicast"}], "transport": {"localAddress": "eth9"}}},
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "Interface", "metadata": {"name": "leaf1-eth1-100"}, "spec": {"networkElementRef": {"name": "leaf1"}, "name": "eth1.100", "type": "Subinterface", "subinterface": {"parent": "eth1", "index": 100}}}
+  ],
+  "refused": [
+    "/network-instances/network-instance[name=default]/protocols/protocol[identifier=STATIC][name=STATIC]/static-routes/static[prefix=0.0.0.0\\/0]/next-hops/next-hop[index=192.0.2.1@eth9]/interface-ref/config/interface",
+    "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/neighbors/neighbor[neighbor-address=192.0.2.1]/transport/config/local-address",
+    "/interfaces/interface[name=eth1]"
+  ]
+}

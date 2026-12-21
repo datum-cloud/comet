@@ -1,0 +1,8 @@
+{
+  "resources": [
+    {"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "PolicyDefinition", "metadata": {"name": "export"}, "spec": {"networkElementRef": {"name": "leaf1"}, "terms": [{"sequence": 10, "action": "permit", "match": {"prefixSetRef": {"name": "aggregates"}}}]}}
+  ],
+  "refused": [
+    "/routing-policy/policy-definitions/policy-definition[name=export]/statements/statement[name=10]/conditions/match-prefix-set/config/prefix-set"
+  ]
+}

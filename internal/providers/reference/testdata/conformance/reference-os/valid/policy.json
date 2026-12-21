@@ -1,0 +1,4 @@
+[
+  {"path": "/routing-policy/defined-sets/prefix-sets", "value": {"prefix-set": [{"name": "aggregates", "config": {"name": "aggregates", "mode": "IPV4"}, "prefixes": {"prefix": [{"ip-prefix": "198.51.100.0/24", "masklength-range": "exact", "config": {"ip-prefix": "198.51.100.0/24", "masklength-range": "exact"}}, {"ip-prefix": "203.0.113.0/24", "masklength-range": "25..32", "config": {"ip-prefix": "203.0.113.0/24", "masklength-range": "25..32"}}]}}]}},
+  {"path": "/routing-policy/policy-definitions", "value": {"policy-definition": [{"name": "export", "config": {"name": "export"}, "statements": {"statement": [{"name": "10", "config": {"name": "10"}, "actions": {"config": {"policy-result": "ACCEPT_ROUTE"}}, "conditions": {"match-prefix-set": {"config": {"prefix-set": "aggregates", "match-set-options": "ANY"}}}}, {"name": "100", "config": {"name": "100"}, "actions": {"config": {"policy-result": "REJECT_ROUTE"}}}]}}]}}
+]

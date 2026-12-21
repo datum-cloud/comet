@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -142,8 +143,8 @@ const (
 	targetActivating
 	targetCommitted
 
-	// targetSuperseded was moved by an emergency withdrawal that started after
-	// the release, which leaves it alone.
+	// targetSuperseded committed the revision of an emergency withdrawal that
+	// started after the release, which leaves it alone.
 	targetSuperseded
 
 	targetFailed
@@ -184,18 +185,31 @@ func promotedUnder(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 	return d.Spec.AuthorizationRef != nil && d.Spec.AuthorizationRef.UID == string(release.UID)
 }
 
-// supersededTarget reports whether the deployment's active epoch belongs to an
-// emergency withdrawal that started after the release. Start times have a
-// resolution of one second, and at the same time the withdrawal is the later
-// one: a release does not start beside it.
+// supersededTarget reports whether the deployment is on the revision of an
+// emergency withdrawal that started after the release. If the withdrawal's
+// epoch did not commit, the release still has the target to deal with.
 func supersededTarget(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) bool {
 	if withdraws(release) || release.Status.StartedAt == nil {
 		return false
 	}
 
 	return slices.ContainsFunc(authorizations, func(other cometv1alpha1.ReleaseAuthorization) bool {
-		return withdraws(&other) && promotedUnder(d, &other) && other.Status.StartedAt != nil && !other.Status.StartedAt.Before(release.Status.StartedAt)
+		return withdraws(&other) && promotedUnder(d, &other) && activeOutcome(d) == epochCommitted && release.Status.StartedAt.Before(other.Status.StartedAt)
 	})
+}
+
+// startTime returns the start time of an authorization that starts now. It is
+// after that of every other one, so that start times give the order whatever
+// their resolution of one second and the clocks of the replicas make of it.
+func startTime(now time.Time, authorizations []cometv1alpha1.ReleaseAuthorization) metav1.Time {
+	start := now.Truncate(time.Second)
+	for i := range authorizations {
+		if other := authorizations[i].Status.StartedAt; other != nil && !start.After(other.Time) {
+			start = other.Add(time.Second)
+		}
+	}
+
+	return metav1.NewTime(start)
 }
 
 func withdraws(release *cometv1alpha1.ReleaseAuthorization) bool {
@@ -360,6 +374,10 @@ func checkWithdrawal(release *cometv1alpha1.ReleaseAuthorization, objects *targe
 		return refuse(cometv1alpha1.ReleaseReasonRevisionNotFound, "its committed revision %s does not exist", last.revision)
 	case previous.Spec.Target != revision.Spec.Target:
 		return refuse(cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, "its hardware was replaced since it committed revision %s", previous.Name)
+	// Another platform or semantics version can render everything differently.
+	case previous.Spec.Platform != revision.Spec.Platform:
+		return refuse(cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, "revision %s is for platform %s with semantics version %s, and committed revision %s for %s with %s",
+			revision.Name, revision.Spec.Platform.Name, revision.Spec.Platform.SemanticsVersion, previous.Name, previous.Spec.Platform.Name, previous.Spec.Platform.SemanticsVersion)
 	}
 	if n := len(revokedPrefixes(d, release)); n > maxRevokedPrefixes {
 		return refuse(cometv1alpha1.ReleaseReasonTooManyRevokedPrefixes, "it would have %d revoked prefixes, and the limit is %d", n, maxRevokedPrefixes)

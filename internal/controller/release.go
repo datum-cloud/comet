@@ -171,9 +171,9 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 		return reconcile.Result{}, err
 	}
 
-	now := metav1.NewTime(r.clock.Now())
+	at := startTime(r.clock.Now(), authorizations)
 	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
-	release.Status.StartedAt = &now
+	release.Status.StartedAt = &at
 	progressing(release, metav1.ConditionTrue, cometv1alpha1.ReleaseReasonPromoting, committedOf(0, release))
 
 	return reconcile.Result{}, nil

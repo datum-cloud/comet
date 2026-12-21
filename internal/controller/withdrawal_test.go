@@ -107,6 +107,8 @@ func TestWithdrawalChange(t *testing.T) {
 		"another prefix added":            {resources(network(keptPrefix, "203.0.113.0/24"), uplink), notOnly},
 		"the network's policy changed":    {resources(cometv1alpha1.BGPNetworkSpec{Prefixes: []cometv1alpha1.IPPrefix{keptPrefix}, PolicyRef: &cometv1alpha1.LocalObjectRef{Name: "policy-1"}}, uplink), notOnly},
 		"hardware replaced":               {func(_ rel, o obj) { o.previous.Spec.Target.Serial = "SN0000" }, notOnly},
+		"another platform":                {func(_ rel, o obj) { o.previous.Spec.Platform.Name = "router-os-2" }, notOnly},
+		"another semantics version":       {func(_ rel, o obj) { o.previous.Spec.Platform.SemanticsVersion = "0.9.0" }, notOnly},
 		"nothing committed":               {func(_ rel, o obj) { o.deployment.Status.AppliedEpoch = 0 }, cometv1alpha1.ReleaseReasonNotCommitted},
 		"committed before it returned":    {func(_ rel, o obj) { o.deployment.Spec.ManagedFromEpoch = 1 }, cometv1alpha1.ReleaseReasonNotCommitted},
 		"the committed revision is gone":  {func(_ rel, o obj) { o.previous = nil }, cometv1alpha1.ReleaseReasonRevisionNotFound},
@@ -325,16 +327,21 @@ func TestWithdrawalPromotesCommitted(t *testing.T) {
 // TestSuperseded checks when an epoch under a withdrawal settles a release's
 // target.
 func TestSuperseded(t *testing.T) {
+	nothing := func(*cometv1alpha1.ConfigDeployment) {}
 	for name, tc := range map[string]struct {
-		after time.Duration
-		epoch string
-		want  targetState
+		after  time.Duration
+		epoch  string
+		report func(*cometv1alpha1.ConfigDeployment)
+		want   targetState
 	}{
-		"started after the release":      {time.Second, "withdrawal-1-uid", targetSuperseded},
-		"started in the same second":     {0, "withdrawal-1-uid", targetSuperseded},
-		"started before the release":     {-time.Second, "withdrawal-1-uid", targetWaiting},
-		"another authorization's epoch":  {time.Second, "earlier-uid", targetWaiting},
-		"the release's epoch, in flight": {time.Second, "release-1-uid", targetActivating},
+		"committed after the release started":  {time.Second, "withdrawal-1-uid", applied, targetSuperseded},
+		"committed before the release started": {-time.Second, "withdrawal-1-uid", applied, targetWaiting},
+		"in flight":                            {time.Second, "withdrawal-1-uid", nothing, targetWaiting},
+		"refused": {time.Second, "withdrawal-1-uid", func(d *cometv1alpha1.ConfigDeployment) {
+			reportRefusal(d, cometv1alpha1.DeploymentReasonDigestMismatch)
+		}, targetWaiting},
+		"another authorization's epoch":  {time.Second, "earlier-uid", applied, targetWaiting},
+		"the release's epoch, in flight": {time.Second, "release-1-uid", nothing, targetActivating},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := originating(t, "element-1")
@@ -342,12 +349,62 @@ func TestSuperseded(t *testing.T) {
 			withdrawal := inPhase(withdrawalOf("withdrawal-1", 2, m), cometv1alpha1.ReleasePhaseStarted)
 			withdrawal.Status.StartedAt = &metav1.Time{Time: release.Status.StartedAt.Add(tc.after)}
 			activate(m.deployment, revisionOf(m.element, "c"), 2, tc.epoch)
+			tc.report(m.deployment)
 			authorizations := []cometv1alpha1.ReleaseAuthorization{*release, *withdrawal}
 			if got := stateOf(m.deployment, release, &release.Spec.Deployments[0], authorizations); got != tc.want {
 				t.Errorf("state = %d, want %d", got, tc.want)
 			}
 		})
 	}
+}
+
+// TestStartTime checks that an authorization's start time is after every
+// earlier one, also in the same second and on a clock that runs behind.
+func TestStartTime(t *testing.T) {
+	now := time.Unix(1700000000, 5e8)
+	for name, tc := range map[string]struct{ latest, want int64 }{
+		"long after the other": {1600000000, 1700000000},
+		"in the same second":   {1700000000, 1700000001},
+		"on a clock behind":    {1700000060, 1700000061},
+	} {
+		t.Run(name, func(t *testing.T) {
+			latest, earlier := testRelease("release-1", 1), testRelease("release-2", 2)
+			latest.Status.StartedAt = &metav1.Time{Time: time.Unix(tc.latest, 0)}
+			earlier.Status.StartedAt = &metav1.Time{Time: time.Unix(1500000000, 0)}
+			got := startTime(now, []cometv1alpha1.ReleaseAuthorization{*latest, *earlier, *testRelease("release-3", 3)})
+			if !got.Time.Equal(time.Unix(tc.want, 0)) {
+				t.Errorf("start time = %d, want %d", got.Unix(), tc.want)
+			}
+		})
+	}
+}
+
+// TestWithdrawalRefusedBesideRelease has the agent refuse the withdrawal at one
+// of a running release's targets. The release does not count the target as done:
+// the prefix is revoked there, and its own revision originates it.
+func TestWithdrawalRefusedBesideRelease(t *testing.T) {
+	m := originating(t, "element-1")
+	released := revisionOf(m.element, "c")
+	released.Spec.Configuration = m.previous.Spec.Configuration
+	release := inPhase(testRelease("release-1", 1, m), cometv1alpha1.ReleasePhaseStarted)
+	release.Spec.Deployments[0].Revision = released.Name
+	release.Spec.Deployments[0].ActivationDependencyDigest = released.Spec.ActivationDependencyDigest
+	withdrawal := withdrawalOf("withdrawal-1", 2, m)
+	w := newRollout(append(members(m), m.previous, released, release, withdrawal)...)
+	w.begin(t, withdrawal)
+	w.epoch(t, "element-1", 2)
+	w.step(t, release)
+	w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForRelease)
+	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
+		reportRefusal(d, cometv1alpha1.DeploymentReasonDigestMismatch)
+	})
+	w.step(t, withdrawal)
+	if got := w.want(t, withdrawal, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonTargetFailed); !got.Status.RecoveryVerified {
+		t.Error("a refused epoch needs recovery")
+	}
+	w.step(t, release)
+	w.want(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonRevokedPrefix)
+	w.epoch(t, "element-1", 2)
 }
 
 // TestHeldForWithdrawal checks which of a release and a withdrawal decides the
@@ -358,6 +415,7 @@ func TestHeldForWithdrawal(t *testing.T) {
 	released := m.revision
 	m.revision = revisionOf(m.element, "c")
 	withdrawal := inPhase(withdrawalOf("withdrawal-1", 2, m), cometv1alpha1.ReleasePhaseStarted)
+	withdrawal.Status.StartedAt = &metav1.Time{Time: release.Status.StartedAt.Add(time.Second)}
 	withdrawn := m.revision
 	want := func(what, name string) {
 		t.Helper()

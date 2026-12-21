@@ -251,7 +251,8 @@ type Declaration struct {
 	// The gNMI capabilities the platform needs from an element.
 	GnmiCapabilities *GNMICapabilities `protobuf:"bytes,5,opt,name=gnmi_capabilities,json=gnmiCapabilities,proto3" json:"gnmi_capabilities,omitempty"`
 	// Every typed field the provider can render, as `<Kind>.<json path>`, such
-	// as `Interface.spec.mtu`. Admission refuses any other field.
+	// as `Interface.spec.mtu`. Admission refuses any other field, except
+	// `spec.networkElementRef`, which is never rendered and need not be listed.
 	Coverage []string `protobuf:"bytes,6,rep,name=coverage,proto3" json:"coverage,omitempty"`
 	// Every subtree the provider can render in full. A Platform's ownedPaths
 	// must be a subset.

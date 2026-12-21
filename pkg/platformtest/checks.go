@@ -156,10 +156,19 @@ func checkNeverOwned(t tb, e *env) {
 			if len(resp.GetRefusals()) == 0 {
 				t.Errorf("Compile did not refuse config under a never-owned path")
 			}
-			// A path refusal elsewhere means the case broke some other rule,
-			// so it would pass without testing never-owned paths.
+			// Every refusal must be by a path that touches a never-owned
+			// path. A refusal by field, or by any other path, means the case
+			// was refused for another reason, so it would pass without the
+			// provider guarding never-owned paths.
 			for _, r := range resp.GetRefusals() {
-				if r.GetPath() != nil && !slices.ContainsFunc(e.neverOwned, func(n *gnmi.Path) bool { return overlaps(r.GetPath(), n) }) {
+				switch {
+				case r.GetPath() == nil:
+					where := "a field of a resource in the request"
+					if _, ok := refusedField(r.GetField(), c.resources); !ok {
+						where = "no resource in the request"
+					}
+					t.Errorf("refusal by field %q (%s), which names %s: config under a never-owned path must be refused by a path at, under or above it", r.GetField(), r.GetReason(), where)
+				case !slices.ContainsFunc(e.neverOwned, func(n *gnmi.Path) bool { return overlaps(r.GetPath(), n) }):
 					t.Errorf("refusal of %s (%s) is not at, under or above a never-owned path", formatPath(r.GetPath()), r.GetReason())
 				}
 			}
@@ -334,22 +343,48 @@ func samePath(a, b *gnmi.Path) bool {
 
 // checkDeclaration checks Compile against the declaration: valid cases
 // compile with nothing refused, every emitted path is at or under a declared
-// ownable path, every emitted leaf has a change class, and an uncovered
-// case's refusals by name each name a field the request sets outside the
-// coverage.
+// ownable path, every emitted leaf has a change class, every coverage entry
+// is set by some valid case, and an uncovered case's refusals by name each
+// name a field the request sets outside the coverage.
 func checkDeclaration(t tb, e *env) {
 	requireCases(t, e.fixtures.valid, dirValid)
 	if !slices.Contains(e.decl.GetTransports(), providerv1alpha1.TransportGNMI) {
 		t.Errorf("declared transports %q do not include %q", e.decl.GetTransports(), providerv1alpha1.TransportGNMI)
 	}
+	// set holds every spec field, by kind, that the valid cases import to.
+	set := map[string][]string{}
+	imported := 0
 	for _, c := range e.fixtures.valid {
 		t.Run(dirValid+"/"+c.name, func(t tb) {
-			resp := e.compile(t, e.importValid(t, c))
+			res := e.importValid(t, c)
+			for _, r := range res {
+				fields, err := specFields(r)
+				if err != nil {
+					t.Fatalf("%v", err)
+				}
+				set[r.GetKind()] = append(set[r.GetKind()], fields...)
+			}
+			imported++
+			resp := e.compile(t, res)
 			if len(resp.GetRefusals()) > 0 {
 				t.Errorf("Compile refused resources of a valid fixture: %s", refusalsString(resp.GetRefusals()))
 			}
 			for _, msg := range e.declarationErrors(resp.GetPayload()) {
 				t.Errorf("%s", msg)
+			}
+		})
+	}
+	// Every declared coverage entry must be exercised by a valid case, or a
+	// provider could declare a field covered and drop it with no check
+	// failing. Skipped when a valid case failed to import, which its own
+	// subtest reports.
+	if imported == len(e.fixtures.valid) {
+		t.Run("coverage", func(t tb) {
+			for _, entry := range e.decl.GetCoverage() {
+				kind, path, ok := strings.Cut(entry, ".")
+				if !ok || !slices.ContainsFunc(set[kind], func(f string) bool { return within(f, path) }) {
+					t.Errorf("declared coverage entry %q is set by no valid fixture", entry)
+				}
 			}
 		})
 	}

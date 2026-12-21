@@ -62,6 +62,12 @@ const (
 	// BreakChangeClass leaves the interface description out of the
 	// change-class table, though Compile emits it.
 	BreakChangeClass
+	// BreakNeverOwnedFieldRefusal refuses the management interface by a
+	// covered field of it, not by its path, so nothing guards the path.
+	BreakNeverOwnedFieldRefusal
+	// BreakNeverOwnedStrayRefusal refuses the management interface by a
+	// field of a resource the request does not hold.
+	BreakNeverOwnedStrayRefusal
 )
 
 // Provider is the test provider.
@@ -218,9 +224,20 @@ func (p *Provider) Compile(_ context.Context, req *providerv1alpha1.CompileReque
 		slices.Sort(keys)
 		switch res.GetKind() {
 		case "Interface":
-			if name == params.ManagementInterface && p.brk != BreakNeverOwned {
-				refusals = append(refusals, pathRefusal(interfacePath(name), "the management interface is never owned"))
-				continue
+			if name == params.ManagementInterface {
+				switch p.brk {
+				case BreakNeverOwned:
+					// Rendered like any other interface.
+				case BreakNeverOwnedFieldRefusal:
+					refusals = append(refusals, fieldRefusal("Interface", name, "spec.mtu", "not supported"))
+					continue
+				case BreakNeverOwnedStrayRefusal:
+					refusals = append(refusals, fieldRefusal("Interface", "eth7", "spec.mtu", "not supported"))
+					continue
+				default:
+					refusals = append(refusals, pathRefusal(interfacePath(name), "the management interface is never owned"))
+					continue
+				}
 			}
 			for _, k := range keys {
 				v := obj.Spec[k]

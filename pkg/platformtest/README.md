@@ -61,11 +61,11 @@ Each check is a subtest named by a constant (`platformtest.Checks()` lists them)
 |---|---|---|
 | `ImportCompileParity` | `valid` | Each fixture imports with nothing refused. Compiling the imported resources gives replaces that, read as element config, `Normalize` to the same as the fixture and import back to the same resources |
 | `UncoveredFieldRefusal` | `uncovered` | `Compile` renders no payload, and refuses every field outside the coverage by name |
-| `NeverOwnedPathRefusal` | `never-owned`, `valid` | `Compile` refuses each `never-owned` case and renders no payload for it, and each refusal by path is at, under or above a never-owned path. No `valid` case's compiled config is at, under or above a never-owned path |
+| `NeverOwnedPathRefusal` | `never-owned`, `valid` | `Compile` refuses each `never-owned` case and renders no payload for it. Every refusal must be by a path at, under or above a never-owned path, so a refusal by field fails, whatever field or resource it names. No `valid` case's compiled config is at, under or above a never-owned path |
 | `NormalizeIdempotence` | `valid`, `normalize` | `Normalize` of `Normalize` output is unchanged |
 | `Determinism` | `valid`, `uncovered`, `never-owned`, `schema/*` | 32 calls each of `Describe`, and of `Import`, `Compile` and `Normalize` on each `valid` case, give the same bytes, with deterministic proto marshaling. So do 32 calls of `Compile` on each case it refuses |
 | `SchemaRefusal` | `schema/*` | `Compile` renders no payload, and refuses each path the case lists by path |
-| `DeclarationConsistency` | `valid`, `uncovered` | `valid` cases compile with nothing refused. In an `uncovered` case every refusal is by name, and names a field the request sets outside the coverage. A refusal of an ancestor field fails if the resource sets a covered field under it. Every emitted path is at or under a declared ownable path, and every emitted leaf matches a change-class pattern at or above it. The declared transports include `gnmi` |
+| `DeclarationConsistency` | `valid`, `uncovered` | `valid` cases compile with nothing refused. Every declared coverage entry is set by at least one `valid` case, as `Import` reads it, in the subtest `coverage`. In an `uncovered` case every refusal is by name, and names a field the request sets outside the coverage. A refusal of an ancestor field fails if the resource sets a covered field under it. Every emitted path is at or under a declared ownable path, and every emitted leaf matches a change-class pattern at or above it. The declared transports include `gnmi` |
 
 A check with no fixture cases fails, so a provider cannot pass by leaving a directory empty.
 
@@ -108,7 +108,7 @@ A list of updates, as the element holds its config under owned paths. The kit se
 ]
 ```
 
-`valid` cases must be config the provider fully covers: they drive the parity, determinism, never-owned and declaration checks. `normalize` cases add element config for the idempotence check only, such as config in an order or with defaults the element shows.
+`valid` cases must be config the provider fully covers, and together they must set every field the declared coverage lists, so that parity tests each covered field. They drive the parity, determinism, never-owned and declaration checks. `normalize` cases add element config for the idempotence check only, such as config in an order or with defaults the element shows.
 
 ### uncovered and never-owned: typed resources
 

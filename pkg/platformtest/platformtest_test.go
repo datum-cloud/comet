@@ -175,6 +175,7 @@ func TestConformingProviderRunsEveryCheck(t *testing.T) {
 		"SchemaRefusal/router-os/1.0/missing-mandatory/prefix",
 		"SchemaRefusal/router-os/1.0/dangling-reference/interface",
 		"DeclarationConsistency/router-os/1.0/valid/basic",
+		"DeclarationConsistency/router-os/1.0/coverage",
 		"DeclarationConsistency/router-os/1.0/uncovered/speed",
 	}
 	for _, w := range want {
@@ -197,25 +198,57 @@ func TestConformingProviderRunsEveryCheck(t *testing.T) {
 // check it breaks, under that check's name.
 func TestBrokenVariants(t *testing.T) {
 	for _, tc := range []struct {
+		name string
 		brk  testprovider.Break
+		// dir returns the fixture directory; nil means the committed one.
+		dir  func(t *testing.T) string
 		want string
 	}{
-		{testprovider.BreakParity, CheckImportCompileParity},
-		{testprovider.BreakUncovered, CheckUncoveredFieldRefusal},
-		{testprovider.BreakNeverOwned, CheckNeverOwnedPathRefusal},
-		{testprovider.BreakNormalize, CheckNormalizeIdempotence},
-		{testprovider.BreakDeterminism, CheckDeterminism},
-		{testprovider.BreakSchema, CheckSchemaRefusal},
-		{testprovider.BreakChangeClass, CheckDeclarationConsistency},
+		{name: "parity", brk: testprovider.BreakParity, want: CheckImportCompileParity},
+		{name: "uncovered field dropped", brk: testprovider.BreakUncovered, want: CheckUncoveredFieldRefusal},
+		{name: "never-owned path emitted", brk: testprovider.BreakNeverOwned, want: CheckNeverOwnedPathRefusal},
+		{name: "never-owned refused by a covered field", brk: testprovider.BreakNeverOwnedFieldRefusal, want: CheckNeverOwnedPathRefusal},
+		{name: "never-owned refused by a field of an absent resource", brk: testprovider.BreakNeverOwnedStrayRefusal, want: CheckNeverOwnedPathRefusal},
+		{name: "normalize not idempotent", brk: testprovider.BreakNormalize, want: CheckNormalizeIdempotence},
+		{name: "map order", brk: testprovider.BreakDeterminism, want: CheckDeterminism},
+		{name: "out-of-range value accepted", brk: testprovider.BreakSchema, want: CheckSchemaRefusal},
+		{name: "leaf missing from change-class table", brk: testprovider.BreakChangeClass, want: CheckDeclarationConsistency},
+		// The parity break drops descriptions, so fixtures that set none
+		// hide it from parity. The coverage entry they leave unset fails.
+		{name: "covered field dropped and unset by fixtures", brk: testprovider.BreakParity, dir: withoutDescriptions, want: CheckDeclarationConsistency},
+		{name: "fixtures leave a covered field unset", brk: testprovider.Conforming, dir: withoutDescriptions, want: CheckDeclarationConsistency},
 	} {
-		t.Run(tc.want, func(t *testing.T) {
-			log := record(t, bufconnClient(t, testprovider.New(tc.brk)), fixtures, neverOwned())
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fixtures
+			if tc.dir != nil {
+				dir = tc.dir(t)
+			}
+			log := record(t, bufconnClient(t, testprovider.New(tc.brk)), dir, neverOwned())
 			if got := log.failedChecks(); !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("failed checks %q, want only %q; failures:\n%s", got, tc.want, strings.Join(log.failures, "\n"))
 			}
 			t.Logf("failures:\n%s", strings.Join(log.failures, "\n"))
 		})
 	}
+}
+
+// withoutDescriptions copies the fixtures with a valid case that sets no
+// interface description, which the declared coverage includes.
+func withoutDescriptions(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(fixtures)); err != nil {
+		t.Fatal(err)
+	}
+	basic := `[
+  {"path": "/interfaces/interface[name=eth0]", "value": {"name": "eth0", "config": {"name": "eth0", "mtu": 9000}}},
+  {"path": "/interfaces/interface[name=eth1]", "value": {"name": "eth1", "config": {"name": "eth1", "mtu": 1500}}},
+  {"path": "/routes/route[name=default]", "value": {"name": "default", "config": {"name": "default", "prefix": "198.51.100.0/24", "interface": "eth0"}}}
+]`
+	if err := os.WriteFile(filepath.Join(dir, testprovider.Platform, dirValid, "basic.json"), []byte(basic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // TestEmptyFixturesFailEveryCheck checks that a platform with no fixture

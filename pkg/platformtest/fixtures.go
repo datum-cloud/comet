@@ -27,6 +27,7 @@ const (
 	dirNormalize         = "normalize"
 	dirUncovered         = "uncovered"
 	dirNeverOwned        = "never-owned"
+	dirImportRefusal     = "import-refusal"
 	dirSchema            = "schema"
 	fileParameters       = "parameters.json"
 	schemaOutOfRange     = "out-of-range"
@@ -39,12 +40,13 @@ var schemaKinds = []string{schemaOutOfRange, schemaMissingLeaf, schemaDanglingRe
 
 // platformFixtures is everything under one platform's fixture directory.
 type platformFixtures struct {
-	dir        string
-	parameters []byte
-	valid      []elementCase
-	normalize  []elementCase
-	uncovered  []resourceCase
-	neverOwned []resourceCase
+	dir           string
+	parameters    []byte
+	valid         []elementCase
+	normalize     []elementCase
+	uncovered     []resourceCase
+	neverOwned    []resourceCase
+	importRefusal []importRefusalCase
 	// schema holds the cases for each of schemaKinds.
 	schema map[string][]schemaCase
 }
@@ -64,6 +66,20 @@ type schemaCase struct {
 	name      string
 	resources []*providerv1alpha1.Resource
 	refused   []*gnmi.Path
+}
+
+// importRefusalCase is element config and the paths Import must refuse in
+// it.
+type importRefusalCase struct {
+	name    string
+	payload *providerv1alpha1.Payload
+	refused []*gnmi.Path
+}
+
+// importRefusalFile is an import-refusal fixture file.
+type importRefusalFile struct {
+	Config  []elementUpdate `json:"config"`
+	Refused []string        `json:"refused"`
 }
 
 // elementUpdate is one entry of an element fixture file.
@@ -98,6 +114,9 @@ func loadPlatform(dir string) (*platformFixtures, error) {
 		return nil, err
 	}
 	if pf.neverOwned, err = loadCases(filepath.Join(dir, dirNeverOwned), loadResourceCase); err != nil {
+		return nil, err
+	}
+	if pf.importRefusal, err = loadCases(filepath.Join(dir, dirImportRefusal), loadImportRefusal); err != nil {
 		return nil, err
 	}
 	for _, kind := range schemaKinds {
@@ -158,25 +177,58 @@ func loadElement(name string, raw []byte) (elementCase, error) {
 	if err := decodeStrict(raw, &updates); err != nil {
 		return elementCase{}, err
 	}
+	p, err := elementPayload(updates)
+	if err != nil {
+		return elementCase{}, err
+	}
+	return elementCase{name: name, payload: p}, nil
+}
+
+// elementPayload turns element updates into one notification of JSON_IETF
+// updates.
+func elementPayload(updates []elementUpdate) (*providerv1alpha1.Payload, error) {
 	if len(updates) == 0 {
-		return elementCase{}, errors.New("no updates")
+		return nil, errors.New("no updates")
 	}
 	n := &gnmi.Notification{}
 	for i, u := range updates {
 		p, err := ParsePath(u.Path)
 		if err != nil {
-			return elementCase{}, fmt.Errorf("update %d: %w", i, err)
+			return nil, fmt.Errorf("update %d: %w", i, err)
 		}
 		if len(u.Value) == 0 {
-			return elementCase{}, fmt.Errorf("update %d: no value", i)
+			return nil, fmt.Errorf("update %d: no value", i)
 		}
 		v, err := providerv1alpha1.Canonicalize(u.Value)
 		if err != nil {
-			return elementCase{}, fmt.Errorf("update %d: %w", i, err)
+			return nil, fmt.Errorf("update %d: %w", i, err)
 		}
 		n.Update = append(n.Update, &gnmi.Update{Path: p, Val: &gnmi.TypedValue{Value: &gnmi.TypedValue_JsonIetfVal{JsonIetfVal: v}}})
 	}
-	return elementCase{name: name, payload: gnmiPayload(&providerv1alpha1.GNMIPayload{Notifications: []*gnmi.Notification{n}})}, nil
+	return gnmiPayload(&providerv1alpha1.GNMIPayload{Notifications: []*gnmi.Notification{n}}), nil
+}
+
+func loadImportRefusal(name string, raw []byte) (importRefusalCase, error) {
+	var f importRefusalFile
+	if err := decodeStrict(raw, &f); err != nil {
+		return importRefusalCase{}, err
+	}
+	p, err := elementPayload(f.Config)
+	if err != nil {
+		return importRefusalCase{}, fmt.Errorf("config: %w", err)
+	}
+	if len(f.Refused) == 0 {
+		return importRefusalCase{}, errors.New("refused lists no paths")
+	}
+	c := importRefusalCase{name: name, payload: p}
+	for _, s := range f.Refused {
+		rp, err := ParsePath(s)
+		if err != nil {
+			return importRefusalCase{}, err
+		}
+		c.refused = append(c.refused, rp)
+	}
+	return c, nil
 }
 
 func loadResourceCase(name string, raw []byte) (resourceCase, error) {

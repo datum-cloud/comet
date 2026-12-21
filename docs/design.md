@@ -158,15 +158,18 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 | `spec.lifecycle` | Fleet sync | `Active`, `Decommissioning` or `Retired`, Fleet's own values |
 | `spec.failureDomain` | Fleet sync, or a binding | The set of elements that back each other up, such as a ToR pair. A rack by default. Fleet has no pairing field, so a binding sets it where a rack is not the right set |
 | `spec.reach` | The author, on a hand-authored element | `role`, `platformRef`, `gnmi` (addresses, port, TLS server name, CA bundle ref) and `credentialsRef` |
-| `status.resolved` | Controller | The effective `reach` values and the binding they came from |
+| `status.resolved` | Controller | The effective `reach` values and failure domain, and where each came from: the spec, a named binding or a default |
 | `status` | Agent | Observed model, serial, OS version, gNMI capabilities, conditions `Reachable`, `IdentityVerified`, `PlatformSupported` |
 | `status` | Fleet sync | Condition `InventorySynced`, with the time of the last successful read |
 
 **`NetworkElementBinding`** supplies the `reach` fields Fleet does not hold. It shrinks to access settings and credentials as Fleet takes over the inventory facts (see [Inventory](#inventory)). It selects elements by name or by label and carries `role`, `platformRef`, `gnmi`, `credentialsRef` and, where the rack is not the right set, `failureDomain`. The controller resolves each element's effective values into `status.resolved`:
 
 - A value in `spec.reach` wins over a binding.
-- Two bindings that supply the same field for one element are a conflict: `Ready=False`, reason `BindingConflict`.
-- An element with any `reach` field unresolved is `Ready=False` with the missing field named, and nothing is resolved or staged for it.
+- For `failureDomain` a binding wins over `spec.failureDomain`, which holds the rack on an element from Fleet.
+- Each field inside `gnmi` is resolved on its own, so one binding can supply the port and another the addresses.
+- Two bindings that supply the same field for one element are a conflict, even with equal values: `Ready=False`, reason `BindingConflict`, and the field stays unset. A field that `spec.reach` sets cannot conflict.
+- `gnmi.port` defaults to 9339, and `gnmi.tlsServerName` is optional. Every other field is required, the failure domain included.
+- An element with a required field unresolved is `Ready=False`, reason `FieldUnresolved`, with every missing field named. `status.resolved` still shows the fields that did resolve, but no revision is created or staged for the element.
 
 **`Platform`** is the compile target for one network OS family and train. Its spec is immutable, so a change is a new object. The schema is vendor neutral: which vendor a platform is lives only in the private provider and in the `Platform` objects authored in the private deployment repo.
 
@@ -354,6 +357,7 @@ comet ships `platformtest`, the conformance kit every provider must pass:
 - Determinism: the same input gives the same bytes.
 - Schema validation: fixtures with an out-of-range value, a missing mandatory leaf and a dangling reference are each refused by path.
 - Declaration consistency: `Compile` refuses exactly the fields the declared coverage leaves out, emits only declared ownable paths, and every path it emits has a change class.
+- Import refusal: `Import` returns every element leaf it cannot represent as a refused leaf, with its value and a reason, and leaves it out of the typed config.
 
 comet also ships a reference provider that speaks plain OpenConfig to an in-memory fake gNMI target. comet's own tests exercise the agent, journal, recovery and safety checks against those, with no real network OS. Vendor providers run the same kit and the containerlab suite in their private repository's CI.
 

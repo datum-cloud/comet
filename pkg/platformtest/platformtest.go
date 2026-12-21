@@ -50,6 +50,10 @@ const (
 	// leaves out, emits only declared ownable paths, and every leaf it emits
 	// has a change class.
 	CheckDeclarationConsistency = "DeclarationConsistency"
+	// CheckImportRefusal: Import refuses every element leaf it cannot
+	// represent, returning it with its value as a refused leaf, instead of
+	// dropping it.
+	CheckImportRefusal = "ImportRefusal"
 )
 
 // Checks returns the name of every check, in the order [Run] runs them.
@@ -74,6 +78,7 @@ var checks = []check{
 	{CheckDeterminism, checkDeterminism},
 	{CheckSchemaRefusal, checkSchema},
 	{CheckDeclarationConsistency, checkDeclaration},
+	{CheckImportRefusal, checkImportRefusal},
 }
 
 // Run runs every check against the provider client calls.

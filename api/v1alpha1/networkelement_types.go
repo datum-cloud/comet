@@ -56,7 +56,18 @@ const (
 	// ReasonBindingConflict means two NetworkElementBindings supply the same
 	// field for one element.
 	ReasonBindingConflict = "BindingConflict"
+
+	// ReasonFieldUnresolved means neither the element nor a binding supplies
+	// a required field.
+	ReasonFieldUnresolved = "FieldUnresolved"
+
+	// ReasonResolved means every required field is resolved.
+	ReasonResolved = "Resolved"
 )
+
+// DefaultGNMIPort is the gNMI port the controller resolves when neither the
+// element nor a binding supplies one. IANA assigns it to gNMI.
+const DefaultGNMIPort int32 = 9339
 
 // NetworkElementSpec is a network element's identity, placement and reach.
 //
@@ -175,6 +186,51 @@ type ResolvedReach struct {
 	// +optional
 	// +listType=set
 	Bindings []string `json:"bindings,omitempty"`
+
+	// Sources say where each value came from. A field that is unset has no
+	// entry.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=field
+	Sources []ResolvedFieldSource `json:"sources,omitempty"`
+}
+
+// ResolvedSource is the kind of place a resolved value came from.
+//
+// +kubebuilder:validation:Enum=Spec;Binding;Default
+type ResolvedSource string
+
+const (
+	// ResolvedSourceSpec is the element's own spec.
+	ResolvedSourceSpec ResolvedSource = "Spec"
+
+	// ResolvedSourceBinding is a NetworkElementBinding.
+	ResolvedSourceBinding ResolvedSource = "Binding"
+
+	// ResolvedSourceDefault is comet's own default.
+	ResolvedSourceDefault ResolvedSource = "Default"
+)
+
+// ResolvedFieldSource is where one resolved value came from.
+type ResolvedFieldSource struct {
+	// Field is the value's path in status.resolved, such as role or
+	// gnmi.port.
+	//
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	Field string `json:"field"`
+
+	// Source is where the value came from.
+	//
+	// +required
+	Source ResolvedSource `json:"source"`
+
+	// Binding names the NetworkElementBinding that supplied the value, when
+	// source is Binding.
+	//
+	// +optional
+	Binding string `json:"binding,omitempty"`
 }
 
 // ObservedElement is what the agent read from an element over gNMI.

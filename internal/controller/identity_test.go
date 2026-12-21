@@ -1,0 +1,138 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package controller
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"testing"
+
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/testenv"
+)
+
+const (
+	// testNamespace is the installation namespace.
+	testNamespace = "comet-system"
+
+	// stranger is a ServiceAccount that is no writer.
+	stranger = "stranger"
+)
+
+// testConfig names each writer's identity as the ServiceAccount of the same
+// name in testNamespace.
+func testConfig() *Config {
+	c := &Config{
+		InstallationNamespace: testNamespace,
+		WriterIdentities:      map[string]string{},
+		NamespaceController:   "system:serviceaccount:kube-system:namespace-controller",
+		GarbageCollector:      "system:serviceaccount:kube-system:generic-garbage-collector",
+	}
+	for _, writer := range slices.Concat(requiredWriters, optionalWriters) {
+		c.WriterIdentities[writer] = testUsername(writer)
+	}
+
+	return c
+}
+
+func testUsername(name string) string {
+	return "system:serviceaccount:" + testNamespace + ":" + name
+}
+
+// identities are clients that authenticate as each writer, and as stranger.
+type identities struct {
+	configs map[string]*rest.Config
+	clients map[string]client.Client
+}
+
+// newIdentities creates testNamespace and a ServiceAccount per identity. RBAC
+// allows each of them everything, so only admission can refuse a write.
+func newIdentities(t *testing.T, env *testenv.Env) *identities {
+	t.Helper()
+	create := func(obj client.Object) {
+		if err := env.Client.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace}})
+	create(&rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-identities"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "system:serviceaccounts"}},
+	})
+	ids := &identities{configs: map[string]*rest.Config{}, clients: map[string]client.Client{}}
+	for _, name := range slices.Concat(requiredWriters, optionalWriters, []string{stranger}) {
+		account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}
+		create(account)
+		token := &authenticationv1.TokenRequest{}
+		if err := env.Client.SubResource("token").Create(t.Context(), account, token); err != nil {
+			t.Fatal(err)
+		}
+		cfg := rest.AnonymousClientConfig(env.Config)
+		cfg.BearerToken = token.Status.Token
+		cfg.QPS = -1
+		ids.configs[name] = cfg
+		ids.clients[name] = newClient(t, env, cfg)
+	}
+
+	return ids
+}
+
+func newClient(t *testing.T, env *testenv.Env, cfg *rest.Config) client.Client {
+	t.Helper()
+	c, err := client.New(cfg, client.Options{Scheme: env.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c
+}
+
+// deleteAll deletes every comet object in testNamespace, each as its writer.
+func (ids *identities) deleteAll(ctx context.Context) error {
+	for _, kind := range slices.Sorted(maps.Keys(writersByKind)) {
+		for _, writer := range writersByKind[kind].object {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(cometv1alpha1.GroupVersion.WithKind(kind))
+			err := ids.clients[writer].DeleteAllOf(ctx, obj, client.InNamespace(testNamespace), client.MatchingLabels{cometv1alpha1.ManagedByLabel: writer})
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// authoringClient labels every object it creates as the deployment repo's,
+// unless the object names another writer.
+type authoringClient struct{ client.Client }
+
+func (c authoringClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	setWriter(obj, deploymentRepo)
+
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+// setWriter labels obj as writer's, unless it has a writer.
+func setWriter(obj client.Object, writer string) {
+	labels := maps.Clone(obj.GetLabels())
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	if _, ok := labels[cometv1alpha1.ManagedByLabel]; !ok {
+		labels[cometv1alpha1.ManagedByLabel] = writer
+	}
+	obj.SetLabels(labels)
+}

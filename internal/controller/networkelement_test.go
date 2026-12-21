@@ -18,7 +18,7 @@ import (
 )
 
 // TestNetworkElementReconciler runs comet-controller's reconcilers, as Setup
-// registers them, against one API server. Each case uses its own namespace.
+// registers them, against one API server.
 func TestNetworkElementReconciler(t *testing.T) {
 	env := startController(t)
 
@@ -194,7 +194,7 @@ func testLabelAdded(t *testing.T, f *fixture) {
 	f.waitReady(t, cometv1alpha1.ReasonFieldUnresolved, "role")
 
 	patch := client.MergeFrom(e.DeepCopy())
-	e.Labels = map[string]string{"role": "tor"}
+	e.Labels["role"] = "tor"
 	if err := f.Patch(t.Context(), e, patch); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func testForeignCondition(t *testing.T, f *fixture) {
 		Type: cometv1alpha1.NetworkElementReachable, Status: metav1.ConditionTrue, Reason: "SessionUp", Message: "written by the agent",
 	})
 	e.Status.Observed = &cometv1alpha1.ObservedElement{Serial: "SN0001"}
-	if err := f.Status().Patch(t.Context(), e, patch); err != nil {
+	if err := f.agent.Status().Patch(t.Context(), e, patch); err != nil {
 		t.Fatal(err)
 	}
 	want := *meta.FindStatusCondition(e.Status.Conditions, cometv1alpha1.NetworkElementReachable)

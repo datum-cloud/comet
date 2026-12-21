@@ -12,8 +12,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Setup registers every comet-controller reconciler and webhook with mgr.
-func Setup(mgr ctrl.Manager) error {
+// Setup registers every comet-controller reconciler and webhook with mgr. It
+// fails if cfg does not name the installation's writers.
+func Setup(mgr ctrl.Manager, cfg *Config) error {
+	if err := cfg.validate(); err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
 	if err := (&networkElementReconciler{client: mgr.GetClient()}).setup(mgr); err != nil {
 		return fmt.Errorf("network element reconciler: %w", err)
 	}
@@ -23,7 +27,7 @@ func Setup(mgr ctrl.Manager) error {
 	if err := setupCoverage(mgr); err != nil {
 		return err
 	}
-	if err := setupWebhooks(mgr); err != nil {
+	if err := setupWebhooks(mgr, cfg); err != nil {
 		return err
 	}
 

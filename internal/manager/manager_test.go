@@ -144,6 +144,23 @@ current-context: test
 	}
 }
 
+// A component's own flags are parsed next to the manager's, and need no check.
+func TestRunWithFlagsUnchecked(t *testing.T) {
+	isolateKubeconfig(t)
+	var site string
+	bind := func(fs *flag.FlagSet) { fs.StringVar(&site, "site", "", "The site.") }
+	var stdout, stderr bytes.Buffer
+	if code := RunWithFlags("comet-test", "v1.2.3", []string{"--site=site-a", "--version"}, &stdout, &stderr, Flags{Add: bind}); code != 0 {
+		t.Errorf("exit code = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	if site != "site-a" {
+		t.Errorf("site = %q, want site-a", site)
+	}
+	if code := Run("comet-test", "v1.2.3", []string{"--site=site-a", "--version"}, &stdout, &stderr); code != 2 {
+		t.Errorf("exit code without the flag = %d, want 2", code)
+	}
+}
+
 // isolateKubeconfig points every kubeconfig source the manager reads at
 // nothing, so a test can never reach a developer's cluster: KUBECONFIG names
 // a missing file, HOME is empty, and the in-cluster variables are unset.

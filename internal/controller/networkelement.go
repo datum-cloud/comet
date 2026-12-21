@@ -22,15 +22,6 @@ import (
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=networkelements;networkelementbindings,verbs=get;list;watch
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=networkelements/status,verbs=get;patch
 
-// Setup registers every comet-controller reconciler with mgr.
-func Setup(mgr ctrl.Manager) error {
-	if err := (&networkElementReconciler{client: mgr.GetClient()}).setup(mgr); err != nil {
-		return fmt.Errorf("network element reconciler: %w", err)
-	}
-
-	return nil
-}
-
 // networkElementReconciler resolves each NetworkElement's effective reach from
 // its spec and the bindings that select it. In the element's status it writes
 // only resolved, observedGeneration and the Ready condition.
@@ -84,15 +75,7 @@ func (r *networkElementReconciler) Reconcile(ctx context.Context, req reconcile.
 		return reconcile.Result{}, nil
 	}
 
-	// A merge patch replaces the whole condition list, and the agent and the
-	// Fleet sync write conditions of their own. The lock makes a patch from a
-	// stale read fail, and be retried, instead of undoing theirs.
-	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
-	if err := r.client.Status().Patch(ctx, &element, patch); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
-	}
-
-	return reconcile.Result{}, nil
+	return reconcile.Result{}, patchStatus(ctx, r.client, before, &element)
 }
 
 // selectedElements maps a binding to the elements it selects.

@@ -173,9 +173,10 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 | `provider` | Name of the provider Service that serves this platform, an opaque string |
 | `semanticsVersion` | The provider semantics version this platform pins. The agent refuses a provider that reports a different one |
 | `parameters` | Provider-specific defaults (MTU, LACP rate, BFD profile), opaque to the core and validated by the provider at staging |
-| `ownedPaths` | The paths this platform's revisions replace. A subset of what the provider declares it can own |
-| `neverOwnedPaths` | Paths the provider must not emit and the agent refuses to `Set`, whatever a provider returns |
+| `ownedPaths` | The paths this platform's revisions replace. A subset of what the provider declares it can own, or the platform is not ready |
+| `neverOwnedPaths` | Paths the provider must not emit and the agent refuses to `Set`, whatever a provider returns. Admission refuses a `Platform` with an owned path that conflicts with one (see [Owned and never-owned paths](#owned-and-never-owned-paths)) |
 | `status.declaration` | The provider's published declaration: coverage, ownable paths, change-class and health tables |
+| `status.conditions` | `Ready`, set by the controller from the declaration (see [Platform readiness](#platform-readiness)) |
 | `commitConfirmed` | Whether this train honors the gNMI commit-confirmed extension. Default false, set only after a lab test proves it |
 
 ### Inventory
@@ -309,9 +310,49 @@ It has four calls. Everything else a provider knows is declared as data in `Desc
 
 **Coverage is visible before staging.** The agent publishes each provider's declaration to `Platform.status`. From there:
 
-- Admission refuses an intent object that sets a field the element's platform does not cover.
-- Admission refuses a `Platform` whose `ownedPaths` are not a subset of the provider's ownable paths, or that overlap `neverOwnedPaths`.
-- Until a declaration has been published, a `Platform` is `Ready=False` and nothing is resolved for its elements.
+- A `Platform` is `Ready=False` until its declaration matches it, and no revision is created for its elements until then (see [Platform readiness](#platform-readiness)).
+- Admission refuses an intent object that sets a field the element's platform does not cover. It checks a create, and an update that changes `spec`, once the element and its platform are both ready.
+- Every intent object has a `Covered` condition, which the controller re-evaluates when the platform's declaration changes and when the element moves to another platform (see [Coverage of intent](#coverage-of-intent)).
+
+Admission cannot check a `Platform` against the declaration, because the declaration is published to the status of a `Platform` that already exists. So it refuses only what the spec alone shows to be wrong: a path that does not parse, and an owned path that conflicts with a never-owned one.
+
+#### Platform readiness
+
+The controller sets `Ready` on each `Platform`:
+
+| `Ready` | Reason | Meaning |
+|---|---|---|
+| `False` | `DeclarationMissing` | The agent has not published a declaration |
+| `False` | `SemanticsVersionMismatch` | The declaration's semantics version is not the one the platform pins |
+| `False` | `PathsNotOwnable` | The message names every owned path that is not at or under an ownable path |
+| `True` | `DeclarationMatches` | None of the above |
+
+#### Coverage of intent
+
+The controller sets `Covered` on each intent object:
+
+| `Covered` | Reason | Meaning |
+|---|---|---|
+| `Unknown` | `ElementNotFound`, `PlatformUnresolved`, `PlatformNotFound` or `PlatformNotReady` | The element has no ready platform to check against yet |
+| `False` | `NotCovered` | The message names each uncovered field as `<field>: not covered by <platform>` |
+| `True` | `Covered` | The platform covers every field the object sets |
+
+- `Covered` needs a ready platform, not a ready element. Admission needs both. So intent for an element that is not ready for another reason, such as missing credentials, is admitted and shows `Covered=False` if it sets an uncovered field.
+- Intent admitted before its platform was ready is checked when the platform becomes ready. It stays stored and shows `Covered=False`.
+- An update that leaves `spec` unchanged is always admitted, so labels and finalizers can change on an object whose platform no longer covers it.
+- `spec.networkElementRef` is not part of coverage, because no provider renders it. A field the API server fills in with a default counts as set.
+
+#### Owned and never-owned paths
+
+An owned path is replaced as a whole. It conflicts with a never-owned path when the two can name the same node, unless the never-owned path excludes whole entries from a list the owned path names with `*`:
+
+| Owned | Never-owned | Result |
+|---|---|---|
+| `interface[name=*]` | `interface[name=mgmt0]` | Accepted. Every interface but `mgmt0` is owned |
+| `interface[name=*]/config` | `interface[name=mgmt0]` | Accepted. It excludes that entry |
+| `interface[name=*]` | `interface[name=mgmt0]/config` | Refused. The never-owned path is deeper, so replacing the entry would erase it |
+| `interface[name=eth0]` | `interface[name=*]/state` | Refused. Replacing `eth0` would erase its state |
+| `interface` with no key | `interface[name=mgmt0]` | Refused. The owned path names the whole list, and replacing that would erase `mgmt0` |
 
 **Schema validation at staging.** `Compile` validates what it renders against the platform's YANG models before returning it, so a bad value is caught when a revision is staged, before any release, and not when the element rejects the `Set`. A failure is a refusal by path with the schema's reason. It covers types, ranges, enumerations, patterns, mandatory leaves and references to objects that do not exist.
 

@@ -1,0 +1,54 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: comet
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-comet-datumapis-com-v1alpha1-intent
+  failurePolicy: Fail
+  name: intent.comet.datumapis.com
+  rules:
+  - apiGroups:
+    - comet.datumapis.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - interfaces
+    - vlans
+    - bgpinstances
+    - bgpneighbors
+    - bgppeergroups
+    - policydefinitions
+    - prefixsets
+    - communitysets
+    - bgpnetworks
+    - staticroutes
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-comet-datumapis-com-v1alpha1-platform
+  failurePolicy: Fail
+  name: platform.comet.datumapis.com
+  rules:
+  - apiGroups:
+    - comet.datumapis.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - platforms
+  sideEffects: None

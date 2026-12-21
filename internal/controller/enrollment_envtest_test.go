@@ -146,10 +146,9 @@ func (f *fixture) waitDeployment(t *testing.T, what string, match func(*cometv1a
 	return &d
 }
 
-func (f *fixture) waitCandidate(t *testing.T, name string) *cometv1alpha1.ConfigDeployment {
+func (f *fixture) waitCandidate(t *testing.T, name string) {
 	t.Helper()
-
-	return f.waitDeployment(t, "candidate "+name, func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) == name })
+	f.waitDeployment(t, "candidate "+name, func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) == name })
 }
 
 // stage reports name as staged, as the agent does.

@@ -14,7 +14,9 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
@@ -24,8 +26,16 @@ import (
 // permissions.
 func TestEmergencyDeletes(t *testing.T) {
 	env := startController(t)
+	admin, err := env.Environment.AddUser(envtest.User{Name: "cluster-admin", Groups: []string{"system:masters"}}, &rest.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl, err := admin.Kubectl()
+	if err != nil {
+		t.Fatal(err)
+	}
 	kubectl := func(args ...string) error {
-		_, stderr, err := env.Environment.ControlPlane.KubeCtl().Run(args...)
+		_, stderr, err := ctl.Run(args...)
 		if err == nil {
 			return nil
 		}
@@ -74,7 +84,7 @@ func TestEmergencyDeletes(t *testing.T) {
 			eventually(t, func() error {
 				err := kubectl(append([]string{as, "--dry-run=server"}, remove...)...)
 				if err == nil || !strings.Contains(err.Error(), "forbidden: User") {
-					return fmt.Errorf("delete as %s alone = %v, want it forbidden by RBAC", tc.writer, err)
+					return fmt.Errorf("delete as %s alone = %w, want it forbidden by RBAC", tc.writer, err)
 				}
 
 				return nil

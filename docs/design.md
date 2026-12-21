@@ -163,7 +163,7 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 | `status.resolved` | Controller | The effective `reach` values and failure domain, and where each came from: the spec, a named binding or a default |
 | `status.currentRevisionRef` | Controller | The name and digest of the `ConfigRevision` the element's intent resolves to (see [Resolving intent](#resolving-intent)) |
 | `status` | Controller | Conditions `Ready` and `IntentResolved` |
-| `status` | Agent | Observed model, serial, OS version, gNMI capabilities, conditions `Reachable`, `IdentityVerified`, `PlatformSupported` |
+| `status` | Agent | Observed model, serial, OS version, gNMI capabilities, conditions `Reachable`, `IdentityVerified`, `OutOfBandManagement` (see [Ownership of element config](#ownership-of-element-config)) and `PlatformSupported` |
 | `status` | Fleet sync | Condition `InventorySynced`, with the time of the last successful read |
 
 **`NetworkElementBinding`** supplies the `reach` fields Fleet does not hold. It shrinks to access settings and credentials as Fleet takes over the inventory facts (see [Inventory](#inventory)). It selects elements by name or by label and carries `role`, `platformRef`, `gnmi`, `credentialsRef` and, where the rack is not the right set, `failureDomain`. The controller resolves each element's effective values into `status.resolved`:
@@ -179,12 +179,13 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 
 | Field | Meaning |
 |---|---|
-| `provider` | Name of the provider Service that serves this platform, an opaque string |
+| `provider` | Name of the provider Service that serves this platform (see [Running providers](#running-providers)) |
+| `providerPlatform` | The platform name in the provider's declaration, an opaque string. One provider can declare several platforms |
 | `semanticsVersion` | The provider semantics version this platform pins. The agent refuses a provider that reports a different one |
 | `parameters` | Provider-specific defaults (MTU, LACP rate, BFD profile), opaque to the core and validated by the provider at staging |
 | `ownedPaths` | The paths this platform's revisions replace. A subset of what the provider declares it can own, or the platform is not ready |
 | `neverOwnedPaths` | Paths the provider must not emit and the agent refuses to `Set`, whatever a provider returns. Admission refuses a `Platform` with an owned path that conflicts with one (see [Owned and never-owned paths](#owned-and-never-owned-paths)) |
-| `status.declaration` | The provider's published declaration: coverage, ownable paths, change-class and health tables |
+| `status.declaration` | The provider's declaration of `providerPlatform`, published by the agent: coverage, ownable paths and change classes, and under `details` the rest, such as the OS trains and the health table, as canonical JSON of the contract's `Declaration` message |
 | `status.conditions` | `Ready`, set by the controller from the declaration (see [Platform readiness](#platform-readiness)) |
 | `commitConfirmed` | Whether this train honors the gNMI commit-confirmed extension. Default false, set only after a lab test proves it |
 
@@ -424,11 +425,16 @@ A faulty or compromised provider can propose a wrong `SetRequest`. It cannot rea
 
 - **In a cluster:** each provider is its own Deployment (`comet-provider-<name>`, 2 replicas, stateless) behind a ClusterIP Service the agent calls over mTLS. It is a separate pod, not an agent sidecar, so its NetworkPolicy can deny all egress and its ServiceAccount can have no RBAC. A sidecar would share the agent's network namespace and its element reach.
 - **Images** come from a private registry and are pinned by digest in the deployment repo.
-- **Version check:** the agent compares the provider's reported semantics version with the `Platform` before using it.
-- **A provider that is down** only stalls staging and activation. Committed element config is unaffected.
+- **Address:** the agent connects to `<spec.provider>.comet-system.svc` on port 9443, or on the port in its `--provider-port` flag, which holds for every provider. So the Service must use that port, its name must be a single DNS label, and the provider's serving certificate must carry that DNS name. The agent's client certificate, its key and the providers' CA are files named by `--provider-tls-cert`, `--provider-tls-key` and `--provider-ca`. The agent reads them again for each connection.
+- **Declarations:** the agent calls `Describe` on every new connection and publishes the declaration each `Platform` names.
+- **Version check:** the agent compares the provider's reported semantics version with the `Platform` before using it. It publishes no declaration of another version.
+- **What is not published:** a declaration of another semantics version, one the provider does not make or makes twice, and one over 512 KiB. A declaration published earlier is withdrawn then, so the `Platform` is `Ready=False` with reason `DeclarationMissing`. The agent logs the `Platform`, the provider and the reason.
+- **A provider that is down** only stalls staging and activation. Committed element config is unaffected, and its published declarations stay.
 - **On a workstation:** the CLI starts a provider binary as a local subprocess over a Unix socket, named in the CLI's configuration.
 
 **After an OS upgrade.** Upgrading an element's OS is out of scope. comet's only part is what it does when an element reports an OS train its `Platform` does not cover: the agent sets `PlatformSupported=False`, stages and applies nothing, and leaves the element's config alone. Pointing the element at the `Platform` for its new train is a normal reviewed change in the deployment repo, made as part of the upgrade.
+
+An element's OS version must equal one of the OS trains in the declaration. The element's model and gNMI capabilities are declared but not checked yet.
 
 **Upgrading a provider.** A change to rendered output is a new semantics version and therefore a new `Platform` object and new revisions for its elements. Those revisions go through staging and release like any change, and are expected to stage as `NoChange` when only the provider's internals changed.
 
@@ -511,6 +517,16 @@ Reloading an element's baseline config reverts its owned subtrees. comet treats 
 - **Out-of-band management.** A dedicated management interface in its own management network instance (VRF), both never owned, carrying the agent's gNMI session. Elements reachable only in band, through the default network instance, are not supported.
 
 **The agent verifies out-of-band management before enrollment.** At the `Baseline` stage the agent reads the element's interface and network-instance state over gNMI and checks that the address its session connects to is on an interface under `neverOwnedPaths`, in a network instance other than `default`. Until it passes, the element is `Ready=False` with reason `InBandManagement`, and no deployment can leave `Baseline`. The agent repeats the check before every activation, so a baseline that later moves management in band stops activations.
+
+The agent writes the result to the element's `OutOfBandManagement` condition, and the controller derives `Ready` from it. The check is strict:
+
+- It looks for the IP address the connection reached, on every subinterface, IPv4 and IPv6. Every interface that holds the address must pass.
+- A `Platform` without `neverOwnedPaths` fails, and so does an interface the element reports in no network instance.
+- A network instance whose OpenConfig type is `DEFAULT_INSTANCE` counts as the default one, whatever its name.
+
+The agent runs the check once for each session, because a change of the management address ends the session. A failed read is retried. At most 16 elements are checked at once, for at most 30 seconds each, so a slow element does not hold up the others.
+
+`OutOfBandManagement` is `Unknown` while there is no session, and a missing or unknown result counts as not passed. `Ready` has the reason `InBandManagement` in every case, and its message tells an element that failed the check from one that was not checked. So an outage pauses new revisions for the element. It does not withdraw the current one: `status.currentRevisionRef` keeps its value.
 ## Activation
 
 ```mermaid
@@ -711,7 +727,7 @@ One installation per cluster that can reach a site's element management network.
 | Workload | Shape | Access |
 |---|---|---|
 | `comet-controller` | Deployment, 2 replicas, leader-elected | No element credentials or network access. Reads intent, elements and enrollments, writes revisions, deployment specs, resolved bindings, enrollment status and release status |
-| `comet-agent` | Deployment, 2 replicas, leader-elected, one active | Runs only on nodes that reach the management network. Egress only to the management prefixes on the gNMI port and to provider Services. Reads revisions, deployment specs and its credential Secrets. Writes element status, deployment status and journals |
+| `comet-agent` | Deployment, 2 replicas, leader-elected, one active | Runs only on nodes that reach the management network. Egress only to the management prefixes on the gNMI port and to provider Services. Reads revisions, deployment specs and its credential Secrets. Writes element status, the declaration in `Platform` status, deployment status and journals |
 | `comet-provider-<name>` | Deployment, 2 replicas, stateless | From the private repository, pinned by digest. No RBAC, no Secrets, all egress denied. Only the agent may connect |
 | `comet-inventory-fleet` | Deployment, 2 replicas, leader-elected, optional. Runs once, centrally, not in site clusters | Reads Fleet's inventory kinds. Writes `NetworkElement` to each site cluster with a per-cluster credential limited as described under [Security](#security) |
 | `comet-galactic` | Deployment, 2 replicas, leader-elected, optional | Reads Galactic's fabric kinds. Writes the `BGPNeighbor` and `BGPPeerGroup` objects it manages |

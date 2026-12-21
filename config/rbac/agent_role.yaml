@@ -8,6 +8,7 @@ rules:
   - comet.datumapis.com
   resources:
   - networkelements
+  - platforms
   verbs:
   - get
   - list
@@ -16,6 +17,7 @@ rules:
   - comet.datumapis.com
   resources:
   - networkelements/status
+  - platforms/status
   verbs:
   - get
   - patch

@@ -4,7 +4,8 @@
 
 // Command comet-agent holds the element sessions for a site: it stages,
 // applies, watches, commits and recovers element configuration.
-// So far it only holds the sessions and reports each element's identity.
+// So far it holds the sessions, reports each element's identity and whether it
+// is managed out of band, and publishes the platform providers' declarations.
 package main
 
 import (

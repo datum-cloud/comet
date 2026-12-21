@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -70,12 +71,38 @@ func (r *networkElementReconciler) Reconcile(ctx context.Context, req reconcile.
 	before := element.DeepCopy()
 	element.Status.Resolved = res.resolved
 	element.Status.ObservedGeneration = element.Generation
-	meta.SetStatusCondition(&element.Status.Conditions, res.readyCondition(element.Generation))
+	meta.SetStatusCondition(&element.Status.Conditions, needsOutOfBand(res.readyCondition(element.Generation), element.Status.Conditions))
 	if equality.Semantic.DeepEqual(before.Status, element.Status) {
 		return reconcile.Result{}, nil
 	}
 
 	return reconcile.Result{}, patchStatus(ctx, r.client, before, &element)
+}
+
+// needsOutOfBand returns ready, or a false condition when ready is true but
+// the agent has not found the element to be managed out of band. A condition
+// the agent has not written counts as not passed. The message tells an element
+// that failed the check from one that was not checked, such as one without a
+// session.
+func needsOutOfBand(ready metav1.Condition, conditions []metav1.Condition) metav1.Condition {
+	if ready.Status != metav1.ConditionTrue {
+		return ready
+	}
+	check := meta.FindStatusCondition(conditions, cometv1alpha1.NetworkElementOutOfBandManagement)
+	switch {
+	case check == nil:
+		ready.Message = "out-of-band management has not been checked: the agent has not reported on the element"
+	case check.Status == metav1.ConditionTrue:
+		return ready
+	case check.Status == metav1.ConditionFalse:
+		ready.Message = "the element is not managed out of band: " + check.Message
+	default:
+		ready.Message = "out-of-band management has not been checked: " + check.Message
+	}
+	ready.Status = metav1.ConditionFalse
+	ready.Reason = cometv1alpha1.ReasonInBandManagement
+
+	return ready
 }
 
 // selectedElements maps a binding to the elements it selects.

@@ -26,6 +26,7 @@ func testPlatform(name string) *cometv1alpha1.Platform {
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: cometv1alpha1.PlatformSpec{
 			Provider:         "comet-provider-router-os",
+			ProviderPlatform: "router-os",
 			SemanticsVersion: "1.0.0",
 			OwnedPaths:       []string{"/interfaces/interface[name=*]"},
 			NeverOwnedPaths:  []string{"/interfaces/interface[name=mgmt0]"},

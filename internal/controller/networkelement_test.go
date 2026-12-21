@@ -30,6 +30,7 @@ func TestNetworkElementReconciler(t *testing.T) {
 		"an element that gains a label":             testLabelAdded,
 		"another writer's condition is kept":        testForeignCondition,
 		"an invalid selector stops only itself":     testInvalidSelector,
+		"not ready until managed out of band":       testOutOfBand,
 	} {
 		t.Run(name, func(t *testing.T) {
 			test(t, newFixture(t, env))
@@ -37,8 +38,36 @@ func TestNetworkElementReconciler(t *testing.T) {
 	}
 }
 
-// element creates an element that sets every field, changed by mutate.
+// element creates an element that sets every field, changed by mutate, and
+// that the agent has found to be managed out of band.
 func (f *fixture) element(t *testing.T, mutate func(*cometv1alpha1.NetworkElement)) *cometv1alpha1.NetworkElement {
+	t.Helper()
+	e := f.uncheckedElement(t, mutate)
+	f.setOutOfBand(t, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
+
+	return e
+}
+
+// setOutOfBand writes the OutOfBandManagement condition as the agent does.
+func (f *fixture) setOutOfBand(t *testing.T, status metav1.ConditionStatus, reason, message string) {
+	t.Helper()
+	eventually(t, func() error {
+		var e cometv1alpha1.NetworkElement
+		if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: "element-1"}, &e); err != nil {
+			return err
+		}
+		before := e.DeepCopy()
+		meta.SetStatusCondition(&e.Status.Conditions, metav1.Condition{
+			Type: cometv1alpha1.NetworkElementOutOfBandManagement, Status: status, Reason: reason, Message: message,
+			ObservedGeneration: e.Generation,
+		})
+
+		return f.agent.Status().Patch(t.Context(), &e, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	})
+}
+
+// uncheckedElement is element without a word from the agent.
+func (f *fixture) uncheckedElement(t *testing.T, mutate func(*cometv1alpha1.NetworkElement)) *cometv1alpha1.NetworkElement {
 	t.Helper()
 	reach := fullReach()
 	e := &cometv1alpha1.NetworkElement{
@@ -99,6 +128,52 @@ func (f *fixture) wait(t *testing.T, e *cometv1alpha1.NetworkElement, done func(
 			t.Fatalf("timed out; status is %+v", e.Status)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func testOutOfBand(t *testing.T, f *fixture) {
+	f.uncheckedElement(t, func(*cometv1alpha1.NetworkElement) {})
+	f.waitReady(t, cometv1alpha1.ReasonInBandManagement, "has not been checked: the agent has not reported")
+	f.setOutOfBand(t, metav1.ConditionFalse, cometv1alpha1.ReasonInBandManagement, "on interface eth1")
+	f.waitReady(t, cometv1alpha1.ReasonInBandManagement, "is not managed out of band: on interface eth1")
+	f.setOutOfBand(t, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
+	f.waitReady(t, cometv1alpha1.ReasonResolved)
+	f.setOutOfBand(t, metav1.ConditionUnknown, cometv1alpha1.ReasonNoSession, "no session")
+	f.waitReady(t, cometv1alpha1.ReasonInBandManagement, "has not been checked: no session")
+}
+
+func TestReadyNeedsOutOfBand(t *testing.T) {
+	resolved := metav1.Condition{Type: cometv1alpha1.NetworkElementReady, Status: metav1.ConditionTrue, Reason: cometv1alpha1.ReasonResolved, Message: "resolved", ObservedGeneration: 3}
+	conflict := metav1.Condition{Type: cometv1alpha1.NetworkElementReady, Status: metav1.ConditionFalse, Reason: cometv1alpha1.ReasonBindingConflict, Message: "conflict", ObservedGeneration: 3}
+	check := func(status metav1.ConditionStatus, message string) []metav1.Condition {
+		return []metav1.Condition{
+			{Type: cometv1alpha1.NetworkElementReachable, Status: metav1.ConditionTrue},
+			{Type: cometv1alpha1.NetworkElementOutOfBandManagement, Status: status, Message: message},
+		}
+	}
+	for name, tc := range map[string]struct {
+		ready       metav1.Condition
+		conditions  []metav1.Condition
+		wantReason  string
+		wantMessage string
+	}{
+		"missing": {resolved, nil, cometv1alpha1.ReasonInBandManagement, "out-of-band management has not been checked: the agent has not reported on the element"},
+		"unknown": {resolved, check(metav1.ConditionUnknown, "no session"), cometv1alpha1.ReasonInBandManagement, "out-of-band management has not been checked: no session"},
+		"false":   {resolved, check(metav1.ConditionFalse, "on interface eth1"), cometv1alpha1.ReasonInBandManagement, "the element is not managed out of band: on interface eth1"},
+		"true":    {resolved, check(metav1.ConditionTrue, "passed"), cometv1alpha1.ReasonResolved, "resolved"},
+		"a binding problem comes first": {
+			conflict, check(metav1.ConditionFalse, "on interface eth1"), cometv1alpha1.ReasonBindingConflict, "conflict",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := needsOutOfBand(tc.ready, tc.conditions)
+			if got.Reason != tc.wantReason || got.Message != tc.wantMessage || got.ObservedGeneration != 3 {
+				t.Errorf("Ready = %+v, want reason %s and message %q", got, tc.wantReason, tc.wantMessage)
+			}
+			if (got.Status == metav1.ConditionTrue) != (tc.wantReason == cometv1alpha1.ReasonResolved) {
+				t.Errorf("Ready status = %s with reason %s", got.Status, got.Reason)
+			}
+		})
 	}
 }
 

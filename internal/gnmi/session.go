@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
@@ -113,6 +114,7 @@ func (c *Config) receiveLimit() int {
 type Session struct {
 	cfg     Config
 	address string
+	remote  netip.Addr
 	conn    *grpc.ClientConn
 	client  gpb.GNMIClient
 	caps    *gpb.CapabilityResponse
@@ -194,6 +196,9 @@ func open(ctx context.Context, cfg Config, host, address string) (*Session, erro
 	}
 
 	s := &Session{cfg: cfg, address: address, conn: conn, client: gpb.NewGNMIClient(conn), done: make(chan struct{})}
+	if tcp, ok := raw.RemoteAddr().(*net.TCPAddr); ok {
+		s.remote = plainAddr(tcp.AddrPort().Addr())
+	}
 	if err := s.handshake(ctx, watch.failure); err != nil {
 		_ = conn.Close()
 		_ = raw.Close()
@@ -260,8 +265,16 @@ func (s *Session) end(err error) {
 // publish them.
 func (s *Session) Client() gpb.GNMIClient { return s.client }
 
-// Address returns the host:port the session is connected to.
+// Address returns the host:port the session is connected to, as it was dialed.
 func (s *Session) Address() string { return s.address }
+
+// RemoteAddr returns the IP address the session is connected to, also when it
+// was dialed by host name.
+func (s *Session) RemoteAddr() netip.Addr { return s.remote }
+
+// Redact prepares text the element supplied for a status or a log: it takes
+// the session's username and password out and bounds the rest.
+func (s *Session) Redact(text string) string { return s.cfg.scrub(text) }
 
 // Versions returns the gNMI version and the encodings, each once, that the
 // element reported when the session opened.

@@ -479,14 +479,24 @@ type stubServer struct {
 	gpb.UnimplementedGNMIServer
 	capabilities error
 	get          func(path string) (*gpb.GetResponse, error)
+	// typed replaces get for a test that tells config from state.
+	typed     func(dataType gpb.GetRequest_DataType, path string) (*gpb.GetResponse, error)
+	subscribe func(gpb.GNMI_SubscribeServer) error
 }
+
+func (s *stubServer) Subscribe(stream gpb.GNMI_SubscribeServer) error { return s.subscribe(stream) }
 
 func (s *stubServer) Capabilities(context.Context, *gpb.CapabilityRequest) (*gpb.CapabilityResponse, error) {
 	return &gpb.CapabilityResponse{SupportedEncodings: []gpb.Encoding{gpb.Encoding_JSON}}, s.capabilities
 }
 
 func (s *stubServer) Get(_ context.Context, req *gpb.GetRequest) (*gpb.GetResponse, error) {
-	return s.get(req.GetPath()[0].GetElem()[0].GetName())
+	name := req.GetPath()[0].GetElem()[0].GetName()
+	if s.typed != nil {
+		return s.typed(req.GetType(), name)
+	}
+
+	return s.get(name)
 }
 
 // startStub serves stub with a certificate for names, and returns the config

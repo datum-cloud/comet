@@ -35,6 +35,67 @@ const (
 	DeploymentReasonPaused              = "Paused"
 )
 
+// Reasons of the Staged condition, with DeploymentReasonPaused above. The
+// condition's observedGeneration is the generation it describes.
+const (
+	// DeploymentReasonStaged means status.staged is the current candidate's
+	// comparison with the element's current config.
+	DeploymentReasonStaged = "Staged"
+
+	// DeploymentReasonBaselineSource means the source is Baseline, under
+	// which the agent stages nothing.
+	DeploymentReasonBaselineSource = "BaselineSource"
+
+	// DeploymentReasonNoCandidate means the deployment names no candidate.
+	DeploymentReasonNoCandidate = "NoCandidate"
+
+	// DeploymentReasonElementNotReady means the element is missing, not
+	// Ready, or not the one the deployment names.
+	DeploymentReasonElementNotReady = "ElementNotReady"
+
+	// DeploymentReasonPlatformNotSupported means the element's platform
+	// cannot render for it.
+	DeploymentReasonPlatformNotSupported = "PlatformNotSupported"
+
+	// DeploymentReasonNoSession means the agent holds no verified session to
+	// the element.
+	DeploymentReasonNoSession = "NoSession"
+
+	// DeploymentReasonSubscriptionPending means the agent waits for the
+	// element to accept a subscription to the owned paths.
+	DeploymentReasonSubscriptionPending = "SubscriptionPending"
+
+	// DeploymentReasonSubscriptionFailed means the element refused or ended
+	// the subscription. Without one, the agent would miss a change.
+	DeploymentReasonSubscriptionFailed = "SubscriptionFailed"
+
+	// DeploymentReasonRevisionNotFound means the candidate does not exist.
+	DeploymentReasonRevisionNotFound = "RevisionNotFound"
+
+	// DeploymentReasonRevisionMismatch means the candidate was made for
+	// another element or platform.
+	DeploymentReasonRevisionMismatch = "RevisionMismatch"
+
+	// DeploymentReasonCompileRefused means the provider refused the
+	// candidate's config.
+	DeploymentReasonCompileRefused = "CompileRefused"
+
+	// DeploymentReasonRequestRefused means the agent refused the rendered
+	// request, such as one that touches a never-owned path.
+	DeploymentReasonRequestRefused = "RequestRefused"
+
+	// DeploymentReasonProviderUnavailable means the provider is not connected
+	// or did not answer.
+	DeploymentReasonProviderUnavailable = "ProviderUnavailable"
+
+	// DeploymentReasonReadFailed means the element's config was not read.
+	DeploymentReasonReadFailed = "ReadFailed"
+
+	// DeploymentReasonConfigChanging means the element's config changed while
+	// the agent compared it.
+	DeploymentReasonConfigChanging = "ConfigChanging"
+)
+
 // StagedDiffMaxLength bounds a staged or drift diff in status. The full
 // diff is available from `comet element diff`.
 const StagedDiffMaxLength = 65536
@@ -263,7 +324,9 @@ type Recovery struct {
 
 // ConfigDeploymentStatus is what the agent observed.
 type ConfigDeploymentStatus struct {
-	// ObservedGeneration is the spec generation the agent acted on.
+	// ObservedGeneration is the spec generation that staged was computed for.
+	// The agent writes both in one update. While it cannot stage, such as
+	// when paused, both stay as they are.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
@@ -382,7 +445,8 @@ type StagedRevision struct {
 	// Class classifies what applying it would disturb.
 	Class ChangeClass `json:"class"`
 
-	// Paths summarizes the change per owned path.
+	// Paths are the changed paths, the most disruptive first. It holds at
+	// most 512 paths and 128 KiB.
 	// +optional
 	// +listType=map
 	// +listMapKey=path
@@ -394,7 +458,8 @@ type StagedRevision struct {
 	// +kubebuilder:validation:MaxLength=65536
 	Diff string `json:"diff,omitempty"`
 
-	// DiffTruncated is true when Diff was cut short.
+	// DiffTruncated is true when Paths or Diff leaves anything out. Class
+	// covers what was left out too.
 	// +optional
 	DiffTruncated bool `json:"diffTruncated,omitempty"`
 
@@ -404,7 +469,9 @@ type StagedRevision struct {
 
 // StagedPath is the change to one owned path.
 type StagedPath struct {
-	// Path is the owned path, in gNMI path string form.
+	// Path is the changed path, in gNMI path string form. A path that is too
+	// long is cut to an ancestor, and the value of a list key that neither
+	// the platform nor the candidate names is withheld.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	Path string `json:"path"`

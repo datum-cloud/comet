@@ -72,7 +72,9 @@ spec:
               committed:
                 description: |-
                   Committed is the last epoch committed on the element: the revision
-                  the agent compares the element with after a restart or a drift.
+                  the agent compares the element with after a restart or a drift. A
+                  rebind keeps it, so it may name an earlier deployment until the first
+                  commit under the bound one.
                 properties:
                   activationDependencyDigest:
                     description: ActivationDependencyDigest is the revision's digest.
@@ -81,6 +83,13 @@ spec:
                   committedAt:
                     description: CommittedAt is when the epoch was committed.
                     format: date-time
+                    type: string
+                  deploymentUID:
+                    description: |-
+                      DeploymentUID is the ConfigDeployment UID the epoch was committed
+                      under. Epoch counts promotions of that deployment.
+                    maxLength: 36
+                    minLength: 1
                     type: string
                   epoch:
                     format: int64
@@ -99,6 +108,7 @@ spec:
                 required:
                 - activationDependencyDigest
                 - committedAt
+                - deploymentUID
                 - epoch
                 - renderedDigest
                 - revision
@@ -106,13 +116,17 @@ spec:
               deploymentUID:
                 description: |-
                   DeploymentUID is the ConfigDeployment UID the journal is bound to. It
-                  changes only when the deployment's spec.rebind names this UID, and
-                  the agent resets highWater in the same write.
+                  changes only when the deployment's spec.rebind names this UID. In the
+                  same write the agent resets highWater, drops epochs and carries
+                  committed over unchanged.
                 maxLength: 36
                 minLength: 1
                 type: string
               epochs:
-                description: Epochs are the most recent epochs and their last stage.
+                description: |-
+                  Epochs are the most recent epochs of deploymentUID and their last
+                  stage. The agent records the outcome of a pending epoch before it
+                  rebinds the journal, and the rebind drops them all.
                 items:
                   description: JournalEpoch is one epoch's journal entry.
                   properties:
@@ -224,8 +238,16 @@ spec:
             x-kubernetes-validations:
             - message: no journaled epoch is above the high-water mark
               rule: '!has(self.epochs) || self.epochs.all(e, e.epoch <= self.highWater)'
-            - message: the committed epoch is not above the high-water mark
-              rule: '!has(self.committed) || self.committed.epoch <= self.highWater'
+            - message: an epoch committed under the bound deployment is not above
+                the high-water mark
+              rule: '!has(self.committed) || self.committed.deploymentUID != self.deploymentUID
+                || self.committed.epoch <= self.highWater'
+            - message: a commit is recorded under the bound deployment; one from an
+                earlier deployment is only carried over unchanged
+              optionalOldSelf: true
+              rule: '!has(self.committed) || self.committed.deploymentUID == self.deploymentUID
+                || (oldSelf.hasValue() && has(oldSelf.value().committed) && self.committed
+                == oldSelf.value().committed)'
             - message: networkElementRef is immutable
               rule: self.networkElementRef == oldSelf.networkElementRef
             - message: clusterID is immutable
@@ -233,6 +255,13 @@ spec:
             - message: the high-water mark falls only when the journal is rebound
                 to a new deployment UID
               rule: self.highWater >= oldSelf.highWater || self.deploymentUID != oldSelf.deploymentUID
+            - message: a rebind drops the old deployment's epochs
+              rule: self.deploymentUID == oldSelf.deploymentUID || !has(self.epochs)
+                || size(self.epochs) == 0
+            - message: a journal is not rebound while an epoch is pending; record
+                its outcome first
+              rule: self.deploymentUID == oldSelf.deploymentUID || !has(oldSelf.epochs)
+                || oldSelf.epochs.all(e, !(e.stage in ['Accepted', 'Applied', 'ApplyFailed']))
         required:
         - spec
         type: object

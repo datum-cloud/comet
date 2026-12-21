@@ -36,18 +36,22 @@ type ActivationJournal struct {
 // ActivationJournalSpec is the journal's content.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.epochs) || self.epochs.all(e, e.epoch <= self.highWater)",message="no journaled epoch is above the high-water mark"
-// +kubebuilder:validation:XValidation:rule="!has(self.committed) || self.committed.epoch <= self.highWater",message="the committed epoch is not above the high-water mark"
+// +kubebuilder:validation:XValidation:rule="!has(self.committed) || self.committed.deploymentUID != self.deploymentUID || self.committed.epoch <= self.highWater",message="an epoch committed under the bound deployment is not above the high-water mark"
+// +kubebuilder:validation:XValidation:rule="!has(self.committed) || self.committed.deploymentUID == self.deploymentUID || (oldSelf.hasValue() && has(oldSelf.value().committed) && self.committed == oldSelf.value().committed)",message="a commit is recorded under the bound deployment; one from an earlier deployment is only carried over unchanged",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="self.networkElementRef == oldSelf.networkElementRef",message="networkElementRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.clusterID == oldSelf.clusterID",message="clusterID is immutable"
 // +kubebuilder:validation:XValidation:rule="self.highWater >= oldSelf.highWater || self.deploymentUID != oldSelf.deploymentUID",message="the high-water mark falls only when the journal is rebound to a new deployment UID"
+// +kubebuilder:validation:XValidation:rule="self.deploymentUID == oldSelf.deploymentUID || !has(self.epochs) || size(self.epochs) == 0",message="a rebind drops the old deployment's epochs"
+// +kubebuilder:validation:XValidation:rule="self.deploymentUID == oldSelf.deploymentUID || !has(oldSelf.epochs) || oldSelf.epochs.all(e, !(e.stage in ['Accepted', 'Applied', 'ApplyFailed']))",message="a journal is not rebound while an epoch is pending; record its outcome first"
 type ActivationJournalSpec struct {
 	// NetworkElementRef is the element this journal records, by name and
 	// UID.
 	NetworkElementRef ObjectIdentity `json:"networkElementRef"`
 
 	// DeploymentUID is the ConfigDeployment UID the journal is bound to. It
-	// changes only when the deployment's spec.rebind names this UID, and
-	// the agent resets highWater in the same write.
+	// changes only when the deployment's spec.rebind names this UID. In the
+	// same write the agent resets highWater, drops epochs and carries
+	// committed over unchanged.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=36
 	DeploymentUID string `json:"deploymentUID"`
@@ -65,11 +69,15 @@ type ActivationJournalSpec struct {
 	HighWater int64 `json:"highWater"`
 
 	// Committed is the last epoch committed on the element: the revision
-	// the agent compares the element with after a restart or a drift.
+	// the agent compares the element with after a restart or a drift. A
+	// rebind keeps it, so it may name an earlier deployment until the first
+	// commit under the bound one.
 	// +optional
 	Committed *JournalCommit `json:"committed,omitempty"`
 
-	// Epochs are the most recent epochs and their last stage.
+	// Epochs are the most recent epochs of deploymentUID and their last
+	// stage. The agent records the outcome of a pending epoch before it
+	// rebinds the journal, and the rebind drops them all.
 	// +optional
 	// +listType=map
 	// +listMapKey=epoch
@@ -79,6 +87,12 @@ type ActivationJournalSpec struct {
 
 // JournalCommit is a committed epoch.
 type JournalCommit struct {
+	// DeploymentUID is the ConfigDeployment UID the epoch was committed
+	// under. Epoch counts promotions of that deployment.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=36
+	DeploymentUID string `json:"deploymentUID"`
+
 	// +kubebuilder:validation:Minimum=1
 	Epoch int64 `json:"epoch"`
 

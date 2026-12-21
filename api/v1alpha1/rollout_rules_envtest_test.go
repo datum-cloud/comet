@@ -7,6 +7,7 @@ package v1alpha1_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -79,6 +80,12 @@ func rolloutRuleCases() []ruleCase {
 		// ConfigRevision.
 		{name: "revision with a matching name", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			return c.Create(ctx, revision(n))
+		}},
+		{name: "revision with a semantics version as long as a Platform allows", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			rev := revision(n)
+			rev.Spec.Platform.SemanticsVersion = strings.Repeat("v", 64)
+
+			return c.Create(ctx, rev)
 		}},
 		{name: "revision metadata update", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			rev := revision(n)
@@ -434,7 +441,10 @@ func journalRuleCases() []ruleCase {
 	const (
 		msgName      = "a journal is named after its network element"
 		msgEpochs    = "no journaled epoch is above the high-water mark"
-		msgCommitted = "the committed epoch is not above the high-water mark"
+		msgCommitted = "an epoch committed under the bound deployment is not above the high-water mark"
+		msgForeign   = "one from an earlier deployment is only carried over unchanged"
+		msgDrop      = "a rebind drops the old deployment's epochs"
+		msgPending   = "a journal is not rebound while an epoch is pending"
 		msgElement   = "networkElementRef is immutable"
 		msgCluster   = "clusterID is immutable"
 		msgHighWater = "the high-water mark falls only when the journal is rebound"
@@ -502,13 +512,124 @@ func journalRuleCases() []ruleCase {
 
 			return c.Update(ctx, j)
 		}},
-		{name: "journal rebound to a new deployment resets the high-water mark", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+		{name: "journal rebound without a committed revision", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			j := journal(n)
 			j.Spec.Committed = journalCommit(n, 3)
 			mustCreate(ctx, t, c, j)
-			j.Spec.DeploymentUID = "uid-dep-2"
-			j.Spec.HighWater = 0
+			rebind(j)
 			j.Spec.Committed = nil
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound keeps the committed revision", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Committed = journalCommit(n, 3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal created with a foreign commit", want: msgForeign, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Committed = journalCommit(n, 3)
+			j.Spec.Committed.DeploymentUID = "uid-dep-0"
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal gains a foreign commit", want: msgForeign, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			mustCreate(ctx, t, c, j)
+			j.Spec.Committed = journalCommit(n, 3)
+			j.Spec.Committed.DeploymentUID = "uid-dep-0"
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal changes the commit it carries over", want: msgForeign, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Committed = journalCommit(n, 3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			j.Spec.Committed.RenderedDigest = digestB
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal changes a carried commit after the rebind", want: msgForeign, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Committed = journalCommit(n, 3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			mustUpdate(ctx, t, c, j)
+			j.Spec.Committed.Epoch = 4
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal epoch accepted beside a carried commit", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Committed = journalCommit(n, 3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			mustUpdate(ctx, t, c, j)
+			j.Spec.HighWater = 1
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 1)}
+			j.Spec.Epochs[0].Stage = v1alpha1.ActivationStageAccepted
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal first commit after a rebind", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Committed = journalCommit(n, 3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			mustUpdate(ctx, t, c, j)
+			j.Spec.HighWater = 1
+			j.Spec.Committed = journalCommit(n, 1)
+			j.Spec.Committed.DeploymentUID = j.Spec.DeploymentUID
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound with the old epochs", want: msgDrop, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			mustCreate(ctx, t, c, j)
+			j.Spec.DeploymentUID = "uid-dep-2"
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound after its epochs finished", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound while an epoch is Accepted", want: msgPending, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].Stage = v1alpha1.ActivationStageAccepted
+			j.Spec.Epochs[0].RecoveryTarget = n + "-" + digestB[:10]
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound while an epoch is Applied", want: msgPending, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].Stage = v1alpha1.ActivationStageApplied
+			j.Spec.Epochs[0].RecoveryTarget = n + "-" + digestB[:10]
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound while an epoch is ApplyFailed", want: msgPending, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].Stage = v1alpha1.ActivationStageApplyFailed
+			j.Spec.Epochs[0].RecoveryTarget = n + "-" + digestB[:10]
+			mustCreate(ctx, t, c, j)
+			rebind(j)
 
 			return c.Update(ctx, j)
 		}},
@@ -756,6 +877,14 @@ func journal(element string) *v1alpha1.ActivationJournal {
 	}
 }
 
+// rebind binds j to a new deployment as the agent does: it resets the
+// high-water mark, drops the epochs and leaves committed alone.
+func rebind(j *v1alpha1.ActivationJournal) {
+	j.Spec.DeploymentUID = "uid-dep-2"
+	j.Spec.HighWater = 0
+	j.Spec.Epochs = nil
+}
+
 func journalEpoch(element string, epoch int64) v1alpha1.JournalEpoch {
 	return v1alpha1.JournalEpoch{
 		Epoch:                      epoch,
@@ -768,6 +897,7 @@ func journalEpoch(element string, epoch int64) v1alpha1.JournalEpoch {
 
 func journalCommit(element string, epoch int64) *v1alpha1.JournalCommit {
 	return &v1alpha1.JournalCommit{
+		DeploymentUID:              "uid-dep-1",
 		Epoch:                      epoch,
 		Revision:                   element + "-" + digestA[:10],
 		ActivationDependencyDigest: digestA,

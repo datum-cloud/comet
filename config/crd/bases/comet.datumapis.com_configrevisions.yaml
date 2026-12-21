@@ -139,7 +139,7 @@ spec:
                       SemanticsVersion is the provider semantics version the platform
                       pins. A change that alters rendered output for the same input bumps
                       it.
-                    maxLength: 32
+                    maxLength: 64
                     minLength: 1
                     type: string
                   uid:

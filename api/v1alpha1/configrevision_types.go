@@ -110,7 +110,7 @@ type RevisionPlatform struct {
 	// pins. A change that alters rendered output for the same input bumps
 	// it.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:MaxLength=64
 	SemanticsVersion string `json:"semanticsVersion"`
 }
 

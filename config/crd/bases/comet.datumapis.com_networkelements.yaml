@@ -408,6 +408,40 @@ spec:
                     maxLength: 63
                     minLength: 1
                     type: string
+                  sources:
+                    description: |-
+                      Sources say where each value came from. A field that is unset has no
+                      entry.
+                    items:
+                      description: ResolvedFieldSource is where one resolved value
+                        came from.
+                      properties:
+                        binding:
+                          description: |-
+                            Binding names the NetworkElementBinding that supplied the value, when
+                            source is Binding.
+                          type: string
+                        field:
+                          description: |-
+                            Field is the value's path in status.resolved, such as role or
+                            gnmi.port.
+                          minLength: 1
+                          type: string
+                        source:
+                          description: Source is where the value came from.
+                          enum:
+                          - Spec
+                          - Binding
+                          - Default
+                          type: string
+                      required:
+                      - field
+                      - source
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - field
+                    x-kubernetes-list-type: map
                 type: object
             type: object
         required:

@@ -4,13 +4,14 @@
 
 // Command comet-controller resolves comet intent into revisions and element
 // bindings and runs the rollout manager.
-// It registers no reconcilers yet.
+// It registers only the element binding reconciler so far.
 package main
 
 import (
 	"os"
 
 	"go.datum.net/comet/internal/buildinfo"
+	"go.datum.net/comet/internal/controller"
 	"go.datum.net/comet/internal/manager"
 )
 
@@ -18,5 +19,5 @@ import (
 var version = ""
 
 func main() {
-	os.Exit(manager.Run("comet-controller", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(manager.Run("comet-controller", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr, controller.Setup))
 }

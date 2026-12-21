@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package manager runs the controller-runtime manager that each comet
-// component binary is built around. It registers no reconcilers yet.
+// component binary is built around. Each binary passes the Setup functions
+// that register its reconcilers and webhooks.
 package manager
 
 import (
@@ -23,12 +24,16 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
+// A Setup registers a component's reconcilers or webhooks with its manager.
+type Setup func(ctrl.Manager) error
+
 // Run parses args as the flags of the component called name, then runs its
-// manager until the process is signalled. With --version it prints
+// manager until the process is signalled. It calls each setup, in order,
+// before it starts the manager. With --version it prints
 // "<name> version <version>" to stdout and returns 0 without reading a
 // kubeconfig. It returns the process exit code: 2 for bad flags, 1 for any
 // other failure.
-func Run(name, version string, args []string, stdout, stderr io.Writer) int {
+func Run(name, version string, args []string, stdout, stderr io.Writer, setups ...Setup) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	showVersion := fs.Bool("version", false, "Print the version and exit.")
@@ -59,7 +64,7 @@ func Run(name, version string, args []string, stdout, stderr io.Writer) int {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 	log := ctrl.Log.WithName(name)
 
-	if err := start(name, *metricsAddr, *probeAddr, *leaderElect); err != nil {
+	if err := start(name, *metricsAddr, *probeAddr, *leaderElect, setups); err != nil {
 		log.Error(err, "manager failed")
 
 		return 1
@@ -69,7 +74,7 @@ func Run(name, version string, args []string, stdout, stderr io.Writer) int {
 }
 
 // start builds the manager and runs it until the process is signalled.
-func start(name, metricsAddr, probeAddr string, leaderElect bool) error {
+func start(name, metricsAddr, probeAddr string, leaderElect bool, setups []Setup) error {
 	cfg, err := config.GetConfig()
 	if err != nil {
 		return fmt.Errorf("load kubeconfig: %w", err)
@@ -93,6 +98,11 @@ func start(name, metricsAddr, probeAddr string, leaderElect bool) error {
 	}
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		return fmt.Errorf("add ready check: %w", err)
+	}
+	for _, setup := range setups {
+		if err := setup(mgr); err != nil {
+			return fmt.Errorf("set up %s: %w", name, err)
+		}
 	}
 
 	return mgr.Start(ctrl.SetupSignalHandler())

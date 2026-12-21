@@ -177,6 +177,7 @@ func TestConformingProviderRunsEveryCheck(t *testing.T) {
 		"DeclarationConsistency/router-os/1.0/valid/basic",
 		"DeclarationConsistency/router-os/1.0/coverage",
 		"DeclarationConsistency/router-os/1.0/uncovered/speed",
+		"ImportRefusal/router-os/1.0/unmodelled",
 	}
 	for _, w := range want {
 		if !slices.Contains(log.ran, w) {
@@ -217,6 +218,10 @@ func TestBrokenVariants(t *testing.T) {
 		// hide it from parity. The coverage entry they leave unset fails.
 		{name: "covered field dropped and unset by fixtures", brk: testprovider.BreakParity, dir: withoutDescriptions, want: CheckDeclarationConsistency},
 		{name: "fixtures leave a covered field unset", brk: testprovider.Conforming, dir: withoutDescriptions, want: CheckDeclarationConsistency},
+		{name: "unmodelled leaf dropped on import", brk: testprovider.BreakImportRefusal, want: CheckImportRefusal},
+		// Without import-refusal cases the check fails rather than pass
+		// with nothing to check.
+		{name: "no import-refusal fixtures", brk: testprovider.Conforming, dir: withoutImportRefusal, want: CheckImportRefusal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := fixtures
@@ -246,6 +251,20 @@ func withoutDescriptions(t *testing.T) string {
   {"path": "/routes/route[name=default]", "value": {"name": "default", "config": {"name": "default", "prefix": "198.51.100.0/24", "interface": "eth0"}}}
 ]`
 	if err := os.WriteFile(filepath.Join(dir, testprovider.Platform, dirValid, "basic.json"), []byte(basic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// withoutImportRefusal copies the fixtures without the import-refusal
+// cases.
+func withoutImportRefusal(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(fixtures)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, testprovider.Platform, dirImportRefusal)); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -305,17 +324,27 @@ func TestSetupRefusals(t *testing.T) {
 	}
 }
 
-// rewriting wraps a client and rewrites each Compile response, to model a
-// provider that breaks a rule the test provider has no option for.
+// rewriting wraps a client and rewrites each Compile and Import response, to
+// model a provider that breaks a rule the test provider has no option for.
+// A nil rewrite leaves its responses as they are.
 type rewriting struct {
 	providerv1alpha1.ProviderClient
-	rewrite func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse)
+	rewrite       func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse)
+	rewriteImport func(resp *providerv1alpha1.ImportResponse)
 }
 
 func (r rewriting) Compile(ctx context.Context, req *providerv1alpha1.CompileRequest, opts ...grpc.CallOption) (*providerv1alpha1.CompileResponse, error) {
 	resp, err := r.ProviderClient.Compile(ctx, req, opts...)
-	if err == nil {
+	if err == nil && r.rewrite != nil {
 		r.rewrite(req, resp)
+	}
+	return resp, err
+}
+
+func (r rewriting) Import(ctx context.Context, req *providerv1alpha1.ImportRequest, opts ...grpc.CallOption) (*providerv1alpha1.ImportResponse, error) {
+	resp, err := r.ProviderClient.Import(ctx, req, opts...)
+	if err == nil && r.rewriteImport != nil {
+		r.rewriteImport(resp)
 	}
 	return resp, err
 }
@@ -334,9 +363,10 @@ func TestRewrittenResponses(t *testing.T) {
 	var calls int
 	var mu sync.Mutex
 	for _, tc := range []struct {
-		name    string
-		rewrite func(*providerv1alpha1.CompileRequest, *providerv1alpha1.CompileResponse)
-		want    []string
+		name          string
+		rewrite       func(*providerv1alpha1.CompileRequest, *providerv1alpha1.CompileResponse)
+		rewriteImport func(*providerv1alpha1.ImportResponse)
+		want          []string
 	}{{
 		name: "refusal of an ancestor that holds a covered field",
 		rewrite: func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse) {
@@ -382,9 +412,30 @@ func TestRewrittenResponses(t *testing.T) {
 			}
 		},
 		want: nil,
+	}, {
+		name: "refused leaves without their values",
+		rewriteImport: func(resp *providerv1alpha1.ImportResponse) {
+			for _, n := range resp.GetRefusedLeaves().GetGnmi().GetNotifications() {
+				for _, u := range n.GetUpdate() {
+					u.Val = nil
+				}
+			}
+		},
+		want: []string{CheckImportRefusal},
+	}, {
+		name: "refused leaf kept in the typed resources",
+		rewrite: func(req *providerv1alpha1.CompileRequest, resp *providerv1alpha1.CompileResponse) {
+			if names(req) != "Interface/eth0" {
+				return
+			}
+			for _, u := range resp.GetPayload().GetGnmi().GetSetRequest().GetReplace() {
+				u.Val = &gnmi.TypedValue{Value: &gnmi.TypedValue_JsonIetfVal{JsonIetfVal: []byte(`{"config":{"mtu":1500,"name":"eth0","speed":"fast"},"name":"eth0"}`)}}
+			}
+		},
+		want: []string{CheckImportRefusal},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := rewriting{bufconnClient(t, testprovider.New(testprovider.Conforming)), tc.rewrite}
+			client := rewriting{bufconnClient(t, testprovider.New(testprovider.Conforming)), tc.rewrite, tc.rewriteImport}
 			log := record(t, client, fixtures, neverOwned())
 			if got := log.failedChecks(); !slices.Equal(got, tc.want) {
 				t.Fatalf("failed checks %q, want %q; failures:\n%s", got, tc.want, strings.Join(log.failures, "\n"))

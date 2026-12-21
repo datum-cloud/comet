@@ -7,7 +7,8 @@
 // kind rendered under /interfaces/interface[name=...] with an MTU range, and
 // a Route kind rendered under /routes/route[name=...] with a mandatory prefix
 // and a reference to an Interface. It refuses the management interface its
-// parameters name.
+// parameters name. Import refuses config it does not model, returning each
+// refused leaf with its value.
 //
 // New(Conforming) passes every platformtest check. Each other [Break] value
 // breaks exactly one check.
@@ -68,6 +69,9 @@ const (
 	// BreakNeverOwnedStrayRefusal refuses the management interface by a
 	// field of a resource the request does not hold.
 	BreakNeverOwnedStrayRefusal
+	// BreakImportRefusal drops the config leaves Import does not model
+	// instead of refusing them.
+	BreakImportRefusal
 )
 
 // Provider is the test provider.
@@ -331,7 +335,8 @@ type entry struct {
 }
 
 // Import reads interface and route entries back into Interfaces and Routes.
-// Any other update, and any config leaf it does not model, is refused.
+// Any other update, and any config leaf it does not model, is refused and
+// returned with its value.
 func (p *Provider) Import(_ context.Context, req *providerv1alpha1.ImportRequest) (*providerv1alpha1.ImportResponse, error) {
 	if err := checkTarget(req.GetTarget()); err != nil {
 		return nil, err
@@ -348,7 +353,7 @@ func (p *Provider) Import(_ context.Context, req *providerv1alpha1.ImportRequest
 			kind, name, ok := entryOf(full)
 			var e entry
 			if !ok || decode(u.GetVal().GetJsonIetfVal(), &e) != nil || e.Name != name {
-				refuse(u, full, "not modeled by "+Platform)
+				refuse(&gnmi.Update{Path: full, Val: u.GetVal()}, full, "not modeled by "+Platform)
 				continue
 			}
 			allowed := map[string][]string{"Interface": {"name", "mtu", "description"}, "Route": {"name", "prefix", "interface"}}[kind]
@@ -357,8 +362,15 @@ func (p *Provider) Import(_ context.Context, req *providerv1alpha1.ImportRequest
 			for _, k := range slices.Sorted(maps.Keys(e.Config)) {
 				v := e.Config[k]
 				if !slices.Contains(allowed, k) {
+					if p.brk == BreakImportRefusal {
+						continue
+					}
 					leaf := leafPath(full, "config", k)
-					refuse(&gnmi.Update{Path: leaf}, leaf, "not modeled by "+Platform)
+					val, err := providerv1alpha1.CanonicalJSON(v)
+					if err != nil {
+						return nil, status.Errorf(codes.Internal, "%v", err)
+					}
+					refuse(&gnmi.Update{Path: leaf, Val: &gnmi.TypedValue{Value: &gnmi.TypedValue_JsonIetfVal{JsonIetfVal: val}}}, leaf, "not modeled by "+Platform)
 					continue
 				}
 				if k != "name" {

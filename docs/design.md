@@ -348,6 +348,7 @@ comet ships `platformtest`, the conformance kit every provider must pass:
 - Determinism: the same input gives the same bytes.
 - Schema validation: fixtures with an out-of-range value, a missing mandatory leaf and a dangling reference are each refused by path.
 - Declaration consistency: `Compile` refuses exactly the fields the declared coverage leaves out, emits only declared ownable paths, and every path it emits has a change class.
+- Import refusal: `Import` returns every element leaf it cannot represent as a refused leaf, with its value and a reason, and leaves it out of the typed config.
 
 comet also ships a reference provider that speaks plain OpenConfig to an in-memory fake gNMI target. comet's own tests exercise the agent, journal, recovery and safety checks against those, with no real network OS. Vendor providers run the same kit and the containerlab suite in their private repository's CI.
 

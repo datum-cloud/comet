@@ -1,0 +1,10 @@
+{
+  "config": [
+    {"path": "/interfaces/interface[name=eth0]", "value": {"name": "eth0", "config": {"name": "eth0", "mtu": 1500, "speed": "fast"}}},
+    {"path": "/system/clock", "value": {"config": {"timezone": "UTC"}}}
+  ],
+  "refused": [
+    "/interfaces/interface[name=eth0]/config/speed",
+    "/system/clock"
+  ]
+}

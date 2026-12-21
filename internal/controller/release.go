@@ -60,17 +60,37 @@ func (r *releaseReconciler) setup(mgr ctrl.Manager) error {
 		Watches(&cometv1alpha1.ConfigDeployment{}, outstanding).
 		Watches(&cometv1alpha1.Enrollment{}, outstanding, specChanged).
 		Watches(&cometv1alpha1.RolloutPolicy{}, outstanding, specChanged).
+		// A domain starts on its members' readiness and membership.
+		Watches(&cometv1alpha1.NetworkElement{}, outstanding, builder.WithPredicates(changed(elementRolloutState))).
 		Complete(r)
 }
 
-// releaseState is what other objects' reconcilers read from a release's status.
+// rolloutElementState is what a release reads from a network element.
+type rolloutElementState struct {
+	domain    string
+	lifecycle cometv1alpha1.Lifecycle
+	ready     bool
+}
+
+func elementRolloutState(element *cometv1alpha1.NetworkElement) rolloutElementState {
+	return rolloutElementState{failureDomain(element), element.Spec.Lifecycle, meta.IsStatusConditionTrue(element.Status.Conditions, cometv1alpha1.NetworkElementReady)}
+}
+
+// releaseState is what other objects' reconcilers read from a release's status:
+// its phase, its recovery and where its failure domains stand.
 type releaseState struct {
 	phase    cometv1alpha1.ReleasePhase
 	verified bool
+	domains  string
 }
 
 func releaseProgress(release *cometv1alpha1.ReleaseAuthorization) releaseState {
-	return releaseState{release.Status.Phase, release.Status.RecoveryVerified}
+	var domains strings.Builder
+	for _, d := range release.Status.Domains {
+		fmt.Fprintf(&domains, "%s=%s/%s;", d.Name, d.Phase, d.FailedMember)
+	}
+
+	return releaseState{release.Status.Phase, release.Status.RecoveryVerified, domains.String()}
 }
 
 func (r *releaseReconciler) outstandingReleases(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -106,8 +126,19 @@ func (r *releaseReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	switch {
 	case release.Status.Phase == "":
 		// The schema lets a release be cancelled only once it is Pending. This
-		// write triggers another run.
+		// write triggers another run. A Release records its failure domains'
+		// members as they are now, and start refuses a domain whose members
+		// change since, or that is too large to record.
 		release.Status.Phase = cometv1alpha1.ReleasePhasePending
+		if !withdraws(release) {
+			members, err := r.domainMembers(ctx, release)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if checkDomainSizes(members) == nil {
+				release.Status.Domains = recordDomains(members)
+			}
+		}
 	case release.Status.Phase == cometv1alpha1.ReleasePhasePending:
 		result, err = r.start(ctx, release)
 	case running(release):
@@ -156,6 +187,9 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 	}
 
 	err = r.checkRelease(ctx, release)
+	if err == nil && !withdraws(release) {
+		err = r.checkDomains(ctx, release)
+	}
 	var refused *targetError
 	var missing *missingPolicyError
 	switch {
@@ -290,24 +324,31 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 	done := 0
 	for _, target := range sortedTargets(release) {
 		d := deployments[target.Deployment]
-		switch stateOf(d, release, target, authorizations) {
-		case targetFailed:
+		state := stateOf(d, release, target, authorizations)
+		switch {
+		case state == targetCommitted:
+			done++
+		case state == targetSuperseded:
+			superseded = append(superseded, target.Deployment)
+		// A member of a failure domain goes with its domain.
+		case inDomain(release, target.Deployment):
+		case state == targetFailed:
 			fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(d, target))
 
 			return reconcile.Result{}, nil
-		case targetCommitted:
-			done++
-		case targetSuperseded:
-			superseded = append(superseded, target.Deployment)
-		case targetActivating:
+		case state == targetActivating:
 			inProgress = cmp.Or(inProgress, target)
-		case targetWaiting:
+		case state == targetWaiting:
 			waiting = cmp.Or(waiting, target)
 		}
 	}
 	progress := committedOf(done, release)
 	if len(superseded) > 0 {
 		progress += "; left to an emergency withdrawal: " + joinCapped(superseded)
+	}
+	// Failure domains go first, then the targets in none.
+	if handled, result, err := r.advanceDomains(ctx, release, deployments, authorizations, progress); handled || err != nil {
+		return result, err
 	}
 
 	switch {
@@ -320,8 +361,29 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 
 			return reconcile.Result{}, nil
 		}
+		refused := func(refused *targetError) { fail(release, r.clock.Now(), deployments, refused.reason, refused.message) }
+		busy := inFlight(deployments, authorizations)
+		if !withdraws(release) {
+			return r.next(ctx, release, waiting, busy, progress, refused)
+		}
+		if other, domain := domainInProgress(waiting.Deployment, authorizations); other != nil {
+			waiter(release, progress)(cometv1alpha1.ReleaseReasonWaitingForActivation,
+				fmt.Sprintf("failure domain %s of %s is in progress under release %s", domain, waiting.Deployment, other.Name))
 
-		return r.next(ctx, release, waiting, deployments, inFlight(deployments, authorizations), progress)
+			return reconcile.Result{}, nil
+		}
+		busy, wake, err := r.withdrawalBusy(ctx, waiting, deployments, busy)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		result, err := r.next(ctx, release, waiting, busy, progress, refused)
+		// The withdrawal passes a deployment elsewhere once its agent is
+		// silent, which no event reports.
+		if len(busy) > 0 && wake > 0 && (result.RequeueAfter == 0 || wake < result.RequeueAfter) {
+			result.RequeueAfter = wake
+		}
+
+		return result, err
 	default:
 		now := metav1.NewTime(r.clock.Now())
 		release.Status.Phase = cometv1alpha1.ReleasePhaseCompleted
@@ -359,14 +421,20 @@ func (r *releaseReconciler) watchAgent(ctx context.Context, release *cometv1alph
 	return reconcile.Result{RequeueAfter: left}, nil
 }
 
-// next promotes the target, or says what it waits for. busy names the
-// deployments with an epoch in flight.
-func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
-	deployments map[string]*cometv1alpha1.ConfigDeployment, busy []string, progress string) (reconcile.Result, error) {
-	waitFor := func(reason, message string) {
+// waiter returns a function that records what a running release waits for.
+func waiter(release *cometv1alpha1.ReleaseAuthorization, progress string) func(reason, message string) {
+	return func(reason, message string) {
 		release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 		progressing(release, metav1.ConditionTrue, reason, progress+"; "+message)
 	}
+}
+
+// next promotes the target, or says what it waits for. busy names the
+// deployments with an epoch in flight. refused handles a target that can
+// never be promoted.
+func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
+	busy []string, progress string, refused func(*targetError)) (reconcile.Result, error) {
+	waitFor := waiter(release, progress)
 
 	var result reconcile.Result
 	objects, err := r.targetObjects(ctx, release.Namespace, target)
@@ -377,11 +445,11 @@ func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.Rel
 	if err == nil {
 		result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, busy, waitFor)
 	}
-	var refused *targetError
+	var never *targetError
 	var missing *missingPolicyError
 	switch {
-	case errors.As(err, &refused):
-		fail(release, r.clock.Now(), deployments, refused.reason, refused.message)
+	case errors.As(err, &never):
+		refused(never)
 
 		return reconcile.Result{}, nil
 	case errors.As(err, &missing):
@@ -458,7 +526,8 @@ func (r *releaseReconciler) verifyRecovery(ctx context.Context, release *cometv1
 	if err != nil {
 		return err
 	}
-	release.Status.RecoveryVerified = allRecovered(release, deployments)
+	// A Split domain waits for a person to repair it.
+	release.Status.RecoveryVerified = allRecovered(release, deployments) && !split(release)
 
 	return nil
 }

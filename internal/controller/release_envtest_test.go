@@ -47,10 +47,21 @@ func (f *fixture) policy(t *testing.T) {
 	}
 }
 
-// member takes a new element to Managed.
+// member takes a new element, which is a failure domain of its own, to
+// Managed. An element is Ready only with a failure domain, so the domain has
+// the element's name.
 func (f *fixture) member(t *testing.T, name string) *cometv1alpha1.Enrollment {
 	t.Helper()
-	f.element(t, func(e *cometv1alpha1.NetworkElement) { e.Name, e.Spec.Serial = name, "SN-"+name })
+
+	return f.memberOf(t, name, name)
+}
+
+// memberOf takes a new element in a failure domain to Managed.
+func (f *fixture) memberOf(t *testing.T, domain, name string) *cometv1alpha1.Enrollment {
+	t.Helper()
+	f.element(t, func(e *cometv1alpha1.NetworkElement) {
+		e.Name, e.Spec.Serial, e.Spec.FailureDomain = name, "SN-"+name, domain
+	})
 	e := &cometv1alpha1.Enrollment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: name},
 		Spec:       cometv1alpha1.EnrollmentSpec{Source: shadow, RolloutPolicyRef: cometv1alpha1.RolloutObjectReference{Name: "default"}},

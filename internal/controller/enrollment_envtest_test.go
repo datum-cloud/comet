@@ -607,7 +607,7 @@ func testEnrollmentForeignCondition(t *testing.T, f *fixture) {
 	}
 	before := got.DeepCopy()
 	meta.SetStatusCondition(&got.Status.Conditions, metav1.Condition{
-		Type: cometv1alpha1.EnrollmentConditionReady, Status: metav1.ConditionFalse, Reason: cometv1alpha1.EnrollmentReasonPolicyConflict,
+		Type: "Reviewed", Status: metav1.ConditionFalse, Reason: "NotReviewed",
 	})
 	if err := f.clients[cometController].Status().Patch(t.Context(), &got, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
@@ -616,7 +616,7 @@ func testEnrollmentForeignCondition(t *testing.T, f *fixture) {
 	if err := f.Get(t.Context(), client.ObjectKeyFromObject(e), &got); err != nil {
 		t.Fatal(err)
 	}
-	if meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.EnrollmentConditionReady) == nil {
-		t.Error("the Ready condition is gone")
+	if meta.FindStatusCondition(got.Status.Conditions, "Reviewed") == nil {
+		t.Error("the Reviewed condition is gone")
 	}
 }

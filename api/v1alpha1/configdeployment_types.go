@@ -33,6 +33,13 @@ const (
 	DeploymentReasonPromotionRefused    = "PromotionRefused"
 	DeploymentReasonInBandManagement    = "InBandManagement"
 	DeploymentReasonPaused              = "Paused"
+
+	// DeploymentReasonUnhealthy is a reason of the Ready condition. Unhealthy:
+	// a committed revision, past stabilization, fails the health table's
+	// required peers or interfaces on a live subscription. A lost session or
+	// subscription is not Unhealthy, nor is drift. The rollout manager fails a
+	// failure domain whose committed member reports it.
+	DeploymentReasonUnhealthy = "Unhealthy"
 )
 
 // Reasons of the Staged condition, with DeploymentReasonPaused above. The

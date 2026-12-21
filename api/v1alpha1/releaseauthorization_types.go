@@ -94,7 +94,45 @@ const (
 	ReleaseReasonAgentSilent  = "AgentSilent"
 	ReleaseReasonCompleted    = "Completed"
 	ReleaseReasonTargetFailed = "TargetFailed"
+
+	// ReleaseReasonWaitingForDomain means the next failure domain cannot start
+	// yet: a member is not Ready, not healthy or not staged, or the domain's
+	// enrollments name different rollout policies.
+	ReleaseReasonWaitingForDomain = "WaitingForDomain"
+
+	// ReleaseReasonDomainRolledBack means a member of a failure domain failed,
+	// and every member that had committed returned to its previous revision.
+	ReleaseReasonDomainRolledBack = "DomainRolledBack"
+
+	// ReleaseReasonDomainSplit means a failure domain could not be returned
+	// whole, and its members may run different revisions.
+	ReleaseReasonDomainSplit = "DomainSplit"
 )
+
+// Progressing condition reasons for a failure domain that can never start
+// under the release. They cancel a release that has not started, and fail one
+// that has.
+const (
+	// ReleaseReasonMembershipChanged means a domain's members differ from the
+	// ones the controller recorded when it first saw the release. Cut a new
+	// release for the current members.
+	ReleaseReasonMembershipChanged = "MembershipChanged"
+
+	// ReleaseReasonMemberNotTargeted means a member of a domain is not a
+	// target of the release. Every member changes with the domain or none
+	// does, so a release names every member, with its committed revision if
+	// it does not change.
+	ReleaseReasonMemberNotTargeted = "MemberNotTargeted"
+
+	// ReleaseReasonDomainTooLarge means a domain has more than 32 members,
+	// or the release's domains more than 1024 in all.
+	ReleaseReasonDomainTooLarge = "DomainTooLarge"
+)
+
+// ReleaseConditionDomainSplit is True once a failure domain of the release is
+// Split. Its message names the domain. It is the condition to alert on: a
+// person decides how to repair the domain.
+const ReleaseConditionDomainSplit = "DomainSplit"
 
 // Progressing condition reasons for a target that cannot be promoted. It
 // cancels a release that has not started, and fails one that has.
@@ -338,6 +376,22 @@ type DomainStatus struct {
 	// Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
 	// is Complete only when every member has committed the new revision.
 	Phase DomainPhase `json:"phase"`
+
+	// Members are the domain's NetworkElements that are not Retired, enrolled
+	// or not, as the controller first saw them. A domain whose members have
+	// changed since does not start.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=253
+	Members []string `json:"members,omitempty"`
+
+	// FailedMember is the member whose failure, or loss of health after it
+	// committed, stopped the domain. Once it is set, the domain promotes
+	// nothing new and returns the members that committed.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	FailedMember string `json:"failedMember,omitempty"`
 }
 
 // Outstanding reports whether the authorization still blocks another

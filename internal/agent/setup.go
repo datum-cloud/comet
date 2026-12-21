@@ -129,6 +129,9 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		Named("networkelement-checks").
 		For(&cometv1alpha1.NetworkElement{}).
 		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(checks.platformElements)).
+		// A Secret that changes and changes back can leave the session as it
+		// is, so nothing else would end the wait for another one.
+		WatchesRawSource(source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements))).
 		WatchesRawSource(sessions.Source()).
 		WithOptions(checks.options()).
 		Complete(checks)

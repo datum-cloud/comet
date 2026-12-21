@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"slices"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 )
@@ -81,10 +82,10 @@ type NetworkInstance struct {
 type member struct{ iface, subinterface string }
 
 // NetworkInstances reads the element's network instances and the interfaces
-// in each. An element can put interfaces in an instance without config for
-// it, so for the default instance and the ones in named it also reads the
-// interfaces' state. It reads no instance's state in full, because that holds
-// its routing tables.
+// in each, and returns them sorted by name. An element can put interfaces in
+// an instance without config for it, so for the default instance and the ones
+// in named it also reads the interfaces' state. It reads no instance's state
+// in full, because that holds its routing tables.
 func (s *Session) NetworkInstances(ctx context.Context, named []string) ([]NetworkInstance, error) {
 	instances := map[string]*NetworkInstance{}
 	add := func(updates []*gpb.Update) error {
@@ -152,6 +153,7 @@ func (s *Session) NetworkInstances(ctx context.Context, named []string) ([]Netwo
 	for _, instance := range instances {
 		out = append(out, *instance)
 	}
+	slices.SortFunc(out, func(a, b NetworkInstance) int { return cmp.Compare(a.Name, b.Name) })
 
 	return out, nil
 }

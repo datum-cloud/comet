@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -51,6 +52,7 @@ func TestEnrollment(t *testing.T) {
 	startAgentWith(t, asAgent(t, env), e.sessions, e.net.providers(clock.RealClock{}), func(o *ctrl.Options) { o.Logger = zap.New(zap.WriteTo(e.logs)) })
 
 	t.Run("in-band-management", e.testInBand)
+	t.Run("address-changed", e.testAddressChanged)
 	t.Run("declarations", e.testDeclarations)
 	t.Run("semantics-version", e.testSemanticsVersion)
 	t.Run("os-train", e.testOSTrain)
@@ -231,6 +233,54 @@ func (e *enrollment) testInBand(t *testing.T) {
 	f.waitCondition(t, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved)
 	if n := len(f.target.SetRequests()); n != 0 {
 		t.Errorf("the target received %d Sets, want none", n)
+	}
+}
+
+// testAddressChanged moves a ready element to an address that does not answer,
+// and then to one that does. It shows that the status settles in between.
+// TestOldSession covers the moment before the old session closes, which this
+// test cannot hold still.
+func (e *enrollment) testAddressChanged(t *testing.T) {
+	e.create(t, testPlatform("moved", "provider-moved", "router-os"))
+	f := e.element(t, "moved", "moved", outOfBandConfig)
+	move := func(port int32) {
+		t.Helper()
+		f.eventually(t, "the port is changed", func() bool {
+			element := f.element(t)
+			element.Spec.Reach.GNMI.Port, element.Spec.Reach.Role = port, "tor"
+
+			return e.repo.Update(t.Context(), element) == nil
+		})
+	}
+	move(f.resolved(t).GNMI.Port)
+	f.waitCondition(t, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved)
+
+	move(1)
+	f.eventually(t, "the element is not ready for its new spec", func() bool {
+		element := f.element(t)
+		c := meta.FindStatusCondition(element.Status.Conditions, cometv1alpha1.NetworkElementReady)
+
+		return c.Status == metav1.ConditionFalse && c.ObservedGeneration == element.Generation
+	})
+	f.waitCondition(t, cometv1alpha1.NetworkElementReachable, metav1.ConditionFalse, cometv1alpha1.ReasonConnectionFailed)
+	f.waitCondition(t, cometv1alpha1.NetworkElementOutOfBandManagement, metav1.ConditionUnknown, cometv1alpha1.ReasonNoSession)
+	// The agent's reconcilers and the controller settle: none of them answers
+	// another one's write forever. The agent tries to connect again meanwhile.
+	f.eventually(t, "nothing writes the element for 2 seconds", func() bool {
+		before := f.element(t).ResourceVersion
+		time.Sleep(2 * time.Second)
+
+		return f.element(t).ResourceVersion == before
+	})
+	if meta.IsStatusConditionTrue(f.element(t).Status.Conditions, cometv1alpha1.NetworkElementReady) {
+		t.Error("the element is ready at an address that does not answer")
+	}
+
+	f.startTarget(t, testSerial)
+	move(f.resolved(t).GNMI.Port)
+	f.waitCondition(t, cometv1alpha1.NetworkElementReady, metav1.ConditionTrue, cometv1alpha1.ReasonResolved)
+	if n := f.target.Connections(); n != 1 {
+		t.Errorf("the element is ready with %d connections to its new address, want 1", n)
 	}
 }
 

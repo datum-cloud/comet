@@ -76,12 +76,10 @@ func sortedSet(values []string) []string {
 }
 
 // revokedPrefixes returns the deployment's revoked prefixes once the
-// authorization has promoted it: a withdrawal adds the ones it withdraws.
+// authorization has promoted it: a withdrawal adds the ones it withdraws, and a
+// release drops the entries it restores.
 func revokedPrefixes(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization) []string {
-	var revoked []string
-	if d.Spec.Recovery != nil {
-		revoked = slices.Clone(d.Spec.Recovery.RevokedPrefixes)
-	}
+	revoked := keptRevoked(d, release)
 	for _, prefix := range release.Spec.WithdrawnPrefixes {
 		if !slices.Contains(revoked, prefix) {
 			revoked = append(revoked, prefix)
@@ -89,6 +87,31 @@ func revokedPrefixes(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.R
 	}
 
 	return revoked
+}
+
+// keptRevoked returns the deployment's revoked prefixes without the entries the
+// release restores.
+func keptRevoked(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization) []string {
+	if d.Spec.Recovery == nil {
+		return nil
+	}
+
+	return slices.DeleteFunc(slices.Clone(d.Spec.Recovery.RevokedPrefixes), func(entry string) bool {
+		return slices.ContainsFunc(release.Spec.RestoredPrefixes, func(restored string) bool { return samePrefix(entry, restored) })
+	})
+}
+
+// samePrefix reports whether two strings are the same prefix, so that a
+// restore written with host bits set, or in another IPv6 spelling, still lifts
+// the entry.
+func samePrefix(a, b string) bool {
+	if a == b {
+		return true
+	}
+	pa, errA := netip.ParsePrefix(a)
+	pb, errB := netip.ParsePrefix(b)
+
+	return errA == nil && errB == nil && pa.Masked() == pb.Masked()
 }
 
 // recoveryTarget returns the commit the agent may restore if the target's

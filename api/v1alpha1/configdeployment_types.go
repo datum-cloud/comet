@@ -167,7 +167,7 @@ type ConfigDeployment struct {
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || !has(oldSelf.recovery) || !has(oldSelf.recovery.retired) || !oldSelf.recovery.retired",message="a retired element is not promoted after its retiring epoch"
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Baseline' || self.source != 'Managed'",message="an element reaches Managed only through Shadow"
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Managed' || self.source == 'Managed' || (self.source == 'Baseline' && has(self.sourceHandoff))",message="an element leaves Managed only for Baseline, naming the baseline in sourceHandoff"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.recovery) || !has(oldSelf.recovery.revokedPrefixes) || (has(self.recovery) && has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p, p in self.recovery.revokedPrefixes))",message="revoked prefixes stay revoked"
+// +kubebuilder:validation:XValidation:rule="self.activationEpoch > oldSelf.activationEpoch || !has(oldSelf.recovery) || !has(oldSelf.recovery.revokedPrefixes) || (has(self.recovery) && has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p, p in self.recovery.revokedPrefixes))",message="a revoked prefix is lifted only with a new epoch"
 type ConfigDeploymentSpec struct {
 	// NetworkElementRef is the NetworkElement this deployment activates,
 	// by name and UID.
@@ -306,8 +306,9 @@ type Recovery struct {
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
 	TargetDependencyDigest string `json:"targetDependencyDigest,omitempty"`
 
-	// RevokedPrefixes are prefixes no recovery target may originate. They
-	// can be added, never removed.
+	// RevokedPrefixes are prefixes no recovery target may originate. An
+	// EmergencyWithdrawal adds them. Only a promotion, which raises the
+	// epoch, removes one, under a Release that restores it.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=64

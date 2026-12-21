@@ -2531,6 +2531,11 @@ func (in *ReleaseAuthorizationSpec) DeepCopyInto(out *ReleaseAuthorizationSpec) 
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.RestoredPrefixes != nil {
+		in, out := &in.RestoredPrefixes, &out.RestoredPrefixes
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.FailureDomains != nil {
 		in, out := &in.FailureDomains, &out.FailureDomains
 		*out = make([]string, len(*in))

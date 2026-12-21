@@ -69,7 +69,7 @@ func rolloutRuleCases() []ruleCase {
 		msgRetired        = "a retired element is not promoted"
 		msgThroughShadow  = "an element reaches Managed only through Shadow"
 		msgLeaveManaged   = "an element leaves Managed only for Baseline"
-		msgRevoked        = "revoked prefixes stay revoked"
+		msgRevoked        = "a revoked prefix is lifted only with a new epoch"
 		msgTargetDigest   = "a recovery target names its digest"
 		msgPeersIP        = "required peers are IP addresses"
 		msgRevokedCIDR    = "revoked prefixes are prefixes"
@@ -459,12 +459,31 @@ func rolloutRuleCases() []ruleCase {
 
 			return c.Update(ctx, dep)
 		}},
-		{name: "revoked prefix dropped by a promotion", want: msgRevoked, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+		{name: "revoked prefix lifted by a promotion", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			dep := managed(ctx, t, c, n)
 			promoteTo(dep, digestA)
 			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24"}}
 			mustUpdate(ctx, t, c, dep)
 			promoteTo(dep, digestB)
+			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"198.51.100.0/24"}}
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "last revoked prefix lifted by a promotion", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24"}}
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
+			dep.Spec.Recovery = nil
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revoked prefix lifted without a new epoch", want: msgRevoked, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24", "198.51.100.0/24"}}
+			mustUpdate(ctx, t, c, dep)
 			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"198.51.100.0/24"}}
 
 			return c.Update(ctx, dep)
@@ -700,6 +719,8 @@ func releaseRuleCases() []ruleCase {
 	const (
 		msgWithdrawal  = "an emergency withdrawal names the prefixes it withdraws, and only it does"
 		msgReactivate  = "only a Release reactivates"
+		msgRestore     = "only a Release restores prefixes"
+		msgRestoreCIDR = "restored prefixes are prefixes"
 		msgCIDR        = "withdrawn prefixes are prefixes"
 		msgStartedAt   = "a started release records when it started"
 		msgOnlyFailed  = "only a failed release verifies recovery"
@@ -750,6 +771,33 @@ func releaseRuleCases() []ruleCase {
 		{name: "emergency withdrawal with a withdrawn address", want: msgCIDR, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
 			ra.Spec.WithdrawnPrefixes = []string{"192.0.2.1"}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "release restores prefixes", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.RestoredPrefixes = []string{withdrawPrefix}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "emergency withdrawal restores prefixes", want: msgRestore, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
+			ra.Spec.WithdrawnPrefixes = []string{withdrawPrefix}
+			ra.Spec.RestoredPrefixes = []string{"198.51.100.0/24"}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "release restores an address", want: msgRestoreCIDR, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.RestoredPrefixes = []string{"192.0.2.1"}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "release restores 65 prefixes", want: "spec.restoredPrefixes: Too many: 65: must have at most 64 items", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			for i := range 65 {
+				ra.Spec.RestoredPrefixes = append(ra.Spec.RestoredPrefixes, fmt.Sprintf("192.0.2.%d/32", i))
+			}
 
 			return c.Create(ctx, ra)
 		}},

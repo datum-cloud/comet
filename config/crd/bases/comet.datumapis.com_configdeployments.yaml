@@ -281,8 +281,9 @@ spec:
                     type: boolean
                   revokedPrefixes:
                     description: |-
-                      RevokedPrefixes are prefixes no recovery target may originate. They
-                      can be added, never removed.
+                      RevokedPrefixes are prefixes no recovery target may originate. An
+                      EmergencyWithdrawal adds them. Only a promotion, which raises the
+                      epoch, removes one, under a Release that restores it.
                     items:
                       maxLength: 43
                       type: string
@@ -429,10 +430,11 @@ spec:
                 in sourceHandoff
               rule: oldSelf.source != 'Managed' || self.source == 'Managed' || (self.source
                 == 'Baseline' && has(self.sourceHandoff))
-            - message: revoked prefixes stay revoked
-              rule: '!has(oldSelf.recovery) || !has(oldSelf.recovery.revokedPrefixes)
-                || (has(self.recovery) && has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p,
-                p in self.recovery.revokedPrefixes))'
+            - message: a revoked prefix is lifted only with a new epoch
+              rule: self.activationEpoch > oldSelf.activationEpoch || !has(oldSelf.recovery)
+                || !has(oldSelf.recovery.revokedPrefixes) || (has(self.recovery) &&
+                has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p,
+                p in self.recovery.revokedPrefixes))
           status:
             description: ConfigDeploymentStatus is what the agent observed.
             properties:

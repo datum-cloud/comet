@@ -249,6 +249,22 @@ spec:
                 maxLength: 63
                 minLength: 1
                 type: string
+              restoredPrefixes:
+                description: |-
+                  RestoredPrefixes are revoked prefixes a Release lifts, so that its
+                  targets may originate them again. Each must be a whole entry of every
+                  target deployment's revoked prefixes, and the promotion removes it in
+                  the write that raises the epoch. A target gets that promotion even
+                  when its revision is already committed. Only a Release restores.
+                items:
+                  maxLength: 43
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
+                x-kubernetes-validations:
+                - message: restored prefixes are prefixes
+                  rule: self.all(p, isCIDR(p))
               sequence:
                 description: |-
                   Sequence orders releases in the installation. It only rises: a Release
@@ -306,6 +322,8 @@ spec:
                 only it does
               rule: (self.type == 'EmergencyWithdrawal') == (has(self.withdrawnPrefixes)
                 && size(self.withdrawnPrefixes) > 0)
+            - message: only a Release restores prefixes
+              rule: self.type == 'Release' || !has(self.restoredPrefixes)
             - message: only a Release reactivates
               rule: self.type == 'Release' || !has(self.deployments) || self.deployments.all(d,
                 !has(d.reactivate) || !d.reactivate)

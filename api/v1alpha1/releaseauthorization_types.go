@@ -133,6 +133,19 @@ const (
 	ReleaseReasonDeploymentDegraded = "DeploymentDegraded"
 )
 
+// Progressing condition reasons for a target of a Release that restores
+// prefixes.
+const (
+	// ReleaseReasonPrefixNotRevoked means the target's deployment does not
+	// list a restored prefix as a revoked entry of its own.
+	ReleaseReasonPrefixNotRevoked = "PrefixNotRevoked"
+
+	// ReleaseReasonPrefixWithdrawnSince means an EmergencyWithdrawal that
+	// started after the Release revoked a restored prefix at the target's
+	// deployment, so lifting it would undo the newer withdrawal.
+	ReleaseReasonPrefixWithdrawnSince = "PrefixWithdrawnSince"
+)
+
 // ReleaseAuthorization permits the rollout manager to promote named
 // revisions, or, as a DriftRestore, to reactivate committed ones. Its spec
 // is immutable, and the controller enforces the order between them. A Release
@@ -171,6 +184,7 @@ type ReleaseAuthorization struct {
 // +kubebuilder:validation:XValidation:rule="self.type != 'DriftRestore' || (has(self.deploymentSelector) && !has(self.deployments) && !has(self.withdrawnPrefixes) && !has(self.inputManifest))",message="a DriftRestore selects deployments with deploymentSelector and names no revision or digest targets"
 // +kubebuilder:validation:XValidation:rule="self.type == 'DriftRestore' || (has(self.deployments) && size(self.deployments) > 0 && !has(self.deploymentSelector))",message="a Release or EmergencyWithdrawal names its deployment targets and no deploymentSelector"
 // +kubebuilder:validation:XValidation:rule="(self.type == 'EmergencyWithdrawal') == (has(self.withdrawnPrefixes) && size(self.withdrawnPrefixes) > 0)",message="an emergency withdrawal names the prefixes it withdraws, and only it does"
+// +kubebuilder:validation:XValidation:rule="self.type == 'Release' || !has(self.restoredPrefixes)",message="only a Release restores prefixes"
 // +kubebuilder:validation:XValidation:rule="self.type == 'Release' || !has(self.deployments) || self.deployments.all(d, !has(d.reactivate) || !d.reactivate)",message="only a Release reactivates"
 type ReleaseAuthorizationSpec struct {
 	// Type is Release, EmergencyWithdrawal or DriftRestore.
@@ -210,6 +224,18 @@ type ReleaseAuthorizationSpec struct {
 	// +kubebuilder:validation:items:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="withdrawn prefixes are prefixes"
 	WithdrawnPrefixes []string `json:"withdrawnPrefixes,omitempty"`
+
+	// RestoredPrefixes are revoked prefixes a Release lifts, so that its
+	// targets may originate them again. Each must be a whole entry of every
+	// target deployment's revoked prefixes, and the promotion removes it in
+	// the write that raises the epoch. A target gets that promotion even
+	// when its revision is already committed. Only a Release restores.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=43
+	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="restored prefixes are prefixes"
+	RestoredPrefixes []string `json:"restoredPrefixes,omitempty"`
 
 	// FailureDomains are the failure domains the release touches.
 	// +optional

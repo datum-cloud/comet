@@ -28,6 +28,8 @@ func TestWithdrawals(t *testing.T) {
 		"second waits":       testSecondWithdrawal,
 		"after a failed one": testWithdrawalAfterFailedOne,
 		"unreleased change":  testWithdrawalWithUnreleasedChange,
+		"restore":            testRestore,
+		"lift only":          testLiftOnly,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, env)
@@ -247,6 +249,102 @@ func testWithdrawalWithUnreleasedChange(t *testing.T, f *fixture) {
 	f.waitEpoch(t, "element-2", 3)
 	f.report(t, "element-2", applied)
 	f.waitRelease(t, next, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+// withdrawAt has a release commit a revision of element-1 that originates
+// withdrawnPrefix and keptPrefix, then a withdrawal commit one without
+// withdrawnPrefix. It returns the element's network and the first revision.
+func withdrawAt(t *testing.T, f *fixture) (*cometv1alpha1.BGPNetwork, string) {
+	t.Helper()
+	n := &cometv1alpha1.BGPNetwork{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "element-1-network"},
+		Spec: cometv1alpha1.BGPNetworkSpec{
+			NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "element-1"}, AddressFamily: "ipv4",
+			Prefixes: []cometv1alpha1.IPPrefix{withdrawnPrefix, keptPrefix},
+		},
+	}
+	if err := f.Create(t.Context(), n); err != nil {
+		t.Fatal(err)
+	}
+	f.member(t, "element-1")
+	release := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1"))
+	f.waitEpoch(t, "element-1", 1)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, release, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	first := candidateName(f.deploymentOf(t, "element-1"))
+	f.patch(t, n, func() { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{keptPrefix} })
+	d := f.waitDeploymentOf(t, "element-1", "a new candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != first })
+	f.stageOn(t, "element-1", candidateName(d), cometv1alpha1.ChangeClassNonDisruptive)
+	withdrawal := f.authorize(t, f.withdrawalOf(t, "withdrawal-2", 2, "element-1"))
+	f.waitEpoch(t, "element-1", 2)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, withdrawal, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	if r := f.deploymentOf(t, "element-1").Spec.Recovery; r == nil || !slices.Equal(r.RevokedPrefixes, []string{withdrawnPrefix}) {
+		t.Fatalf("recovery = %+v, want %s revoked", r, withdrawnPrefix)
+	}
+
+	return n, first
+}
+
+// wantNothingRevoked fails unless the deployment has no revoked prefix.
+func wantNothingRevoked(t *testing.T, d *cometv1alpha1.ConfigDeployment) {
+	t.Helper()
+	if r := d.Spec.Recovery; r != nil && len(r.RevokedPrefixes) > 0 {
+		t.Errorf("revoked prefixes = %v at epoch %d, want none", r.RevokedPrefixes, d.Spec.ActivationEpoch)
+	}
+}
+
+// testRestore announces a withdrawn prefix again: a release that originates it
+// is refused until it restores the prefix, and a later release needs nothing.
+func testRestore(t *testing.T, f *fixture) {
+	n, first := withdrawAt(t, f)
+
+	f.patch(t, n, func() { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{withdrawnPrefix, keptPrefix} })
+	f.waitDeploymentOf(t, "element-1", "the first candidate again", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) == first })
+	f.waitRelease(t, f.authorize(t, f.releaseOf(t, "release-3", 3, "element-1")), cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonRevokedPrefix)
+
+	f.stageOn(t, "element-1", first, cometv1alpha1.ChangeClassNonDisruptive)
+	restoring := f.releaseOf(t, "release-4", 4, "element-1")
+	restoring.Spec.RestoredPrefixes = []string{withdrawnPrefix}
+	restoring = f.authorize(t, restoring)
+	d := f.waitEpoch(t, "element-1", 3)
+	if activeRevision(d) != first || d.Spec.AuthorizationRef.UID != string(restoring.UID) {
+		t.Errorf("active revision = %s under %s, want %s under %s", activeRevision(d), d.Spec.AuthorizationRef.Name, first, restoring.Name)
+	}
+	wantNothingRevoked(t, d)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, restoring, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	// A later release that originates the prefix names nothing.
+	before := candidateName(f.deploymentOf(t, "element-1"))
+	f.patch(t, n, func() { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{withdrawnPrefix, keptPrefix, "203.0.113.0/24"} })
+	d = f.waitDeploymentOf(t, "element-1", "a new candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != before })
+	f.stageOn(t, "element-1", candidateName(d), cometv1alpha1.ChangeClassNonDisruptive)
+	later := f.authorize(t, f.releaseOf(t, "release-5", 5, "element-1"))
+	f.waitEpoch(t, "element-1", 4)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, later, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+// testLiftOnly lifts a revoked prefix under a release of the revision the
+// deployment has committed, which gets a new epoch for it.
+func testLiftOnly(t *testing.T, f *fixture) {
+	withdrawAt(t, f)
+	// The withdrawal's promotion changed the generation its revision was
+	// staged for.
+	current := candidateName(f.deploymentOf(t, "element-1"))
+	f.stageOn(t, "element-1", current, cometv1alpha1.ChangeClassNoChange)
+	lift := f.releaseOf(t, "release-3", 3, "element-1")
+	lift.Spec.RestoredPrefixes = []string{withdrawnPrefix}
+	lift = f.authorize(t, lift)
+	d := f.waitEpoch(t, "element-1", 3)
+	if activeRevision(d) != current {
+		t.Errorf("active revision = %s, want the committed %s", activeRevision(d), current)
+	}
+	wantNothingRevoked(t, d)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, lift, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
 }
 
 // newRevision changes the element's intent and returns the revision that the

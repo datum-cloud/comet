@@ -171,8 +171,9 @@ func stateOf(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAu
 		return targetSuperseded
 	}
 	// A target that asks for a new epoch gets one on the revision it has. So
-	// does a withdrawal's, because its promotion also revokes the prefixes.
-	if !target.Reactivate && !target.Retire && !withdraws(release) {
+	// does a withdrawal's, because its promotion also revokes the prefixes, and
+	// a restoring release's, because its promotion lifts them.
+	if !target.Reactivate && !target.Retire && !withdraws(release) && len(release.Spec.RestoredPrefixes) == 0 {
 		if c := committed(d); c != nil && c.epoch == d.Spec.ActivationEpoch && c.revision == target.Revision && c.digest == target.ActivationDependencyDigest {
 			return targetCommitted
 		}
@@ -336,14 +337,16 @@ func checkTarget(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alp
 			return refuse(cometv1alpha1.ReleaseReasonNotCommitted, "it does not have revision %s committed, so it cannot reactivate it", target.Revision)
 		}
 	}
-	if d.Spec.Recovery != nil {
-		prefix, err := originatedWithin(revision, d.Spec.Recovery.RevokedPrefixes)
-		if err != nil {
-			return err
-		}
-		if prefix != "" {
-			return refuse(cometv1alpha1.ReleaseReasonRevokedPrefix, "revision %s originates %s, which is revoked there", revision.Name, prefix)
-		}
+	if err := checkRestored(release, d, refuse); err != nil {
+		return err
+	}
+	// A withdrawn prefix is checkWithdrawal's to report.
+	prefix, err := originatedWithin(revision, keptRevoked(d, release))
+	if err != nil {
+		return err
+	}
+	if prefix != "" {
+		return refuse(cometv1alpha1.ReleaseReasonRevokedPrefix, "revision %s originates %s, which is revoked there", revision.Name, prefix)
 	}
 	if manifest := release.Spec.InputManifest; len(manifest) > 0 {
 		pinned := inputDigests(manifest)
@@ -356,6 +359,73 @@ func checkTarget(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alp
 	}
 	if withdraws(release) {
 		return checkWithdrawal(release, objects, refuse)
+	}
+
+	return nil
+}
+
+// checkRestored returns a targetError unless the deployment lists every prefix
+// the release restores as a revoked entry. A prefix inside an entry does not
+// count, because only a whole entry is lifted. A deployment already promoted
+// under the release has lifted them, so it is not checked again.
+func checkRestored(release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment, refuse func(reason, format string, args ...any) error) error {
+	if len(release.Spec.RestoredPrefixes) == 0 || promotedUnder(d, release) {
+		return nil
+	}
+	var revoked []string
+	if d.Spec.Recovery != nil {
+		revoked = d.Spec.Recovery.RevokedPrefixes
+	}
+	covers, err := parsePrefixes(revoked)
+	if err != nil {
+		return err
+	}
+	for _, restored := range release.Spec.RestoredPrefixes {
+		if slices.ContainsFunc(revoked, func(entry string) bool { return samePrefix(entry, restored) }) {
+			continue
+		}
+		p, err := netip.ParsePrefix(restored)
+		if err != nil {
+			return fmt.Errorf("parse a restored prefix: %w", err)
+		}
+		for i, cover := range covers {
+			if within(p, []netip.Prefix{cover}) {
+				return refuse(cometv1alpha1.ReleaseReasonPrefixNotRevoked,
+					"it has not revoked %s, which is inside revoked %s; only a whole revoked entry can be restored", restored, revoked[i])
+			}
+		}
+
+		return refuse(cometv1alpha1.ReleaseReasonPrefixNotRevoked, "it has not revoked %s, so the release cannot restore it there", restored)
+	}
+
+	return nil
+}
+
+// checkWithdrawnSince returns a targetError if an EmergencyWithdrawal that
+// started after the release withdraws a prefix the release restores at the
+// target's deployment. Lifting it would undo the newer decision, whether or not
+// that withdrawal reached the deployment.
+func checkWithdrawnSince(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget, authorizations []cometv1alpha1.ReleaseAuthorization) error {
+	if len(release.Spec.RestoredPrefixes) == 0 || release.Status.StartedAt == nil {
+		return nil
+	}
+	for i := range authorizations {
+		other := &authorizations[i]
+		if !withdraws(other) || other.Status.StartedAt == nil || !release.Status.StartedAt.Before(other.Status.StartedAt) {
+			continue
+		}
+		if !slices.ContainsFunc(other.Spec.Deployments, func(t cometv1alpha1.ReleaseTarget) bool {
+			return t.Deployment == target.Deployment && t.DeploymentUID == target.DeploymentUID
+		}) {
+			continue
+		}
+		for _, restored := range release.Spec.RestoredPrefixes {
+			if slices.ContainsFunc(other.Spec.WithdrawnPrefixes, func(withdrawn string) bool { return samePrefix(withdrawn, restored) }) {
+				return &targetError{cometv1alpha1.ReleaseReasonPrefixWithdrawnSince,
+					fmt.Sprintf("deployment %s: emergency withdrawal %s, which started after this release, withdraws %s there; cut a new release to restore it",
+						target.Deployment, other.Name, restored)}
+			}
+		}
 	}
 
 	return nil

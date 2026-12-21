@@ -32,6 +32,10 @@ func Setup(mgr ctrl.Manager, cfg *Config) error {
 	if err := revisions.setup(mgr); err != nil {
 		return fmt.Errorf("revision reconciler: %w", err)
 	}
+	enrollments := &enrollmentReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader()}
+	if err := enrollments.setup(mgr); err != nil {
+		return fmt.Errorf("enrollment reconciler: %w", err)
+	}
 	if err := setupWebhooks(mgr, cfg); err != nil {
 		return err
 	}

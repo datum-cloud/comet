@@ -80,6 +80,9 @@ type fixture struct {
 
 	// clients write as each writer, by managed-by value.
 	clients map[string]client.Client
+
+	// cached reads through the controller's cache.
+	cached client.Client
 }
 
 // newFixture returns a fixture for the installation namespace. Every case
@@ -89,10 +92,12 @@ func newFixture(t *testing.T, env *controllerEnv) *fixture {
 	t.Helper()
 	t.Cleanup(func() {
 		ctx := context.Background()
-		if err := env.deleteAll(ctx); err != nil {
-			t.Fatal(err)
-		}
 		eventually(t, func() error {
+			// Again each time, because the controller creates a deployment
+			// that is deleted before its enrollment.
+			if err := env.deleteAll(ctx); err != nil {
+				return err
+			}
 			for kind := range writersByKind {
 				list, err := newList(env.Scheme, kind)
 				if err != nil {
@@ -110,7 +115,7 @@ func newFixture(t *testing.T, env *controllerEnv) *fixture {
 		})
 	})
 
-	return &fixture{Client: authoringClient{env.clients[deploymentRepo]}, ns: testNamespace, agent: env.clients[cometAgent], clients: env.clients}
+	return &fixture{Client: authoringClient{env.clients[deploymentRepo]}, ns: testNamespace, agent: env.clients[cometAgent], clients: env.clients, cached: env.cached}
 }
 
 func newList(scheme *runtime.Scheme, kind string) (client.ObjectList, error) {

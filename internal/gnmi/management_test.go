@@ -14,6 +14,27 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// A message that names the first instance with a problem has to name the same
+// one each time.
+func TestNetworkInstancesSorted(t *testing.T) {
+	want := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	s := mustDial(t, startStub(t, &stubServer{get: func(string) (*gpb.GetResponse, error) {
+		return &gpb.GetResponse{Notification: []*gpb.Notification{{Update: []*gpb.Update{jsonUpdate("/network-instances",
+			`{"network-instance": [{"name": "c"}, {"name": "h"}, {"name": "a"}, {"name": "f"}, {"name": "b"}, {"name": "g"}, {"name": "e"}, {"name": "d"}]}`)}}}}, nil
+	}}, "127.0.0.1"))
+	instances, err := s.NetworkInstances(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for i := range instances {
+		got = append(got, instances[i].Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("instances = %v, want %v", got, want)
+	}
+}
+
 // Elements answer for interfaces and network instances in different shapes.
 func TestManagementShapes(t *testing.T) {
 	const instances = "/network-instances/network-instance"

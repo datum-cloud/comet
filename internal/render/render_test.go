@@ -322,10 +322,20 @@ func TestRenderCompile(t *testing.T) {
 
 func TestDigest(t *testing.T) {
 	const mtu = 9000
+	in := input(t)
+	in.Platform.Spec.OwnedPaths = append(in.Platform.Spec.OwnedPaths, "native:/banner", "/banner")
+	// native is an operation on a path of another origin, with a JSON value.
+	native := func() *gpb.Update {
+		return &gpb.Update{
+			Path: &gpb.Path{Origin: "native", Elem: []*gpb.PathElem{{Name: "banner"}}},
+			Val:  &gpb.TypedValue{Value: &gpb.TypedValue_JsonVal{JsonVal: []byte(`{"text":"hello"}`)}},
+		}
+	}
 	request := func(mtu int, reverse bool) *gpb.SetRequest {
 		req := &gpb.SetRequest{
 			Prefix: &gpb.Path{Target: "leaf1"},
 			Replace: []*gpb.Update{
+				native(),
 				replace("/interfaces/interface[name=eth1]", fmt.Sprintf(`{"config": {"mtu": %d, "name": "eth1", "description": "<uplink>"}}`, mtu)),
 				replace("/lacp/interfaces", `{"openconfig-lacp:interface": []}`),
 			},
@@ -343,7 +353,7 @@ func TestDigest(t *testing.T) {
 
 		return req
 	}
-	r := mustRender(t, compiles(request(mtu, false)), input(t))
+	r := mustRender(t, compiles(request(mtu, false)), in)
 	const golden = "testdata/digest.golden"
 	if *update {
 		if err := os.WriteFile(golden, []byte(r.Digest+"\n"), 0o600); err != nil {
@@ -358,19 +368,27 @@ func TestDigest(t *testing.T) {
 		t.Errorf("digest = %s, want %s: promotions hold digests, so this must not change", got, want)
 	}
 
-	reordered := mustRender(t, compiles(request(mtu, true)), input(t))
+	reordered := mustRender(t, compiles(request(mtu, true)), in)
 	if reordered.Digest != r.Digest {
 		t.Error("the order of the operations, the form of the JSON or an extension changes the digest")
 	}
 	if len(reordered.Request.GetExtension()) != 0 || reordered.Request.GetPrefix() != nil {
 		t.Errorf("request = %v, want only what the digest covers", reordered.Request)
 	}
-	if other := mustRender(t, compiles(request(mtu+1, false)), input(t)); other.Digest == r.Digest {
-		t.Error("a changed value does not change the digest")
-	}
-	asDelete := request(mtu, false)
-	asDelete.Delete, asDelete.Replace = append(asDelete.Delete, asDelete.Replace[1].GetPath()), asDelete.Replace[:1]
-	if other := mustRender(t, compiles(asDelete), input(t)); other.Digest == r.Digest {
-		t.Error("a delete in place of a replace does not change the digest")
+	for what, change := range map[string]func(*gpb.SetRequest){
+		"another value": func(req *gpb.SetRequest) { req.Replace = request(mtu+1, false).GetReplace() },
+		"a delete in place of a replace": func(req *gpb.SetRequest) {
+			req.Delete, req.Replace = append(req.Delete, req.Replace[2].GetPath()), req.Replace[:2]
+		},
+		"another encoding of a value": func(req *gpb.SetRequest) {
+			req.Replace[0].Val = replace("/banner", string(req.Replace[0].GetVal().GetJsonVal())).GetVal()
+		},
+		"another origin of a path": func(req *gpb.SetRequest) { req.Replace[0].Path.Origin = "" },
+	} {
+		req := request(mtu, false)
+		change(req)
+		if other := mustRender(t, compiles(req), in); other.Digest == r.Digest {
+			t.Errorf("%s does not change the digest", what)
+		}
 	}
 }

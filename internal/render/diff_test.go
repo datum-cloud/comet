@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/gnmi"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
@@ -91,6 +92,30 @@ func TestDiffUnusedPort(t *testing.T) {
 	}
 }
 
+// A leaf that repeats its list entry's key is no difference, and any other
+// value there is one.
+func TestDiffRepeatedKey(t *testing.T) {
+	const eth1 = "/interfaces/interface[name=eth1]"
+	in := owning(t, "/interfaces/interface[name=*]")
+	p := setting(replace(eth1+"/config", `{"mtu":1500}`))
+	for value, want := range map[string]string{
+		"eth1": "",
+		"eth2": "- " + eth1 + "/config/name: (value withheld)\n",
+	} {
+		d := mustDiff(t, p, in, replace(eth1+"/config", `{"mtu":1500,"name":"`+value+`"}`))
+		if d.Text != want || (d.Class == cometv1alpha1.ChangeClassNoChange) != (want == "") {
+			t.Errorf("with name %s: class %s and diff %q, want %q", value, d.Class, d.Text, want)
+		}
+	}
+	// An entry that only one side has is a difference, even with nothing but
+	// its key.
+	in = owning(t, "/lists")
+	d := mustDiff(t, setting(replace("/lists", `{}`)), in, replace("/lists/list[id=1]/id", `1`))
+	if want := "- /lists/list[id=(value withheld)]/id: (value withheld)\n"; !strings.Contains(d.Text, want) || d.Class == cometv1alpha1.ChangeClassNoChange {
+		t.Errorf("class %s and diff %q, want it to contain %q", d.Class, d.Text, want)
+	}
+}
+
 func TestDiffOrder(t *testing.T) {
 	const path = "/routing-policy/policy-definitions"
 	statement := func(name string) string { return fmt.Sprintf(`{"name":%q,"config":{"name":%q}}`, name, name) }
@@ -131,6 +156,150 @@ func TestDiffClass(t *testing.T) {
 				t.Errorf("class = %s, want %s; diff:\n%s", d.Class, tc.want, d.Text)
 			}
 		})
+	}
+}
+
+// A NoChange rule does not hide that something changes.
+func TestDiffNoChangeRule(t *testing.T) {
+	in := owning(t, "/other")
+	in.Platform.Status.Declaration.ChangeClasses = []cometv1alpha1.PlatformChangeClassRule{{Path: "/other", Class: cometv1alpha1.PlatformChangeClassNoChange}}
+	for name, tc := range map[string]struct {
+		rendered, config string
+		want             cometv1alpha1.ChangeClass
+	}{
+		"equal":            {`{"a":1}`, `{"a":1}`, cometv1alpha1.ChangeClassNoChange},
+		"another value":    {`{"a":1}`, `{"a":2}`, cometv1alpha1.ChangeClassNonDisruptive},
+		"an added leaf":    {`{"a":1,"b":1}`, `{"a":1}`, cometv1alpha1.ChangeClassNonDisruptive},
+		"a removed leaf":   {`{"a":1}`, `{"a":1,"b":1}`, cometv1alpha1.ChangeClassNonDisruptive},
+		"an added entry":   {`{"l":[{"id":1},{"id":2}]}`, `{"l":[{"id":1}]}`, cometv1alpha1.ChangeClassNonDisruptive},
+		"a removed entry":  {`{"l":[{"id":1}]}`, `{"l":[{"id":1},{"id":2}]}`, cometv1alpha1.ChangeClassNonDisruptive},
+		"another position": {`{"l":[{"id":1},{"id":2}]}`, `{"l":[{"id":2},{"id":1}]}`, cometv1alpha1.ChangeClassNonDisruptive},
+	} {
+		d := mustDiff(t, setting(replace("/other", tc.rendered)), in, replace("/other", tc.config))
+		if d.Class != tc.want || slices.ContainsFunc(d.Paths, func(p cometv1alpha1.StagedPath) bool { return p.Class != tc.want }) {
+			t.Errorf("%s: class %s and paths %v, want %s", name, d.Class, d.Paths, tc.want)
+		}
+	}
+}
+
+// An interface that comet deletes is a change also when the provider finds
+// nothing in its config that differs from a default. For a subtree that the
+// provider deletes, its canonical form decides.
+func TestDiffDelete(t *testing.T) {
+	const lo1 = "/interfaces/interface[name=lo1]"
+	in := owning(t, "/interfaces/interface[name=*]", "/lacp/interfaces")
+	in.Interfaces = []gnmi.Interface{{Name: "lo1", Type: "softwareLoopback", Configured: true}}
+	p := compiles(&gpb.SetRequest{Delete: []*gpb.Path{replace("/lacp/interfaces", "").GetPath()}})
+	unchanged := p.normalize
+	p.normalize = func(*providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
+		return &providerv1alpha1.NormalizeResponse{Payload: payload(&providerv1alpha1.GNMIPayload{})}, nil
+	}
+	config := []*gpb.Update{replace(lo1+"/config", `{"enabled":true}`), replace("/lacp/interfaces", `{"system-priority":32768}`)}
+
+	d := mustDiff(t, p, in, config...)
+	if want := []cometv1alpha1.StagedPath{{Path: lo1, Class: cometv1alpha1.ChangeClassDisruptive}}; d.Class != cometv1alpha1.ChangeClassDisruptive || !slices.Equal(d.Paths, want) {
+		t.Errorf("class %s and paths %v, want Disruptive and %v", d.Class, d.Paths, want)
+	}
+	if want := "- " + lo1 + "\n"; d.Text != want {
+		t.Errorf("diff = %q, want %q", d.Text, want)
+	}
+
+	in.Interfaces = nil
+	if d := mustDiff(t, p, in, config[1]); d.Class != cometv1alpha1.ChangeClassNoChange || d.Text != "" {
+		t.Errorf("class %s and diff %q for a subtree with defaults only, want no difference", d.Class, d.Text)
+	}
+	p.normalize = unchanged
+	if d := mustDiff(t, p, in, config[1]); d.Class == cometv1alpha1.ChangeClassNoChange {
+		t.Error("a subtree with config is deleted without a difference")
+	}
+}
+
+// Config outside the owned paths cannot be compared, so the provider must not
+// return any.
+func TestDiffRefusesConfigOutsideOwnedPaths(t *testing.T) {
+	const instance = "/network-instances/network-instance[name=default]"
+	in := owning(t, instance+"/vlans")
+	for name, tc := range map[string]struct {
+		extra *gpb.Update
+		ok    bool
+	}{
+		"nothing":              {nil, true},
+		"another subtree":      {replace("/system/config/hostname", `"leaf1"`), false},
+		"another entry":        {replace("/network-instances/network-instance[name=other]/vlans/mode", `1`), false},
+		"another origin":       {&gpb.Update{Path: &gpb.Path{Origin: "native", Elem: replace(instance+"/vlans/mode", "").GetPath().GetElem()}, Val: replace("/", `1`).GetVal()}, false},
+		"the key above":        {replace(instance+"/name", `"default"`), true},
+		"the key in config":    {replace(instance+"/config/name", `"default"`), true},
+		"another key above":    {replace(instance+"/config/name", `"other"`), false},
+		"the key of a sibling": {replace("/network-instances/network-instance[name=other]/name", `"other"`), false},
+		"a leaf above":         {replace(instance+"/config/type", `"DEFAULT_INSTANCE"`), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := setting(replace(instance+"/vlans", `{"mode":1}`))
+			p.normalize = func(req *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
+				out := req.GetPayload()
+				if tc.extra != nil {
+					out.GetGnmi().GetNotifications()[0].Update = append(out.GetGnmi().GetNotifications()[0].GetUpdate(), tc.extra)
+				}
+
+				return &providerv1alpha1.NormalizeResponse{Payload: out}, nil
+			}
+			d, err := diffOf(t, p, in, replace(instance+"/vlans", `{"mode":1}`))
+			if tc.ok {
+				if err != nil || d.Class != cometv1alpha1.ChangeClassNoChange {
+					t.Errorf("difference %+v and error %v, want no change", d, err)
+				}
+			} else if !errors.Is(err, ErrProvider) || !strings.Contains(err.Error(), "outside the platform's owned paths") {
+				t.Errorf("error = %v, want ErrProvider for config outside the owned paths", err)
+			}
+		})
+	}
+}
+
+// Which list keys can be shown.
+func TestDiffKeys(t *testing.T) {
+	const secret = "s3cr3t-hash"
+	in := owning(t, "/system", "/interfaces/interface[name=*]")
+	in.Platform.Status.Declaration.ChangeClasses = []cometv1alpha1.PlatformChangeClassRule{
+		{Path: "/system/vlans/vlan[id=*]", Class: cometv1alpha1.PlatformChangeClassNonDisruptive},
+	}
+	p := setting(replace("/system", `{}`))
+	// The provider splits the list by keys that it made from the entries.
+	request := []*gpb.Update{replace("/system/users/user[hash=abc][name=admin]/role", `"a"`)}
+	first := true
+	p.normalize = func(req *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
+		if first {
+			first = false
+
+			return &providerv1alpha1.NormalizeResponse{Payload: payload(&providerv1alpha1.GNMIPayload{Notifications: []*gpb.Notification{{Update: request}}})}, nil
+		}
+
+		return &providerv1alpha1.NormalizeResponse{Payload: req.GetPayload()}, nil
+	}
+	d := mustDiff(t, p, in,
+		replace("/system/users/user[hash="+secret+"][name=bob]/role", `"b"`),
+		replace("/system/users/user[hash="+secret+"][name=admin]/role", `"b"`),
+		replace("/system/vlans/vlan[id=20]/name", `"old"`),
+	)
+	shown := d.Text
+	for _, p := range d.Paths {
+		shown += p.Path + "\n"
+	}
+	for _, hidden := range []string{secret, "bob"} {
+		if strings.Contains(shown, hidden) {
+			t.Errorf("the difference shows %q, which only the element has:\n%s", hidden, shown)
+		}
+	}
+	for _, path := range []string{
+		"/system/users/user[hash=abc][name=admin]/role",
+		"/system/users/user[hash=(value withheld)][name=(value withheld)]/role",
+		// The request has this name too.
+		"/system/users/user[hash=(value withheld)][name=admin]/role",
+		// The platform names this key, so a removed entry stays readable.
+		"/system/vlans/vlan[id=20]/name",
+	} {
+		if !strings.Contains(d.Text, " "+path+": ") || !slices.ContainsFunc(d.Paths, func(p cometv1alpha1.StagedPath) bool { return p.Path == path }) {
+			t.Errorf("the difference does not name %s:\n%s", path, shown)
+		}
 	}
 }
 

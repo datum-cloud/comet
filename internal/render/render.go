@@ -83,6 +83,9 @@ type operation struct {
 	value []byte
 	// ietf is whether value is JSON_IETF rather than JSON.
 	ietf bool
+	// removes is whether comet added the delete for an interface that has
+	// config and that intent does not name.
+	removes bool
 }
 
 // Render compiles a revision, completes the request for the interfaces that
@@ -281,7 +284,7 @@ func complete(operations []operation, in Input, owned, never []*gpb.Path) ([]ope
 			}
 			out = append(out, port...)
 		case iface.Configured:
-			out = append(out, operation{path: path})
+			out = append(out, operation{path: path, removes: true})
 		}
 	}
 	if len(refused.Reasons) > 0 {

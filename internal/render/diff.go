@@ -104,27 +104,30 @@ func Diff(ctx context.Context, provider providerv1alpha1.ProviderClient, in Inpu
 
 	keys := knownKeys{}
 	for _, rule := range rules {
-		keys.add(rule.path)
-	}
-	for _, l := range want {
-		keys.add(l.path)
-	}
-	for _, op := range r.operations {
-		keys.add(op.path)
+		keys.name(rule.path)
 	}
 	for _, p := range r.owned {
-		keys.add(p)
+		keys.name(p)
+	}
+	for _, l := range want {
+		keys.hold(l.path)
+	}
+	var removed []*gpb.Path
+	for _, op := range r.operations {
+		keys.hold(op.path)
+		if op.removes {
+			removed = append(removed, op.path)
+		}
 	}
 	if err := covered(have, r, keys); err != nil {
 		return nil, err
 	}
 
-	return compare(want, have, set, keys, rules), nil
+	return compare(want, have, set, removed, keys, rules), nil
 }
 
-// normalize returns config in the provider's canonical form, by path, as far
-// as it is owned. The provider has seen the element's config, so an error
-// gives its code only.
+// normalize returns config in the provider's canonical form, by path. The
+// provider has seen the element's config, so an error gives its code only.
 func normalize(ctx context.Context, provider providerv1alpha1.ProviderClient, in Input, owned []*gpb.Path, updates []*gpb.Update) (map[string]leaf, error) {
 	out := map[string]leaf{}
 	if len(updates) == 0 {
@@ -152,10 +155,31 @@ func normalize(ctx context.Context, provider providerv1alpha1.ProviderClient, in
 			flatten(out, join(n.GetPrefix(), u.GetPath()), v)
 		}
 	}
-	// A provider can add the key leaves of the lists above an owned path.
-	maps.DeleteFunc(out, func(_ string, l leaf) bool { return !underAny(l.path, owned) })
+	for id, l := range out {
+		if underAny(l.path, owned) {
+			continue
+		}
+		if !keyAbove(l, owned) {
+			// Left out, a difference there would go unseen.
+			return nil, fmt.Errorf("%w: Normalize returned config outside the platform's owned paths", ErrProvider)
+		}
+		delete(out, id)
+	}
 
 	return out, nil
+}
+
+// keyAbove reports whether l is only the copy of the key of a list entry above
+// an owned path. A provider that splits config by its schema adds those, and
+// they say no more than the paths below them do.
+func keyAbove(l leaf, owned []*gpb.Path) bool {
+	entry := keyedEntry(l)
+
+	return entry != nil && slices.ContainsFunc(owned, func(p *gpb.Path) bool {
+		n := len(entry.GetElem())
+
+		return len(p.GetElem()) > n && declaration.Under(entry, &gpb.Path{Origin: p.GetOrigin(), Elem: p.GetElem()[:n]})
+	})
 }
 
 func value(val *gpb.TypedValue) (any, error) {
@@ -262,9 +286,17 @@ func covered(have map[string]leaf, r *Rendered, keys knownKeys) error {
 	return &RefusedError{Reasons: slices.Sorted(maps.Keys(left))}
 }
 
-func compare(want, have, set map[string]leaf, keys knownKeys, rules []changeRule) *Difference {
+// compare describes how want differs from have. removed are the interfaces
+// that the request deletes. Each is a change, also when the provider's
+// canonical form of its config is empty.
+func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKeys, rules []changeRule) *Difference {
 	all := maps.Clone(have)
 	maps.Copy(all, want)
+	gone := map[string]bool{}
+	for _, p := range removed {
+		id := declaration.FormatPath(p)
+		all[id], gone[id] = leaf{path: p}, true
+	}
 	d := &Difference{Class: cometv1alpha1.ChangeClassNoChange}
 	summary := map[string]cometv1alpha1.ChangeClass{}
 	var text strings.Builder
@@ -272,11 +304,13 @@ func compare(want, have, set map[string]leaf, keys knownKeys, rules []changeRule
 	for _, id := range slices.Sorted(maps.Keys(all)) {
 		before, had := have[id]
 		after, wanted := want[id]
-		if had && wanted && before.value == after.value {
-			continue
-		}
-		if !wanted && repeatsKey(before, want) || !had && repeatsKey(after, have) {
-			continue
+		if !gone[id] {
+			if had && wanted && before.value == after.value {
+				continue
+			}
+			if !wanted && repeatsKey(before, want) || !had && repeatsKey(after, have) {
+				continue
+			}
 		}
 		path := all[id].path
 		class := classify(path, rules)
@@ -289,7 +323,10 @@ func compare(want, have, set map[string]leaf, keys knownKeys, rules []changeRule
 		summary[shown] = class
 		d.Truncated = d.Truncated || cut
 
-		line, cut := diffLine(keys.hide(path), before, had, after, wanted, set[id])
+		line, cut := "- "+shown+"\n", false
+		if !gone[id] {
+			line, cut = diffLine(keys.hide(path), before, had, after, wanted, set[id])
+		}
 		d.Truncated = d.Truncated || cut
 		if full = full || text.Len()+len(line) > maxDiffBytes; !full {
 			text.WriteString(line)
@@ -323,9 +360,17 @@ func compare(want, have, set map[string]leaf, keys knownKeys, rules []changeRule
 // other has too. The path of the entry says as much. An unused port shows it:
 // the declared config cannot hold the port's name, and the element does.
 func repeatsKey(l leaf, other map[string]leaf) bool {
+	at := keyedEntry(l)
+
+	return at != nil && slices.ContainsFunc(slices.Collect(maps.Values(other)), func(o leaf) bool { return declaration.Under(o.path, at) })
+}
+
+// keyedEntry returns the path of the list entry whose key l is a copy of, or
+// nil if l is anything else.
+func keyedEntry(l leaf) *gpb.Path {
 	elems := l.path.GetElem()
 	if len(elems) < 2 {
-		return false
+		return nil
 	}
 	name := elems[len(elems)-1].GetName()
 	entry := elems[:len(elems)-1]
@@ -334,11 +379,10 @@ func repeatsKey(l leaf, other map[string]leaf) bool {
 	}
 	key, ok := entry[len(entry)-1].GetKey()[name]
 	if !ok || scalar(decode([]byte(l.value))) != key {
-		return false
+		return nil
 	}
-	at := &gpb.Path{Origin: l.path.GetOrigin(), Elem: entry}
 
-	return slices.ContainsFunc(slices.Collect(maps.Values(other)), func(o leaf) bool { return declaration.Under(o.path, at) })
+	return &gpb.Path{Origin: l.path.GetOrigin(), Elem: entry}
 }
 
 // diffLine describes one changed leaf, and reports whether it cut anything.
@@ -394,18 +438,41 @@ func pathText(p *gpb.Path) (string, bool) {
 	return text, cut
 }
 
-// knownKeys holds the list keys whose value can be shown, as the names of the
-// elements down to the list and the name of the key. They are the ones that
-// the platform or the request names. Any other key was found on the element,
-// and a provider may have made it from any leaf of the entry.
-type knownKeys map[string]bool
+// knownKeys holds the list keys that can be shown. Any other key was found on
+// the element, and a provider may have made it from any leaf of the entry.
+type knownKeys map[knownKey]bool
 
-func (k knownKeys) add(p *gpb.Path) {
-	var at strings.Builder
+// knownKey is a key of a list, which is given by the names of the elements
+// down to it.
+type knownKey struct {
+	list, key string
+	// value is the one value that can be shown, or empty for every value.
+	value string
+}
+
+// name adds the keys in a path of the platform. It says that they are keys
+// of the list, so all their values can be shown.
+func (k knownKeys) name(p *gpb.Path) {
+	eachKey(p, func(list, key, _ string) { k[knownKey{list: list, key: key}] = true })
+}
+
+// hold adds the keys in a path of the request, with the value they have
+// there. A provider can make up such a key, so another value of it stays
+// withheld.
+func (k knownKeys) hold(p *gpb.Path) {
+	eachKey(p, func(list, key, value string) {
+		if value != "" {
+			k[knownKey{list, key, value}] = true
+		}
+	})
+}
+
+func eachKey(p *gpb.Path, visit func(list, key, value string)) {
+	list := ""
 	for _, elem := range p.GetElem() {
-		at.WriteString("/" + declaration.ElemName(elem.GetName()))
-		for key := range elem.GetKey() {
-			k[at.String()+"["+key] = true
+		list += "/" + declaration.ElemName(elem.GetName())
+		for key, value := range elem.GetKey() {
+			visit(list, key, value)
 		}
 	}
 }
@@ -413,12 +480,12 @@ func (k knownKeys) add(p *gpb.Path) {
 // hide returns p without the values of the keys that are not known.
 func (k knownKeys) hide(p *gpb.Path) *gpb.Path {
 	out := &gpb.Path{Origin: p.GetOrigin()}
-	var at strings.Builder
+	list := ""
 	for _, elem := range p.GetElem() {
-		at.WriteString("/" + declaration.ElemName(elem.GetName()))
+		list += "/" + declaration.ElemName(elem.GetName())
 		shown := &gpb.PathElem{Name: elem.GetName(), Key: maps.Clone(elem.GetKey())}
-		for key := range shown.GetKey() {
-			if key != position && !k[at.String()+"["+key] {
+		for key, value := range shown.GetKey() {
+			if key != position && !k[knownKey{list: list, key: key}] && !k[knownKey{list, key, value}] {
 				shown.Key[key] = withheld
 			}
 		}
@@ -452,7 +519,8 @@ func changeRules(platform *cometv1alpha1.Platform) ([]changeRule, error) {
 // classify returns the class of the longest rule that matches a changed path,
 // or Disruptive when none does. Of two rules that fit equally well it takes
 // the more disruptive, and likewise for a rule that could be about the change
-// but is deeper, or names a key that the path does not have.
+// but is deeper, or names a key that the path does not have. It is never
+// NoChange, whatever a rule says, because the path did change.
 func classify(p *gpb.Path, rules []changeRule) cometv1alpha1.ChangeClass {
 	length := -1
 	class := cometv1alpha1.ChangeClassDisruptive
@@ -472,7 +540,7 @@ func classify(p *gpb.Path, rules []changeRule) cometv1alpha1.ChangeClass {
 		}
 	}
 
-	return class
+	return worst(class, cometv1alpha1.ChangeClassNonDisruptive)
 }
 
 // classes are in order of disruption.

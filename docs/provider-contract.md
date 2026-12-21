@@ -45,6 +45,9 @@ comet compares what `Compile` rendered with the element's config under the platf
 - The operations cover every subtree that the element can hold config in under the owned paths, also when the revision has nothing for it. A `delete` or an empty `replace` covers such a subtree. comet itself covers the interfaces that no `Interface` names.
 - A value is JSON or JSON_IETF. If it holds the key of its list entry, the key is the one in the path.
 - `Normalize` gives the same leaf the same path and the same JSON, whether it reads rendered config or config from an element.
+- `Normalize` returns only leaves under the owned paths, with the same origin. Any other leaf is a provider error and nothing is staged. The one exception is the key leaf of a list entry above an owned path, such as `name` of the network instance that holds an owned subtree. comet ignores it.
+- `Normalize` decides whether a subtree that `Compile` deletes was at its defaults, which is no change. An interface that comet itself deletes always counts as a change.
+- A change-class rule of `NO_CHANGE` never makes a real difference count as `NoChange`. comet reports such a difference as `NonDisruptive`.
 
 ## Contract version
 

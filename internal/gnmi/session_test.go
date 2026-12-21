@@ -270,8 +270,17 @@ func TestDialAddresses(t *testing.T) {
 	})
 
 	t.Run("no address answers", func(t *testing.T) {
-		target, cfg := startTarget(t, nil)
-		target.Close()
+		_, cfg := startTarget(t, nil)
+		// A port that was in use a moment ago and now refuses connections.
+		// Closing the target instead would race with the first dial.
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Port = portOf(t, l.Addr().String())
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
 		cfg.Addresses = []string{"127.0.0.1", "127.0.0.2"}
 		_, first := dial(t, cfg)
 		_, second := dial(t, cfg)

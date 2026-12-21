@@ -11485,10 +11485,11 @@ The OpenConfig model files name no copyright holder. They give their
 organization as the "OpenConfig working group". Their repository is under
 the Apache License, Version 2.0.
 
-Some of the files derive from IETF documents: openconfig-alarm-types,
+Of the files the bindings are generated from, including imported modules and
+submodules, these contain IETF code: openconfig-alarm-types,
 openconfig-if-ip, openconfig-inet-types, openconfig-interfaces,
-openconfig-isis-lsp, openconfig-mpls-ldp and openconfig-yang-types. They
-state:
+openconfig-isis-lsp (a submodule of openconfig-isis), openconfig-mpls-ldp
+and openconfig-yang-types. They state:
 
     IETF code is subject to the following copyright and license:
     Copyright (c) IETF Trust and the persons identified as authors of

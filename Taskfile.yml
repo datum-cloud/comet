@@ -222,12 +222,14 @@ tasks:
           echo "* Name: OpenConfig YANG models"
           echo "* Source: https://github.com/openconfig/public"
           echo "* Commit: {{.OPENCONFIG_MODELS_COMMIT}}"
-          echo "* License: Apache-2.0"
+          echo "* License: Apache-2.0, and the Simplified BSD License for IETF code"
           echo
           echo '```'
           cat "$dir/COPYRIGHT"
           echo
           cat "$dir/LICENSE"
+          echo
+          cat "$dir/LICENSE-IETF"
           echo '```'
         } >> NOTICE
 

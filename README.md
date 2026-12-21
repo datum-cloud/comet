@@ -244,7 +244,10 @@ in the platforms file.
 manager. Only `comet-controller` and `comet-agent` have controllers so far. The
 webhooks of `comet-controller` need a serving certificate and the
 `--writer-identity` flags before it can start (see
-[Admission](docs/design.md#admission)), and `comet-agent` needs `--site`.
+[Admission](docs/design.md#admission)), and `comet-agent` needs `--site` and
+the TLS files for platform providers, `--provider-tls-cert`,
+`--provider-tls-key` and `--provider-ca` (see
+[Running providers](docs/design.md#running-providers)).
 `comet-ssh`'s code lives in `internal/sshtool`, and lint rules keep it apart
 from the rest of the module.
 

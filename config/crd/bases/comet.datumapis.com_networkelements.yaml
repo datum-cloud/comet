@@ -220,8 +220,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  Conditions are Ready, Reachable, IdentityVerified, PlatformSupported,
-                  InventorySynced and IntentResolved.
+                  Conditions are Ready, Reachable, IdentityVerified, OutOfBandManagement,
+                  PlatformSupported, InventorySynced and IntentResolved.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

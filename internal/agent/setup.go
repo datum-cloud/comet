@@ -5,7 +5,6 @@
 package agent
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 
@@ -14,6 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -32,17 +32,38 @@ const installNamespace = "comet-system"
 type Options struct {
 	// Site is the site whose elements the agent reconciles.
 	Site string
+
+	// ProviderCert, ProviderKey and ProviderCA are PEM files for mutual TLS
+	// with platform providers.
+	ProviderCert, ProviderKey, ProviderCA string
+
+	// ProviderPort is the port of every provider's Service.
+	ProviderPort int
 }
 
 // AddFlags defines the flags on fs.
 func (o *Options) AddFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.Site, "site", "", "The site whose elements this agent holds sessions to. Required.")
+	fs.StringVar(&o.ProviderCert, "provider-tls-cert", "", "The PEM file with the client certificate presented to platform providers. Required.")
+	fs.StringVar(&o.ProviderKey, "provider-tls-key", "", "The PEM file with the key of --provider-tls-cert. Required.")
+	fs.StringVar(&o.ProviderCA, "provider-ca", "", "The PEM file with the CA certificates that platform providers' certificates must chain to. Required.")
+	fs.IntVar(&o.ProviderPort, "provider-port", 9443, "The port of the platform providers' Services.")
 }
 
 // Check validates the flags.
 func (o *Options) Check() error {
-	if o.Site == "" {
-		return errors.New("--site is required")
+	for _, required := range []struct{ name, value string }{
+		{"site", o.Site},
+		{"provider-tls-cert", o.ProviderCert},
+		{"provider-tls-key", o.ProviderKey},
+		{"provider-ca", o.ProviderCA},
+	} {
+		if required.value == "" {
+			return fmt.Errorf("--%s is required", required.name)
+		}
+	}
+	if o.ProviderPort < 1 || o.ProviderPort > 65535 {
+		return fmt.Errorf("--provider-port %d is out of range", o.ProviderPort)
 	}
 
 	return nil
@@ -50,12 +71,23 @@ func (o *Options) Check() error {
 
 // Setup registers comet-agent's sessions and reconcilers with mgr.
 func (o *Options) Setup(mgr ctrl.Manager) error {
-	return setup(mgr, o.Site, installNamespace, newSessions(clock.RealClock{}))
+	files := providerFiles{cert: o.ProviderCert, key: o.ProviderKey, ca: o.ProviderCA}
+	// The files are read for each connection too. A wrong path should stop the
+	// agent here rather than fail every provider later.
+	if _, _, err := files.load(); err != nil {
+		return err
+	}
+	c := clock.RealClock{}
+
+	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c))
 }
 
-func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions) error {
+func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, providers *providers) error {
 	if err := mgr.Add(sessions); err != nil {
 		return fmt.Errorf("add sessions: %w", err)
+	}
+	if err := mgr.Add(providers); err != nil {
+		return fmt.Errorf("add providers: %w", err)
 	}
 
 	// The manager's cache covers every namespace, and the agent may read
@@ -90,6 +122,30 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions) error {
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("network element reconciler: %w", err)
+	}
+
+	checks := newCheckReconciler(*r, sessions.clock)
+	err = ctrl.NewControllerManagedBy(mgr).
+		Named("networkelement-checks").
+		For(&cometv1alpha1.NetworkElement{}).
+		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(checks.platformElements)).
+		WatchesRawSource(sessions.Source()).
+		WithOptions(checks.options()).
+		Complete(checks)
+	if err != nil {
+		return fmt.Errorf("network element checks: %w", err)
+	}
+
+	platforms := &platformReconciler{client: mgr.GetClient(), providers: providers, namespace: namespace, clock: providers.clock}
+	err = ctrl.NewControllerManagedBy(mgr).
+		Named("platform-declaration").
+		WatchesRawSource(source.Kind(mgr.GetCache(), &cometv1alpha1.Platform{},
+			handler.TypedEnqueueRequestsFromMapFunc(platforms.platformProvider),
+			predicate.TypedGenerationChangedPredicate[*cometv1alpha1.Platform]{})).
+		WatchesRawSource(providers.source()).
+		Complete(platforms)
+	if err != nil {
+		return fmt.Errorf("platform reconciler: %w", err)
 	}
 
 	return nil

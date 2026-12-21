@@ -27,7 +27,8 @@ import (
 
 // networkElementReconciler keeps a session to each element at the agent's
 // site and reports it. In the element's status it writes only observed and
-// the Reachable and IdentityVerified conditions.
+// the Reachable and IdentityVerified conditions, except that it withdraws
+// every condition of the agent from an element that leaves the site.
 //
 // It does not look at the Ready condition, which can depend on what the agent
 // reads over the session.
@@ -196,7 +197,10 @@ func withdraw(element *cometv1alpha1.NetworkElement) bool {
 	if reachable == nil || reachable.ObservedGeneration >= element.Generation {
 		return false
 	}
-	for _, conditionType := range []string{cometv1alpha1.NetworkElementReachable, cometv1alpha1.NetworkElementIdentityVerified} {
+	for _, conditionType := range []string{
+		cometv1alpha1.NetworkElementReachable, cometv1alpha1.NetworkElementIdentityVerified,
+		cometv1alpha1.NetworkElementOutOfBandManagement, cometv1alpha1.NetworkElementPlatformSupported,
+	} {
 		setCondition(element, conditionType, metav1.ConditionUnknown,
 			cometv1alpha1.ReasonNoSession, "the element left the site of the agent that connected to it")
 	}

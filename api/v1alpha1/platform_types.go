@@ -61,13 +61,22 @@ const (
 // PlatformSpec is the compile target for one network OS family and train.
 // It cannot change: a change is a new Platform.
 type PlatformSpec struct {
-	// Provider names the provider Service that serves this platform. comet
-	// treats it as an opaque string.
+	// Provider names the provider Service that serves this platform. The agent
+	// calls no provider whose name is not a single DNS label.
 	//
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	Provider string `json:"provider"`
+
+	// ProviderPlatform is the platform name in the provider's declaration
+	// that this platform compiles for. Platforms that pin different semantics
+	// versions can name the same one.
+	//
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	ProviderPlatform string `json:"providerPlatform"`
 
 	// SemanticsVersion is the provider semantics version this platform pins.
 	// The agent refuses a provider that reports a different one.
@@ -167,8 +176,9 @@ type PlatformDeclaration struct {
 	// +listType=atomic
 	ChangeClasses []PlatformChangeClassRule `json:"changeClasses,omitempty"`
 
-	// Details holds the rest of the declaration, such as the health table,
-	// in the form the agent publishes it. comet's API does not type it yet.
+	// Details holds the rest of the declaration, such as the health table:
+	// the canonical JSON of the provider contract's Declaration message,
+	// without its name and the fields above.
 	//
 	// +optional
 	// +kubebuilder:validation:Type=object

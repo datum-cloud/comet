@@ -31,7 +31,7 @@ const (
 // NetworkElement condition types.
 const (
 	// NetworkElementReady is true when every reach field is resolved and
-	// nothing blocks the element.
+	// OutOfBandManagement is true.
 	NetworkElementReady = "Ready"
 
 	// NetworkElementReachable is true while the agent holds a gNMI session to
@@ -42,8 +42,14 @@ const (
 	// reports equals spec.serial.
 	NetworkElementIdentityVerified = "IdentityVerified"
 
-	// NetworkElementPlatformSupported is true when the element's model, OS
-	// and gNMI capabilities are ones its Platform's provider declares.
+	// NetworkElementOutOfBandManagement is true when the agent's session
+	// reaches the element at an address on a never-owned interface, in a
+	// network instance other than the default one.
+	NetworkElementOutOfBandManagement = "OutOfBandManagement"
+
+	// NetworkElementPlatformSupported is true when the OS version the element
+	// reports is one of the OS trains its Platform's provider declares. The
+	// element's model and gNMI capabilities are not checked.
 	NetworkElementPlatformSupported = "PlatformSupported"
 
 	// NetworkElementInventorySynced is true while the Fleet sync still finds
@@ -111,8 +117,41 @@ const (
 	// ReasonSerialMismatch means the element reports a different serial.
 	ReasonSerialMismatch = "SerialMismatch"
 
-	// ReasonNoSession means there is no session to verify identity on.
+	// ReasonNoSession means there is no session to verify identity on, or to
+	// read what another condition needs.
 	ReasonNoSession = "NoSession"
+)
+
+// Reasons of the OutOfBandManagement and PlatformSupported conditions. Both
+// can also have ReasonNoSession, ReasonPlatformUnresolved and
+// ReasonPlatformNotFound, OutOfBandManagement ReasonGNMIFailed, and
+// PlatformSupported ReasonDeclarationMissing and
+// ReasonSemanticsVersionMismatch.
+const (
+	// ReasonManagementOutOfBand means the element is managed out of band.
+	ReasonManagementOutOfBand = "ManagementOutOfBand"
+
+	// ReasonInBandManagement means the session's address is on an interface
+	// comet could own, or is not in a network instance of its own. On the
+	// Ready condition it means that OutOfBandManagement is not true, and the
+	// message says whether the check failed or could not run.
+	ReasonInBandManagement = "InBandManagement"
+
+	// ReasonCheckPending means the agent has a new session and is still
+	// reading what OutOfBandManagement needs on it.
+	ReasonCheckPending = "CheckPending"
+
+	// ReasonManagementAddressNotFound means no interface of the element holds
+	// the address the session is connected to.
+	ReasonManagementAddressNotFound = "ManagementAddressNotFound"
+
+	// ReasonOSTrainDeclared means the provider declares the element's OS
+	// version.
+	ReasonOSTrainDeclared = "OSTrainDeclared"
+
+	// ReasonOSTrainNotDeclared means the provider does not declare the
+	// element's OS version, or the element reports none.
+	ReasonOSTrainNotDeclared = "OSTrainNotDeclared"
 )
 
 // Reasons of the IntentResolved condition. It can also have
@@ -242,8 +281,8 @@ type NetworkElementStatus struct {
 	// +optional
 	InventorySyncedTime *metav1.Time `json:"inventorySyncedTime,omitempty"`
 
-	// Conditions are Ready, Reachable, IdentityVerified, PlatformSupported,
-	// InventorySynced and IntentResolved.
+	// Conditions are Ready, Reachable, IdentityVerified, OutOfBandManagement,
+	// PlatformSupported, InventorySynced and IntentResolved.
 	//
 	// +optional
 	// +listType=map

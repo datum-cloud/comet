@@ -241,7 +241,8 @@ in the platforms file.
 `cmd/` holds six binaries: `comet` and `comet-ssh`, plus the operator's
 `comet-controller`, `comet-agent`, `comet-galactic` and
 `comet-inventory-fleet`. The operator binaries start a controller-runtime
-manager with no controllers yet. `comet-ssh`'s code lives in `internal/sshtool`,
+manager. Only `comet-controller` has controllers so far, and its webhooks need a
+serving certificate before it can start. `comet-ssh`'s code lives in `internal/sshtool`,
 and lint rules keep it apart from the rest of the module.
 
 ```sh

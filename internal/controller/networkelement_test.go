@@ -5,52 +5,22 @@
 package controller
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
-	"go.datum.net/comet/internal/testenv"
 )
 
 // TestNetworkElementReconciler runs comet-controller's reconcilers, as Setup
 // registers them, against one API server. Each case uses its own namespace.
 func TestNetworkElementReconciler(t *testing.T) {
-	env := testenv.Start(t)
-	mgr, err := ctrl.NewManager(env.Config, ctrl.Options{
-		Scheme:  env.Scheme,
-		Metrics: metricsserver.Options{BindAddress: "0"},
-		// Controller names are unique per process, and -count runs this test
-		// more than once in one.
-		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Setup(mgr); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
-	// Runs before the cleanup that stops the API server.
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("manager: %v", err)
-		}
-	})
+	env := startController(t)
 
 	for name, test := range map[string]func(*testing.T, *fixture){
 		"the spec wins over a binding":              testSpecWins,
@@ -62,18 +32,9 @@ func TestNetworkElementReconciler(t *testing.T) {
 		"an invalid selector stops only itself":     testInvalidSelector,
 	} {
 		t.Run(name, func(t *testing.T) {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "reach-"}}
-			if err := env.Client.Create(t.Context(), ns); err != nil {
-				t.Fatal(err)
-			}
-			test(t, &fixture{Client: env.Client, ns: ns.Name})
+			test(t, newFixture(t, env))
 		})
 	}
-}
-
-type fixture struct {
-	client.Client
-	ns string
 }
 
 // element creates an element that sets every field, changed by mutate.

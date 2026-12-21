@@ -72,17 +72,28 @@ const (
 	// BreakImportRefusal drops the config leaves Import does not model
 	// instead of refusing them.
 	BreakImportRefusal
+	// BreakElementRef refuses an Interface's reference to its network
+	// element, though Interface is covered.
+	BreakElementRef
 )
 
 // Provider is the test provider.
 type Provider struct {
 	providerv1alpha1.UnimplementedProviderServer
 	brk Break
+	// coverage is what the declaration lists.
+	coverage []string
 }
 
 // New returns a provider broken as b says.
 func New(b Break) *Provider {
-	return &Provider{brk: b}
+	return &Provider{brk: b, coverage: []string{"Interface.spec.description", "Interface.spec.mtu", "Route.spec.interface", "Route.spec.prefix"}}
+}
+
+// WithCoverage adds entries to the declared coverage and returns p.
+func (p *Provider) WithCoverage(entries ...string) *Provider {
+	p.coverage = append(p.coverage, entries...)
+	return p
 }
 
 // The MTU range the toy schema allows.
@@ -145,7 +156,7 @@ func (p *Provider) Describe(context.Context, *providerv1alpha1.DescribeRequest) 
 			Encodings:   []gnmi.Encoding{gnmi.Encoding_JSON_IETF},
 			GnmiVersion: "0.10.0",
 		},
-		Coverage:      []string{"Interface.spec.description", "Interface.spec.mtu", "Route.spec.interface", "Route.spec.prefix"},
+		Coverage:      p.coverage,
 		OwnablePaths:  []*gnmi.Path{interfacePath("*"), routePath("*")},
 		ChangeClasses: classes,
 		Health: []*providerv1alpha1.HealthRule{{
@@ -260,6 +271,11 @@ func (p *Provider) Compile(_ context.Context, req *providerv1alpha1.CompileReque
 				case "description":
 					if p.brk != BreakParity {
 						config["description"] = v
+					}
+				case "networkElementRef":
+					// Names the element, so it is not rendered.
+					if p.brk == BreakElementRef {
+						refusals = append(refusals, fieldRefusal("Interface", name, "spec."+k, "not covered by "+Platform))
 					}
 				default:
 					if p.brk != BreakUncovered {

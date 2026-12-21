@@ -219,6 +219,7 @@ func TestBrokenVariants(t *testing.T) {
 		{name: "covered field dropped and unset by fixtures", brk: testprovider.BreakParity, dir: withoutDescriptions, want: CheckDeclarationConsistency},
 		{name: "fixtures leave a covered field unset", brk: testprovider.Conforming, dir: withoutDescriptions, want: CheckDeclarationConsistency},
 		{name: "unmodelled leaf dropped on import", brk: testprovider.BreakImportRefusal, want: CheckImportRefusal},
+		{name: "element reference of a covered kind refused", brk: testprovider.BreakElementRef, want: CheckDeclarationConsistency},
 		// Without import-refusal cases the check fails rather than pass
 		// with nothing to check.
 		{name: "no import-refusal fixtures", brk: testprovider.Conforming, dir: withoutImportRefusal, want: CheckImportRefusal},
@@ -235,6 +236,56 @@ func TestBrokenVariants(t *testing.T) {
 			t.Logf("failures:\n%s", strings.Join(log.failures, "\n"))
 		})
 	}
+}
+
+// TestElementRefInDeclaration checks that a provider passes when its coverage
+// lists the reference to the network element, and when it refuses the
+// reference on a kind it does not cover.
+func TestElementRefInDeclaration(t *testing.T) {
+	provider := testprovider.New(testprovider.Conforming).WithCoverage("Interface.spec.networkElementRef", "Tunnel.spec.networkElementRef")
+	refuse := func(resp *providerv1alpha1.CompileResponse) {
+		resp.Refusals = append(resp.Refusals, &providerv1alpha1.Refusal{
+			Target: &providerv1alpha1.Refusal_Field{Field: "Tunnel/tun0.spec.networkElementRef.name"},
+			Reason: "not covered by router-os",
+		})
+	}
+	log := record(t, bufconnClient(t, &elementRefRefuser{ProviderServer: provider, refuse: refuse}), withUncoveredKind(t), neverOwned())
+	if len(log.failures) > 0 {
+		t.Fatalf("failures:\n%s", strings.Join(log.failures, "\n"))
+	}
+	if want := "DeclarationConsistency/router-os/1.0/uncovered/tunnel"; !slices.Contains(log.ran, want) {
+		t.Errorf("subtest %s did not run", want)
+	}
+}
+
+// elementRefRefuser adds a refusal to Compile's response to a request that
+// holds a Tunnel.
+type elementRefRefuser struct {
+	providerv1alpha1.ProviderServer
+	refuse func(*providerv1alpha1.CompileResponse)
+}
+
+func (p *elementRefRefuser) Compile(ctx context.Context, req *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+	resp, err := p.ProviderServer.Compile(ctx, req)
+	if err == nil && slices.ContainsFunc(req.GetResources(), func(r *providerv1alpha1.Resource) bool { return r.GetKind() == "Tunnel" }) {
+		p.refuse(resp)
+	}
+	return resp, err
+}
+
+// withUncoveredKind copies the fixtures and adds an uncovered case of a kind
+// the provider does not cover.
+func withUncoveredKind(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(fixtures)); err != nil {
+		t.Fatal(err)
+	}
+	tunnel := `[{"apiVersion": "comet.datumapis.com/v1alpha1", "kind": "Tunnel", "metadata": {"name": "tun0"}, "spec": {"networkElementRef": {"name": "leaf1"}, "mode": "gre"}}]`
+	if err := os.WriteFile(filepath.Join(dir, testprovider.Platform, dirUncovered, "tunnel.json"), []byte(tunnel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // withoutDescriptions copies the fixtures with a valid case that sets no

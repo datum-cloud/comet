@@ -7,8 +7,19 @@ rules:
 - apiGroups:
   - comet.datumapis.com
   resources:
+  - bgpinstances
+  - bgpneighbors
+  - bgpnetworks
+  - bgppeergroups
+  - communitysets
+  - interfaces
   - networkelementbindings
   - networkelements
+  - platforms
+  - policydefinitions
+  - prefixsets
+  - staticroutes
+  - vlans
   verbs:
   - get
   - list
@@ -16,7 +27,18 @@ rules:
 - apiGroups:
   - comet.datumapis.com
   resources:
+  - bgpinstances/status
+  - bgpneighbors/status
+  - bgpnetworks/status
+  - bgppeergroups/status
+  - communitysets/status
+  - interfaces/status
   - networkelements/status
+  - platforms/status
+  - policydefinitions/status
+  - prefixsets/status
+  - staticroutes/status
+  - vlans/status
   verbs:
   - get
   - patch

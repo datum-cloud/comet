@@ -13,14 +13,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
-// TestStart starts envtest with whatever CRDs and webhooks the repository
-// has, none before the first kind lands, and lists namespaces through the
-// returned client.
+// TestStart starts envtest with the repository's CRDs and lists namespaces
+// through the returned client.
 func TestStart(t *testing.T) {
 	env := Start(t)
 
@@ -131,18 +131,27 @@ func TestStartWithoutAssets(t *testing.T) {
 	}
 }
 
-func TestHasManifests(t *testing.T) {
-	dir := t.TempDir()
-	if got, err := hasManifests(filepath.Join(dir, "missing")); err != nil || got {
-		t.Errorf("missing directory: got %t, %v; want false, nil", got, err)
-	}
-	if got, err := hasManifests(dir); err != nil || got {
-		t.Errorf("empty directory: got %t, %v; want false, nil", got, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "manifests.yaml"), []byte("---\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := hasManifests(dir); err != nil || !got {
-		t.Errorf("directory with a manifest: got %t, %v; want true, nil", got, err)
+// TestWebhooks checks that the webhook manifests are installed only with
+// WithWebhooks. A test that serves no webhook could otherwise write nothing
+// they match.
+func TestWebhooks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts []Option
+		want bool
+	}{
+		"by default":        {nil, false},
+		"with WithWebhooks": {[]Option{WithWebhooks()}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := Start(t, tc.opts...)
+
+			var configs admissionregistrationv1.ValidatingWebhookConfigurationList
+			if err := env.Client.List(t.Context(), &configs); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(configs.Items) > 0; got != tc.want {
+				t.Errorf("webhooks installed = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }

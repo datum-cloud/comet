@@ -4,7 +4,9 @@
 
 // Command comet-controller resolves comet intent into revisions and element
 // bindings and runs the rollout manager.
-// It registers only the element binding reconciler so far.
+// So far it resolves element bindings, and checks platforms and intent against
+// the provider's declaration. Its webhooks need a serving certificate, which
+// controller-runtime reads from its default directory.
 package main
 
 import (

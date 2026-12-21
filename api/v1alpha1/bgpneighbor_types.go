@@ -35,7 +35,10 @@ type BGPNeighbor struct {
 // BGPNeighborSpec is a BGP session's intended configuration.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.addressFamilies) || has(self.peerGroupRef)",message="addressFamilies is required unless peerGroupRef supplies them"
+// +kubebuilder:validation:XValidation:rule="!has(self.holdTime) || !has(self.keepaliveTime) || duration(self.holdTime) == duration('0s') || duration(self.keepaliveTime) < duration(self.holdTime)",message="keepaliveTime must be less than holdTime",fieldPath=".keepaliveTime"
 // +kubebuilder:validation:XValidation:rule="!has(self.addressFamilies) || !has(self.familySettings) || self.familySettings.all(f, self.addressFamilies.exists(a, a.afi == f.afi && a.safi == f.safi))",message="every familySettings entry must be one of addressFamilies"
+// +kubebuilder:validation:XValidation:rule="!isIP(self.address) || ip(self.address).family() != 6 || !ip(self.address).isLinkLocalUnicast() || has(self.interface)",message="a link-local IPv6 address needs an interface",fieldPath=".interface"
+// +kubebuilder:validation:XValidation:rule="!has(self.interface) || (isIP(self.address) && ip(self.address).family() == 6 && ip(self.address).isLinkLocalUnicast())",message="interface is allowed only with a link-local IPv6 address",fieldPath=".interface"
 type BGPNeighborSpec struct {
 	// NetworkElementRef names the element the session is on. Immutable.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="networkElementRef is immutable"
@@ -46,11 +49,18 @@ type BGPNeighborSpec struct {
 	// +kubebuilder:validation:Maximum=4294967295
 	PeerASN int64 `json:"peerASN"`
 
-	// Address is the remote peer's IPv4 or IPv6 address.
+	// Address is the remote peer's IPv4 or IPv6 address, without a zone. A
+	// link-local IPv6 address needs interface.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=45
 	// +kubebuilder:validation:XValidation:rule="isIP(self)",message="address must be a valid IPv4 or IPv6 address"
 	Address string `json:"address"`
+
+	// Interface is the element's name for the interface a link-local
+	// address is reached through, for an unnumbered session. It is
+	// required with, and allowed only with, a link-local IPv6 address.
+	// +optional
+	Interface *InterfaceName `json:"interface,omitempty"`
 
 	// Description is a one-line note configured on the session.
 	// +optional
@@ -67,16 +77,17 @@ type BGPNeighborSpec struct {
 	// +optional
 	Transport *BGPTransport `json:"transport,omitempty"`
 
-	// HoldTime is the BGP hold timer: 0 (disabled) or at least 3s. Unset
-	// leaves the platform's default.
+	// HoldTime is the BGP hold timer: 0 (disabled) or 3s to 65535s (RFC
+	// 4271). Unset leaves the platform's default.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || duration(self) >= duration('3s')",message="holdTime must be 0 or >= 3s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('3s') && duration(self) <= duration('65535s'))",message="holdTime must be 0 or between 3s and 65535s"
 	HoldTime *metav1.Duration `json:"holdTime,omitempty"`
 
-	// KeepaliveTime is the BGP keepalive interval: 0 or at most 30s. Unset
-	// leaves the platform's default.
+	// KeepaliveTime is the BGP keepalive interval: 0 (disabled) or 1s to
+	// 21845s, a third of the longest hold time. It must be less than a
+	// non-zero holdTime. Unset leaves the platform's default.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || duration(self) <= duration('30s')",message="keepaliveTime must be 0 or <= 30s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('1s') && duration(self) <= duration('21845s'))",message="keepaliveTime must be 0 or between 1s and 21845s"
 	KeepaliveTime *metav1.Duration `json:"keepaliveTime,omitempty"`
 
 	// BFD runs Bidirectional Forwarding Detection on the session.

@@ -267,8 +267,10 @@ spec:
                               type: array
                               x-kubernetes-list-type: set
                               x-kubernetes-validations:
-                              - message: each value must be ASN:NN:NN
-                                rule: self.all(c, c.matches('^[0-9]{1,10}:[0-9]{1,10}:[0-9]{1,10}$'))
+                              - message: each value must be ASN:NN:NN with each number
+                                  at most 4294967295
+                                rule: self.all(c, c.matches('^[0-9]{1,10}:[0-9]{1,10}:[0-9]{1,10}$')
+                                  && c.split(':').all(n, int(n) <= 4294967295))
                           required:
                           - operation
                           - values

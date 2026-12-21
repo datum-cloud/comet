@@ -242,20 +242,23 @@ spec:
                 pattern: ^[^\r\n]*$
                 type: string
               holdTime:
-                description: 'HoldTime is the members'' BGP hold timer: 0 (disabled)
-                  or at least 3s.'
+                description: |-
+                  HoldTime is the members' BGP hold timer: 0 (disabled) or 3s to
+                  65535s (RFC 4271).
                 type: string
                 x-kubernetes-validations:
-                - message: holdTime must be 0 or >= 3s
-                  rule: duration(self) == duration('0s') || duration(self) >= duration('3s')
+                - message: holdTime must be 0 or between 3s and 65535s
+                  rule: duration(self) == duration('0s') || (duration(self) >= duration('3s')
+                    && duration(self) <= duration('65535s'))
               keepaliveTime:
                 description: |-
-                  KeepaliveTime is the members' BGP keepalive interval: 0 or at most
-                  30s.
+                  KeepaliveTime is the members' BGP keepalive interval: 0 (disabled)
+                  or 1s to 21845s. It must be less than a non-zero holdTime.
                 type: string
                 x-kubernetes-validations:
-                - message: keepaliveTime must be 0 or <= 30s
-                  rule: duration(self) == duration('0s') || duration(self) <= duration('30s')
+                - message: keepaliveTime must be 0 or between 1s and 21845s
+                  rule: duration(self) == duration('0s') || (duration(self) >= duration('1s')
+                    && duration(self) <= duration('21845s'))
               networkElementRef:
                 description: NetworkElementRef names the element the group is on.
                   Immutable.
@@ -326,6 +329,11 @@ spec:
             required:
             - networkElementRef
             type: object
+            x-kubernetes-validations:
+            - fieldPath: .keepaliveTime
+              message: keepaliveTime must be less than holdTime
+              rule: '!has(self.holdTime) || !has(self.keepaliveTime) || duration(self.holdTime)
+                == duration(''0s'') || duration(self.keepaliveTime) < duration(self.holdTime)'
           status:
             description: IntentStatus is the observed state every intent kind reports.
             properties:

@@ -64,7 +64,9 @@ spec:
             description: BGPNeighborSpec is a BGP session's intended configuration.
             properties:
               address:
-                description: Address is the remote peer's IPv4 or IPv6 address.
+                description: |-
+                  Address is the remote peer's IPv4 or IPv6 address, without a zone. A
+                  link-local IPv6 address needs interface.
                 maxLength: 45
                 minLength: 1
                 type: string
@@ -296,20 +298,32 @@ spec:
                 x-kubernetes-list-type: map
               holdTime:
                 description: |-
-                  HoldTime is the BGP hold timer: 0 (disabled) or at least 3s. Unset
-                  leaves the platform's default.
+                  HoldTime is the BGP hold timer: 0 (disabled) or 3s to 65535s (RFC
+                  4271). Unset leaves the platform's default.
                 type: string
                 x-kubernetes-validations:
-                - message: holdTime must be 0 or >= 3s
-                  rule: duration(self) == duration('0s') || duration(self) >= duration('3s')
+                - message: holdTime must be 0 or between 3s and 65535s
+                  rule: duration(self) == duration('0s') || (duration(self) >= duration('3s')
+                    && duration(self) <= duration('65535s'))
+              interface:
+                description: |-
+                  Interface is the element's name for the interface a link-local
+                  address is reached through, for an unnumbered session. It is
+                  required with, and allowed only with, a link-local IPv6 address.
+                maxLength: 64
+                minLength: 1
+                pattern: ^[A-Za-z0-9][A-Za-z0-9_./:-]*$
+                type: string
               keepaliveTime:
                 description: |-
-                  KeepaliveTime is the BGP keepalive interval: 0 or at most 30s. Unset
-                  leaves the platform's default.
+                  KeepaliveTime is the BGP keepalive interval: 0 (disabled) or 1s to
+                  21845s, a third of the longest hold time. It must be less than a
+                  non-zero holdTime. Unset leaves the platform's default.
                 type: string
                 x-kubernetes-validations:
-                - message: keepaliveTime must be 0 or <= 30s
-                  rule: duration(self) == duration('0s') || duration(self) <= duration('30s')
+                - message: keepaliveTime must be 0 or between 1s and 21845s
+                  rule: duration(self) == duration('0s') || (duration(self) >= duration('1s')
+                    && duration(self) <= duration('21845s'))
               networkElementRef:
                 description: NetworkElementRef names the element the session is on.
                   Immutable.
@@ -398,9 +412,21 @@ spec:
             x-kubernetes-validations:
             - message: addressFamilies is required unless peerGroupRef supplies them
               rule: has(self.addressFamilies) || has(self.peerGroupRef)
+            - fieldPath: .keepaliveTime
+              message: keepaliveTime must be less than holdTime
+              rule: '!has(self.holdTime) || !has(self.keepaliveTime) || duration(self.holdTime)
+                == duration(''0s'') || duration(self.keepaliveTime) < duration(self.holdTime)'
             - message: every familySettings entry must be one of addressFamilies
               rule: '!has(self.addressFamilies) || !has(self.familySettings) || self.familySettings.all(f,
                 self.addressFamilies.exists(a, a.afi == f.afi && a.safi == f.safi))'
+            - fieldPath: .interface
+              message: a link-local IPv6 address needs an interface
+              rule: '!isIP(self.address) || ip(self.address).family() != 6 || !ip(self.address).isLinkLocalUnicast()
+                || has(self.interface)'
+            - fieldPath: .interface
+              message: interface is allowed only with a link-local IPv6 address
+              rule: '!has(self.interface) || (isIP(self.address) && ip(self.address).family()
+                == 6 && ip(self.address).isLinkLocalUnicast())'
           status:
             description: IntentStatus is the observed state every intent kind reports.
             properties:

@@ -32,8 +32,8 @@ Where Galactic has several paths for one setting, the first is where `comet-gala
 | `BGPNeighbor.spec.transport.connectRetrySeconds` | `FabricTopology.spec.external[].settings.transport.connectRetrySeconds`; `BGPPeerTransport.connectRetrySeconds` | Copy | 1 to 65535 |
 | `BGPNeighbor.spec.transport.extendedNextHop` | `FabricTopology.spec.external[].settings.transport.extendedNextHop`; `BGPPeerTransport.extendedNextHop` | Copy | Both ends of an IPv6 session that carries IPv4 unicast need it |
 | `BGPNeighbor.spec.transport.localAddress` | `FabricTopology.spec.external[].updateSource`; `BGPPeer.spec.updateSource` | Derived | Not copied: Galactic allows only Linux interface names of up to 15 characters, and elements name interfaces differently. For `updateSource: EndpointAddress`, `comet-galactic` sets the element's own address on the transport |
-| `BGPNeighbor.spec.holdTime` | `BGPPeer.spec.holdTime` | Copy | `metav1.Duration`, 0 or at least 3s. The fabric session settings do not carry it |
-| `BGPNeighbor.spec.keepaliveTime` | `BGPPeer.spec.keepaliveTime` | Copy | `metav1.Duration`, 0 or at most 30s. The fabric session settings do not carry it |
+| `BGPNeighbor.spec.holdTime` | `BGPPeer.spec.holdTime` | Copy | `metav1.Duration`, 0 or 3s to 65535s, the RFC 4271 range. Galactic sets no upper bound, but a hold time above 65535s does not fit BGP's 16-bit field, so no working Galactic value is refused. The fabric session settings do not carry it |
+| `BGPNeighbor.spec.keepaliveTime` | `BGPPeer.spec.keepaliveTime` | Copy | `metav1.Duration`, 0 or 1s to 21845s, and less than a non-zero `holdTime`. Galactic allows 0 to 30s with keepalive at most a third of hold, which fits, except a sub-second value, which BGP's whole-second timers cannot carry. The fabric session settings do not carry it |
 | `BGPNeighbor.spec.bfd.enabled` | `FabricTopology.spec.external[].settings.transport.bfdProfile`; `BGPPeerTransport.bfdProfile` | Derived | A set `bfdProfile` means `enabled: true` |
 | `BGPNeighbor.spec.bfd.detectMultiplier` | `FRRRouterParameters.spec.bfdProfiles[].detectMultiplier` | #75 decides | Copy shape, 2 to 255, from the profile `bfdProfile` names. Reading it needs `comet-galactic` RBAC on `FRRRouterParameters`, which is not one of the fabric kinds the design grants. Galactic's `BGPPeer.spec.bfd` (microseconds, EVPN router only) is not used |
 | `BGPNeighbor.spec.bfd.receiveIntervalMilliseconds` | `FRRRouterParameters.spec.bfdProfiles[].receiveIntervalMilliseconds` | #75 decides | Copy shape, 10 to 60000 ms. Same RBAC note |
@@ -57,6 +57,8 @@ Where Galactic has several paths for one setting, the first is where `comet-gala
 | `BGPPeerGroup.spec.transport` | `BGPPeerProfile.spec.transport` | Derived | As the `BGPNeighbor.spec.transport` rows, field by field: four fields copy, `bfdProfile` maps to `spec.bfd`, and comet's `localAddress` has no Galactic source |
 | `BGPPeerGroup.spec.bfd` | `BGPPeerProfile.spec.transport.bfdProfile` | Derived | As the `BGPNeighbor.spec.bfd` rows |
 | `BGPPeerGroup.spec.addressFamilies[]` | `BGPPeerProfile.spec.addressFamilies[]` | Copy | As the `BGPNeighbor.spec.familySettings[]` rows, field by field, with the same #75 notes |
+
+`BGPNeighbor.spec.interface` has no Galactic counterpart. It names the element's interface toward a link-local peer, for an unnumbered session. Galactic's `FabricEndpoint.spec.interface` names the Galactic router's own interface, and its generator does not yet generate sessions toward an endpoint that names one, so `comet-galactic` has nothing to derive it from.
 
 The element side of a session has no source in Galactic for its direction-sensitive family settings: a relationship's settings describe the peers the Galactic router generates. Until #75 decides, the deployment repo authors them, for example on a `BGPPeerGroup` that `comet-galactic` names.
 
@@ -95,14 +97,14 @@ The element side of a session has no source in Galactic for its direction-sensit
 | `PolicyDefinition.spec.terms[].set.nextHop.self` | `BGPPolicy.spec.terms[].set.nextHop.self` | Copy | |
 | `PolicyDefinition.spec.terms[].set.nextHop.address` | `BGPPolicy.spec.terms[].set.nextHop.address` | Copy | comet also checks it is an IP address |
 | `PolicyDefinition.spec.terms[].set.standardCommunities` | `BGPPolicy.spec.terms[].set.standardCommunities` | Copy | `operation` and `values`, same rules |
-| `PolicyDefinition.spec.terms[].set.largeCommunities` | `BGPPolicy.spec.terms[].set.largeCommunities` | Copy | |
+| `PolicyDefinition.spec.terms[].set.largeCommunities` | `BGPPolicy.spec.terms[].set.largeCommunities` | Copy | comet bounds each number to 32 bits; Galactic accepts up to 10 digits |
 | `PolicyDefinition.spec.terms[].set.deleteCommunitySetRef` | `BGPPolicy.spec.terms[].set.deleteCommunitySetRef` | Copy | |
 | `PolicyDefinition.spec.terms[].set.deleteLargeCommunitySetRef` | `BGPPolicy.spec.terms[].set.deleteLargeCommunitySetRef` | Copy | |
 | `PrefixSet.spec.prefixes[].prefix` | `BGPPrefixList.spec.entries[].prefix` | Copy | comet requires a network prefix (no host bits) |
 | `PrefixSet.spec.prefixes[].ge` | `BGPPrefixList.spec.entries[].ge` | Copy | Same bounds rules |
 | `PrefixSet.spec.prefixes[].le` | `BGPPrefixList.spec.entries[].le` | Copy | Same bounds rules |
 | `CommunitySet.spec.type` | `BGPCommunitySet.spec.type` | Copy | `standard` or `large` |
-| `CommunitySet.spec.entries` | `BGPCommunitySet.spec.entries` | Copy | Same format rules |
+| `CommunitySet.spec.entries` | `BGPCommunitySet.spec.entries` | Copy | Same formats. comet also bounds each number to its field (16 bits in a standard community, 32 bits in a large one) and accepts every well-known name the set action accepts, a superset of Galactic's four. Galactic accepts out-of-range numbers such as `4294967295:1`, which are not valid communities |
 | `BGPNetwork.spec.prefixes` | `BGPAdvertisement.spec.prefixes` | Copy | comet requires network prefixes |
 | `BGPNetwork.spec.policyRef` | `BGPAdvertisement.spec.policyRef` | Copy | Referent is a `PolicyDefinition` |
 | `StaticRoute.spec.addressFamily` | `BGPStaticRoute.spec.addressFamily` | Copy | `ipv4` or `ipv6` |

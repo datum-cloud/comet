@@ -284,6 +284,11 @@ func (in *BGPNeighborList) DeepCopyObject() runtime.Object {
 func (in *BGPNeighborSpec) DeepCopyInto(out *BGPNeighborSpec) {
 	*out = *in
 	out.NetworkElementRef = in.NetworkElementRef
+	if in.Interface != nil {
+		in, out := &in.Interface, &out.Interface
+		*out = new(InterfaceName)
+		**out = **in
+	}
 	if in.PeerGroupRef != nil {
 		in, out := &in.PeerGroupRef, &out.PeerGroupRef
 		*out = new(LocalObjectRef)

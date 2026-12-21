@@ -15,7 +15,9 @@ type CommunitySetType string
 
 // The community set types.
 const (
-	// CommunitySetTypeStandard holds ASN:NN, IP:NN and well-known names.
+	// CommunitySetTypeStandard holds ASN:NN, IP:NN and the well-known
+	// names a policy's standardCommunities action accepts, so a policy can
+	// match or delete any community it sets.
 	CommunitySetTypeStandard CommunitySetType = "standard"
 
 	// CommunitySetTypeLarge holds ASN:NN:NN large communities.
@@ -43,8 +45,8 @@ type CommunitySet struct {
 
 // CommunitySetSpec is a community set's intended configuration.
 //
-// +kubebuilder:validation:XValidation:rule="self.type == 'standard' ? self.entries.all(e, e.matches('^[0-9]{1,10}:[0-9]{1,10}$') || e.matches('^[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}:[0-9]{1,10}$') || e in ['graceful-shutdown', 'no-export', 'no-advertise', 'blackhole']) : true",message="standard entries must be ASN:NN, IP:NN, or a well-known name"
-// +kubebuilder:validation:XValidation:rule="self.type == 'large' ? self.entries.all(e, e.matches('^[0-9]{1,10}:[0-9]{1,10}:[0-9]{1,10}$')) : true",message="large entries must be ASN:NN:NN"
+// +kubebuilder:validation:XValidation:rule="self.type == 'standard' ? self.entries.all(e, (e.matches('^[0-9]{1,5}:[0-9]{1,5}$') && int(e.split(':')[0]) <= 65535 && int(e.split(':')[1]) <= 65535) || (e.matches('^[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}:[0-9]{1,5}$') && isIP(e.split(':')[0]) && int(e.split(':')[1]) <= 65535) || e in ['graceful-shutdown', 'no-export', 'no-advertise', 'blackhole', 'local-AS', 'internet', 'no-llgr', 'llgr-stale', 'accept-own']) : true",message="standard entries must be ASN:NN or IP:NN with each number at most 65535, or a well-known name a set action accepts"
+// +kubebuilder:validation:XValidation:rule="self.type == 'large' ? self.entries.all(e, e.matches('^[0-9]{1,10}:[0-9]{1,10}:[0-9]{1,10}$') && e.split(':').all(n, int(n) <= 4294967295)) : true",message="large entries must be ASN:NN:NN with each number at most 4294967295"
 type CommunitySetSpec struct {
 	// NetworkElementRef names the element the set is on. Immutable.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="networkElementRef is immutable"

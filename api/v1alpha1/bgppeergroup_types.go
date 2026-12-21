@@ -29,6 +29,8 @@ type BGPPeerGroup struct {
 }
 
 // BGPPeerGroupSpec is a peer group's intended configuration.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.holdTime) || !has(self.keepaliveTime) || duration(self.holdTime) == duration('0s') || duration(self.keepaliveTime) < duration(self.holdTime)",message="keepaliveTime must be less than holdTime",fieldPath=".keepaliveTime"
 type BGPPeerGroupSpec struct {
 	// NetworkElementRef names the element the group is on. Immutable.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="networkElementRef is immutable"
@@ -50,15 +52,16 @@ type BGPPeerGroupSpec struct {
 	// +optional
 	Transport *BGPTransport `json:"transport,omitempty"`
 
-	// HoldTime is the members' BGP hold timer: 0 (disabled) or at least 3s.
+	// HoldTime is the members' BGP hold timer: 0 (disabled) or 3s to
+	// 65535s (RFC 4271).
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || duration(self) >= duration('3s')",message="holdTime must be 0 or >= 3s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('3s') && duration(self) <= duration('65535s'))",message="holdTime must be 0 or between 3s and 65535s"
 	HoldTime *metav1.Duration `json:"holdTime,omitempty"`
 
-	// KeepaliveTime is the members' BGP keepalive interval: 0 or at most
-	// 30s.
+	// KeepaliveTime is the members' BGP keepalive interval: 0 (disabled)
+	// or 1s to 21845s. It must be less than a non-zero holdTime.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || duration(self) <= duration('30s')",message="keepaliveTime must be 0 or <= 30s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || (duration(self) >= duration('1s') && duration(self) <= duration('21845s'))",message="keepaliveTime must be 0 or between 1s and 21845s"
 	KeepaliveTime *metav1.Duration `json:"keepaliveTime,omitempty"`
 
 	// BFD runs Bidirectional Forwarding Detection on the members' sessions.

@@ -46,6 +46,10 @@ func meta(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: testNamespace}
 }
 
+func seconds(n int) *metav1.Duration {
+	return &metav1.Duration{Duration: time.Duration(n) * time.Second}
+}
+
 func elementRef() cometv1alpha1.NetworkElementRef {
 	return cometv1alpha1.NetworkElementRef{Name: testElement}
 }
@@ -167,11 +171,35 @@ func validObjects() []client.Object {
 				}},
 			},
 		},
+		&cometv1alpha1.BGPNeighbor{
+			ObjectMeta: meta("leaf1-unnumbered"),
+			Spec: cometv1alpha1.BGPNeighborSpec{
+				NetworkElementRef: elementRef(),
+				PeerASN:           64498,
+				// An unnumbered session: a link-local peer address on the
+				// named interface.
+				Address:         "fe80::2",
+				Interface:       ptr.To[cometv1alpha1.InterfaceName]("eth1/4"),
+				HoldTime:        seconds(180),
+				KeepaliveTime:   seconds(60),
+				AddressFamilies: []cometv1alpha1.AddressFamily{unicast6},
+			},
+		},
+		&cometv1alpha1.BGPPeerGroup{
+			ObjectMeta: meta("leaf1-slow-timers"),
+			Spec: cometv1alpha1.BGPPeerGroupSpec{
+				NetworkElementRef: elementRef(),
+				HoldTime:          seconds(65535),
+				KeepaliveTime:     seconds(21845),
+			},
+		},
 		&cometv1alpha1.BGPPeerGroup{
 			ObjectMeta: meta("leaf1-spines"),
 			Spec: cometv1alpha1.BGPPeerGroupSpec{
 				NetworkElementRef: elementRef(),
 				PeerASN:           ptr.To[int64](64497),
+				HoldTime:          seconds(180),
+				KeepaliveTime:     seconds(60),
 				Transport:         &cometv1alpha1.BGPTransport{ExtendedNextHop: ptr.To(true)},
 				BFD:               &cometv1alpha1.BGPBFD{Enabled: true},
 				AddressFamilies: []cometv1alpha1.BGPFamilySettings{
@@ -230,6 +258,28 @@ func validObjects() []client.Object {
 				NetworkElementRef: elementRef(),
 				Type:              cometv1alpha1.CommunitySetTypeStandard,
 				Entries:           []string{"64496:100", "192.0.2.1:7", "no-export"},
+			},
+		},
+		&cometv1alpha1.CommunitySet{
+			ObjectMeta: meta("leaf1-tags-limits"),
+			Spec: cometv1alpha1.CommunitySetSpec{
+				NetworkElementRef: elementRef(),
+				Type:              cometv1alpha1.CommunitySetTypeStandard,
+				// Every well-known name the standardCommunities action
+				// accepts, and the largest ASN:NN and IP:NN values.
+				Entries: []string{
+					"0:0", "65535:65535", "192.0.2.1:65535",
+					"graceful-shutdown", "no-export", "no-advertise", "blackhole",
+					"local-AS", "internet", "no-llgr", "llgr-stale", "accept-own",
+				},
+			},
+		},
+		&cometv1alpha1.CommunitySet{
+			ObjectMeta: meta("leaf1-large-limits"),
+			Spec: cometv1alpha1.CommunitySetSpec{
+				NetworkElementRef: elementRef(),
+				Type:              cometv1alpha1.CommunitySetTypeLarge,
+				Entries:           []string{"0:0:0", "4294967295:4294967295:4294967295"},
 			},
 		},
 		&cometv1alpha1.BGPNetwork{
@@ -365,10 +415,27 @@ func refusals() []refusal {
 
 		// BGPNeighbor and its shared types.
 		{"neighbor address not an IP", neighbor("nbr-address", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.Address = "spine1" }), []string{"address must be a valid IPv4 or IPv6 address"}},
-		{"holdTime of 2s", neighbor("nbr-hold", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.HoldTime = &metav1.Duration{Duration: 2 * time.Second} }), []string{"holdTime must be 0 or >= 3s"}},
-		{"keepaliveTime of 31s", neighbor("nbr-keepalive", func(n *cometv1alpha1.BGPNeighbor) {
-			n.Spec.KeepaliveTime = &metav1.Duration{Duration: 31 * time.Second}
-		}), []string{"keepaliveTime must be 0 or <= 30s"}},
+		{"holdTime of 2s", neighbor("nbr-hold", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.HoldTime = seconds(2) }), []string{"spec.holdTime", "holdTime must be 0 or between 3s and 65535s"}},
+		{"holdTime of 65536s", neighbor("nbr-hold-max", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.HoldTime = seconds(65536) }), []string{"spec.holdTime", "holdTime must be 0 or between 3s and 65535s"}},
+		{"keepaliveTime of 500ms", neighbor("nbr-keepalive-min", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.KeepaliveTime = &metav1.Duration{Duration: 500 * time.Millisecond}
+		}), []string{"spec.keepaliveTime", "keepaliveTime must be 0 or between 1s and 21845s"}},
+		{"keepaliveTime of 21846s", neighbor("nbr-keepalive-max", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.HoldTime, n.Spec.KeepaliveTime = nil, seconds(21846)
+		}), []string{"spec.keepaliveTime", "keepaliveTime must be 0 or between 1s and 21845s"}},
+		{"keepaliveTime equal to holdTime", neighbor("nbr-keepalive-order", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.HoldTime, n.Spec.KeepaliveTime = seconds(90), seconds(90)
+		}), []string{"spec.keepaliveTime", "keepaliveTime must be less than holdTime"}},
+		{"link-local neighbor without interface", neighbor("nbr-ll-no-interface", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.Address = "fe80::2" }), []string{"spec.interface", "a link-local IPv6 address needs an interface"}},
+		{"interface on a global neighbor address", neighbor("nbr-global-interface", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.Interface = ptr.To[cometv1alpha1.InterfaceName]("eth1/1")
+		}), []string{"spec.interface", "interface is allowed only with a link-local IPv6 address"}},
+		{"interface on an IPv4 neighbor address", neighbor("nbr-v4-interface", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.Address, n.Spec.Interface = "169.254.0.2", ptr.To[cometv1alpha1.InterfaceName]("eth1/1")
+		}), []string{"spec.interface", "interface is allowed only with a link-local IPv6 address"}},
+		{"scoped link-local neighbor address", neighbor("nbr-scoped", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.Address, n.Spec.Interface = "fe80::2%eth1", ptr.To[cometv1alpha1.InterfaceName]("eth1/1")
+		}), []string{"spec.address", "address must be a valid IPv4 or IPv6 address"}},
 		{"no families and no peer group", neighbor("nbr-no-families", func(n *cometv1alpha1.BGPNeighbor) {
 			n.Spec.AddressFamilies, n.Spec.FamilySettings, n.Spec.PeerGroupRef = nil, nil, nil
 		}), []string{"addressFamilies is required unless peerGroupRef supplies them"}},
@@ -399,11 +466,17 @@ func refusals() []refusal {
 			n.Spec.FamilySettings = []cometv1alpha1.BGPFamilySettings{{AFI: cometv1alpha1.AFIL2VPN, SAFI: cometv1alpha1.SAFIUnicast}}
 		}), []string{"spec.familySettings[0]", "L2VPN only supports evpn SAFI"}},
 		{"peer group holdTime of 2s", variant("leaf1-spines", "pg-hold", func(g *cometv1alpha1.BGPPeerGroup) {
-			g.Spec.HoldTime = &metav1.Duration{Duration: 2 * time.Second}
-		}), []string{"spec.holdTime", "holdTime must be 0 or >= 3s"}},
-		{"peer group keepaliveTime of 31s", variant("leaf1-spines", "pg-keepalive", func(g *cometv1alpha1.BGPPeerGroup) {
-			g.Spec.KeepaliveTime = &metav1.Duration{Duration: 31 * time.Second}
-		}), []string{"spec.keepaliveTime", "keepaliveTime must be 0 or <= 30s"}},
+			g.Spec.HoldTime = seconds(2)
+		}), []string{"spec.holdTime", "holdTime must be 0 or between 3s and 65535s"}},
+		{"peer group holdTime of 65536s", variant("leaf1-spines", "pg-hold-max", func(g *cometv1alpha1.BGPPeerGroup) {
+			g.Spec.HoldTime = seconds(65536)
+		}), []string{"spec.holdTime", "holdTime must be 0 or between 3s and 65535s"}},
+		{"peer group keepaliveTime of 21846s", variant("leaf1-spines", "pg-keepalive", func(g *cometv1alpha1.BGPPeerGroup) {
+			g.Spec.KeepaliveTime = seconds(21846)
+		}), []string{"spec.keepaliveTime", "keepaliveTime must be 0 or between 1s and 21845s"}},
+		{"peer group keepaliveTime above holdTime", variant("leaf1-spines", "pg-keepalive-order", func(g *cometv1alpha1.BGPPeerGroup) {
+			g.Spec.HoldTime, g.Spec.KeepaliveTime = seconds(30), seconds(60)
+		}), []string{"spec.keepaliveTime", "keepaliveTime must be less than holdTime"}},
 
 		// PolicyDefinition.
 		{"set on a deny term", policy("pol-deny-set", func(p *cometv1alpha1.PolicyDefinition) {
@@ -422,7 +495,10 @@ func refusals() []refusal {
 		}), []string{"each value must be ASN:NN or a well-known community name"}},
 		{"large community with two parts", policy("pol-large", func(p *cometv1alpha1.PolicyDefinition) {
 			p.Spec.Terms[0].Set.LargeCommunities.Values = []string{"64496:1"}
-		}), []string{"each value must be ASN:NN:NN"}},
+		}), []string{"each value must be ASN:NN:NN with each number at most 4294967295"}},
+		{"large community part above 32 bits", policy("pol-large-range", func(p *cometv1alpha1.PolicyDefinition) {
+			p.Spec.Terms[0].Set.LargeCommunities.Values = []string{"9999999999:1:1"}
+		}), []string{"each value must be ASN:NN:NN with each number at most 4294967295"}},
 
 		// PrefixSet.
 		{"prefix with host bits", prefixes("pfx-host-bits", func(p *cometv1alpha1.PrefixSet) { p.Spec.Prefixes[0].Prefix = "192.0.2.1/24" }), []string{"prefix must have no host bits set"}},
@@ -439,11 +515,20 @@ func refusals() []refusal {
 		{"IPv6 prefix in an IPv4 set", prefixes("pfx-mode", func(p *cometv1alpha1.PrefixSet) { p.Spec.Mode = cometv1alpha1.PrefixSetModeIPv4 }), []string{"every prefix must be in the set's mode"}},
 
 		// CommunitySet.
-		{"large entry in a standard set", communities("comm-standard", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"64496:1:1"} }), []string{"standard entries must be ASN:NN, IP:NN, or a well-known name"}},
+		{"large entry in a standard set", communities("comm-standard", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"64496:1:1"} }), []string{"standard entries must be ASN:NN or IP:NN with each number at most 65535, or a well-known name a set action accepts"}},
+		{"standard ASN above 16 bits", communities("comm-asn-range", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"4294967295:1"} }), []string{"standard entries must be ASN:NN or IP:NN with each number at most 65535, or a well-known name a set action accepts"}},
+		{"standard value above 16 bits", communities("comm-value-range", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"64496:65536"} }), []string{"standard entries must be ASN:NN or IP:NN with each number at most 65535, or a well-known name a set action accepts"}},
+		{"IP:NN with an invalid address", communities("comm-ip", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"999.0.2.1:7"} }), []string{"standard entries must be ASN:NN or IP:NN with each number at most 65535, or a well-known name a set action accepts"}},
+		{"IP:NN value above 16 bits", communities("comm-ip-range", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"192.0.2.1:65536"} }), []string{"standard entries must be ASN:NN or IP:NN with each number at most 65535, or a well-known name a set action accepts"}},
+		{"unknown well-known name", communities("comm-name", func(c *cometv1alpha1.CommunitySet) { c.Spec.Entries = []string{"no-such-community"} }), []string{"standard entries must be ASN:NN or IP:NN with each number at most 65535, or a well-known name a set action accepts"}},
 		{"standard entry in a large set", communities("comm-large", func(c *cometv1alpha1.CommunitySet) {
 			c.Spec.Type = cometv1alpha1.CommunitySetTypeLarge
 			c.Spec.Entries = []string{"64496:1"}
-		}), []string{"large entries must be ASN:NN:NN"}},
+		}), []string{"large entries must be ASN:NN:NN with each number at most 4294967295"}},
+		{"large part above 32 bits", communities("comm-large-range", func(c *cometv1alpha1.CommunitySet) {
+			c.Spec.Type = cometv1alpha1.CommunitySetTypeLarge
+			c.Spec.Entries = []string{"64496:4294967296:1"}
+		}), []string{"large entries must be ASN:NN:NN with each number at most 4294967295"}},
 
 		// BGPNetwork.
 		{"network prefix outside the family", network("net-family", func(n *cometv1alpha1.BGPNetwork) { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{"2001:db8::/32"} }), []string{"every prefix must be in addressFamily"}},

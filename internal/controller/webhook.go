@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -155,20 +156,30 @@ func (v *intentValidator) Handle(ctx context.Context, req admission.Request) adm
 
 // sameSpec reports whether a and b, of one kind, have equal specs.
 func sameSpec(a, b cometv1alpha1.IntentObject) (bool, error) {
-	specs := make([]string, 0, 2)
-	for _, obj := range []cometv1alpha1.IntentObject{a, b} {
-		raw, err := json.Marshal(obj)
-		if err != nil {
-			return false, fmt.Errorf("encode spec: %w", err)
-		}
-		var body struct {
-			Spec json.RawMessage `json:"spec"`
-		}
-		if err := json.Unmarshal(raw, &body); err != nil {
-			return false, fmt.Errorf("decode spec: %w", err)
-		}
-		specs = append(specs, string(body.Spec))
+	specA, err := specJSON(a)
+	if err != nil {
+		return false, err
+	}
+	specB, err := specJSON(b)
+	if err != nil {
+		return false, err
 	}
 
-	return specs[0] == specs[1], nil
+	return bytes.Equal(specA, specB), nil
+}
+
+// specJSON is obj's spec as JSON.
+func specJSON(obj cometv1alpha1.IntentObject) ([]byte, error) {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return nil, fmt.Errorf("encode spec: %w", err)
+	}
+	var body struct {
+		Spec json.RawMessage `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, fmt.Errorf("decode spec: %w", err)
+	}
+
+	return body.Spec, nil
 }

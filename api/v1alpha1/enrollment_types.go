@@ -22,8 +22,12 @@ const (
 
 // Enrollment condition reasons the controller reports.
 const (
+	// EnrollmentReasonAccepted means the enrollment is copied into the
+	// element's deployment.
+	EnrollmentReasonAccepted = "Accepted"
+
 	// EnrollmentReasonAwaitingNoChange means the element stays on Shadow
-	// until its staged revision is NoChange.
+	// until the agent has staged the deployment's candidate as NoChange.
 	EnrollmentReasonAwaitingNoChange = "AwaitingNoChange"
 
 	// EnrollmentReasonSourceConflict means the enrollment asks for a source
@@ -40,6 +44,11 @@ const (
 	// EnrollmentReasonElementNotFound means no NetworkElement has the
 	// enrollment's name.
 	EnrollmentReasonElementNotFound = "ElementNotFound"
+
+	// EnrollmentReasonElementRecreated means the element's deployment
+	// belongs to an earlier NetworkElement of the same name. The deployment
+	// stays paused until an admin deletes it.
+	EnrollmentReasonElementRecreated = "ElementRecreated"
 )
 
 // Enrollment is the operator's intent for one network element: whether

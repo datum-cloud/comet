@@ -34,6 +34,14 @@ const (
 	maxRevisionObjects = 4096
 )
 
+func revisionTarget(element *cometv1alpha1.NetworkElement) cometv1alpha1.RevisionTarget {
+	return cometv1alpha1.RevisionTarget{Name: element.Name, UID: string(element.UID), Serial: element.Spec.Serial}
+}
+
+func revisionPlatform(platform *cometv1alpha1.Platform) cometv1alpha1.RevisionPlatform {
+	return cometv1alpha1.RevisionPlatform{Name: platform.Name, UID: string(platform.UID), SemanticsVersion: platform.Spec.SemanticsVersion}
+}
+
 // buildRevision returns the revision of element on platform that holds items.
 // The order of items does not change it.
 func buildRevision(element *cometv1alpha1.NetworkElement, platform *cometv1alpha1.Platform, items []intentItem) (*cometv1alpha1.ConfigRevision, error) {
@@ -71,8 +79,8 @@ func buildRevision(element *cometv1alpha1.NetworkElement, platform *cometv1alpha
 	}
 
 	spec := cometv1alpha1.ConfigRevisionSpec{
-		Target:          cometv1alpha1.RevisionTarget{Name: element.Name, UID: string(element.UID), Serial: element.Spec.Serial},
-		Platform:        cometv1alpha1.RevisionPlatform{Name: platform.Name, UID: string(platform.UID), SemanticsVersion: platform.Spec.SemanticsVersion},
+		Target:          revisionTarget(element),
+		Platform:        revisionPlatform(platform),
 		Configuration:   runtime.RawExtension{Raw: configuration},
 		Inputs:          inputs,
 		SemanticsDigest: hexDigest(configuration),

@@ -75,7 +75,7 @@ func fakeClient(objects ...client.Object) client.WithWatch {
 		panic(err)
 	}
 	b := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&cometv1alpha1.NetworkElement{}).
+		WithStatusSubresource(&cometv1alpha1.NetworkElement{}, &cometv1alpha1.Enrollment{}).
 		WithIndex(&cometv1alpha1.ConfigRevision{}, revisionElementIndex, indexRevision)
 	for _, intent := range cometv1alpha1.IntentKinds() {
 		b = b.WithIndex(intent, intentElementIndex, indexIntent)

@@ -74,6 +74,8 @@ func rolloutRuleCases() []ruleCase {
 		msgPeersIP        = "required peers are IP addresses"
 		msgRevokedCIDR    = "revoked prefixes are prefixes"
 		msgDepName        = "a deployment is named after its network element"
+		msgManagedFrom    = "managedFromEpoch is set to the activation epoch when the source becomes Managed"
+		msgManagedAbove   = "managedFromEpoch is not above the activation epoch"
 	)
 
 	cases := []ruleCase{
@@ -191,6 +193,51 @@ func rolloutRuleCases() []ruleCase {
 			dep.Spec.SourceHandoff = &v1alpha1.SourceHandoff{BaselineTag: "baseline-1"}
 
 			return c.Update(ctx, dep)
+		}},
+
+		// ConfigDeployment: managedFromEpoch.
+		{name: "deployment returned to Managed with managedFromEpoch", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := handedBack(ctx, t, c, n)
+			dep.Spec.Source = v1alpha1.ConfigSourceManaged
+			dep.Spec.ManagedFromEpoch = 1
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "deployment returned to Managed without managedFromEpoch", want: msgManagedFrom, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := handedBack(ctx, t, c, n)
+			dep.Spec.Source = v1alpha1.ConfigSourceManaged
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "managedFromEpoch changes on Managed", want: msgManagedFrom, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := promoted(ctx, t, c, n)
+			dep.Spec.ManagedFromEpoch = 1
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "managedFromEpoch changes on Shadow", want: msgManagedFrom, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := handedBack(ctx, t, c, n)
+			dep.Spec.ManagedFromEpoch = 1
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "managedFromEpoch cleared", want: msgManagedFrom, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := returned(ctx, t, c, n)
+			dep.Spec.ManagedFromEpoch = 0
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "managedFromEpoch kept by a promotion", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := returned(ctx, t, c, n)
+			promoteTo(dep, digestB)
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "deployment created with managedFromEpoch above its epoch", want: msgManagedAbove, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := deployment(n)
+			dep.Spec.ManagedFromEpoch = 1
+
+			return c.Create(ctx, dep)
 		}},
 
 		// ConfigDeployment: promotion shape.
@@ -841,6 +888,32 @@ func promoted(ctx context.Context, t *testing.T, c client.Client, element string
 	t.Helper()
 	dep := managed(ctx, t, c, element)
 	promoteTo(dep, digestA)
+	mustUpdate(ctx, t, c, dep)
+
+	return dep
+}
+
+// handedBack returns a deployment promoted to epoch one that left Managed and is
+// on Shadow again.
+func handedBack(ctx context.Context, t *testing.T, c client.Client, element string) *v1alpha1.ConfigDeployment {
+	t.Helper()
+	dep := promoted(ctx, t, c, element)
+	dep.Spec.Source = v1alpha1.ConfigSourceBaseline
+	dep.Spec.SourceHandoff = &v1alpha1.SourceHandoff{BaselineTag: "baseline-1"}
+	mustUpdate(ctx, t, c, dep)
+	dep.Spec.Source = v1alpha1.ConfigSourceShadow
+	dep.Spec.SourceHandoff = nil
+	mustUpdate(ctx, t, c, dep)
+
+	return dep
+}
+
+// returned returns a deployment that is back on Managed since epoch one.
+func returned(ctx context.Context, t *testing.T, c client.Client, element string) *v1alpha1.ConfigDeployment {
+	t.Helper()
+	dep := handedBack(ctx, t, c, element)
+	dep.Spec.Source = v1alpha1.ConfigSourceManaged
+	dep.Spec.ManagedFromEpoch = 1
 	mustUpdate(ctx, t, c, dep)
 
 	return dep

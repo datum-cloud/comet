@@ -533,12 +533,15 @@ func (f *fixture) journal(t *testing.T, mutate func(*cometv1alpha1.ActivationJou
 	return j
 }
 
+// release creates an authorization for rev that stays Pending. The controller
+// would cancel a Release, because the deployment does not exist.
 func (f *fixture) release(t *testing.T, rev *cometv1alpha1.ConfigRevision) *cometv1alpha1.ReleaseAuthorization {
 	t.Helper()
 	r := &cometv1alpha1.ReleaseAuthorization{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "release-1"},
 		Spec: cometv1alpha1.ReleaseAuthorizationSpec{
-			Type: cometv1alpha1.ReleaseTypeRelease, ReleaseID: "release-1", Sequence: 1,
+			Type: cometv1alpha1.ReleaseTypeEmergencyWithdrawal, ReleaseID: "release-1", Sequence: 1,
+			WithdrawnPrefixes: []string{"192.0.2.0/24"},
 			Deployments: []cometv1alpha1.ReleaseTarget{{
 				Deployment: "element-1", DeploymentUID: "deployment-uid",
 				Revision: rev.Name, ActivationDependencyDigest: rev.Spec.ActivationDependencyDigest,

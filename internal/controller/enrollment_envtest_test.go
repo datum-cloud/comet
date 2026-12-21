@@ -151,16 +151,53 @@ func (f *fixture) waitCandidate(t *testing.T, name string) {
 	f.waitDeployment(t, "candidate "+name, func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) == name })
 }
 
-// stage reports name as staged, as the agent does.
+// stage reports name as staged for element-1's deployment.
 func (f *fixture) stage(t *testing.T, name string, class cometv1alpha1.ChangeClass) {
 	t.Helper()
-	d := storedDeployment(t, f)
-	before := d.DeepCopy()
+	f.stageOn(t, "element-1", name, class)
+}
+
+// stageOn reports a revision as staged for a deployment, as the agent does: in
+// one write with the generation of the deployment it was staged for.
+func (f *fixture) stageOn(t *testing.T, deployment, name string, class cometv1alpha1.ChangeClass) {
+	t.Helper()
 	digest := strings.Repeat("d", 64)
-	d.Status.Staged = &cometv1alpha1.StagedRevision{Revision: name, Digest: digest, RenderedDigest: digest, Class: class, ValidatedAt: metav1.Now()}
+	rev, err := find[cometv1alpha1.ConfigRevision](t.Context(), f, client.ObjectKey{Namespace: f.ns, Name: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev != nil {
+		digest = rev.Spec.ActivationDependencyDigest
+	}
+	f.report(t, deployment, func(d *cometv1alpha1.ConfigDeployment) {
+		d.Status.Staged = &cometv1alpha1.StagedRevision{
+			Revision: name, Digest: digest, RenderedDigest: renderedDigest(name), Class: class, ValidatedAt: metav1.Now(),
+		}
+		d.Status.ObservedGeneration = d.Generation
+	})
+}
+
+func renderedDigest(revision string) string { return hexDigest([]byte("rendered " + revision)) }
+
+// report changes a deployment's status, as the agent does.
+func (f *fixture) report(t *testing.T, deployment string, mutate func(*cometv1alpha1.ConfigDeployment)) {
+	t.Helper()
+	d := f.deploymentOf(t, deployment)
+	before := d.DeepCopy()
+	mutate(d)
 	if err := f.agent.Status().Patch(t.Context(), d, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f *fixture) deploymentOf(t *testing.T, element string) *cometv1alpha1.ConfigDeployment {
+	t.Helper()
+	var d cometv1alpha1.ConfigDeployment
+	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: element}, &d); err != nil {
+		t.Fatal(err)
+	}
+
+	return &d
 }
 
 // manage takes the ready element, enrolled on Shadow, to Managed.

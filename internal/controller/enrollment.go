@@ -30,7 +30,8 @@ import (
 // the operator's fields into it and sets its candidate. An enrollment, its
 // element and its deployment share one name, which is the reconcile key.
 //
-// It never writes a field of a promotion, and never deletes a deployment.
+// It never writes a field of a promotion, which the releaseReconciler does, and
+// never deletes a deployment.
 type enrollmentReconciler struct {
 	client client.Client
 	// live reads from the API server, past the cache.
@@ -45,6 +46,8 @@ func (r *enrollmentReconciler) setup(mgr ctrl.Manager) error {
 		// This also finds a deployment whose enrollment was deleted while no
 		// controller ran.
 		Watches(&cometv1alpha1.ConfigDeployment{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(changed(deploymentInputs))).
+		// A started release holds its targets' candidates.
+		Watches(&cometv1alpha1.ReleaseAuthorization{}, handler.EnqueueRequestsFromMapFunc(releaseElements), builder.WithPredicates(changed(releaseProgress))).
 		// A revision's spec never changes.
 		WatchesMetadata(&cometv1alpha1.ConfigRevision{}, handler.EnqueueRequestsFromMapFunc(revisionElements), builder.WithPredicates(recreated)).
 		Complete(r)
@@ -152,7 +155,7 @@ func (r *enrollmentReconciler) desired(ctx context.Context, enrollment *cometv1a
 	var candidate *cometv1alpha1.RolloutObjectReference
 	if enrollment.Spec.Source != cometv1alpha1.ConfigSourceBaseline {
 		var err error
-		if candidate, err = r.candidate(ctx, element, stored.Spec.CandidateRevisionRef); err != nil {
+		if candidate, err = r.candidate(ctx, element, stored); err != nil {
 			return nil, metav1.Condition{}, err
 		}
 	}
@@ -161,10 +164,23 @@ func (r *enrollmentReconciler) desired(ctx context.Context, enrollment *cometv1a
 	return desired, accepted, nil
 }
 
-// candidate returns the revision the agent is to stage for the element. It is
-// held, the candidate the deployment has, unless currentRevisionRef names
-// another revision that is safe to take: docs/design.md#resolving-intent.
-func (r *enrollmentReconciler) candidate(ctx context.Context, element *cometv1alpha1.NetworkElement, held *cometv1alpha1.RolloutObjectReference) (*cometv1alpha1.RolloutObjectReference, error) {
+// candidate returns the revision the agent is to stage for the deployment. A
+// started release that has not finished with the deployment decides it.
+// Otherwise it is held, the candidate the deployment has, unless
+// currentRevisionRef names another revision that is safe to take:
+// docs/design.md#resolving-intent.
+func (r *enrollmentReconciler) candidate(ctx context.Context, element *cometv1alpha1.NetworkElement, stored *cometv1alpha1.ConfigDeployment) (*cometv1alpha1.RolloutObjectReference, error) {
+	held := stored.Spec.CandidateRevisionRef
+	var releases cometv1alpha1.ReleaseAuthorizationList
+	if err := r.client.List(ctx, &releases, client.InNamespace(element.Namespace)); err != nil {
+		return nil, fmt.Errorf("list release authorizations: %w", err)
+	}
+	if name := heldRevision(stored, releases.Items); name != "" {
+		// Its release keeps the revision from cleanup. If it is missing all the
+		// same, the release fails.
+		return &cometv1alpha1.RolloutObjectReference{Name: name}, nil
+	}
+
 	current := element.Status.CurrentRevisionRef
 	resolved := meta.FindStatusCondition(element.Status.Conditions, cometv1alpha1.NetworkElementIntentResolved)
 	if current == nil || resolved == nil || resolved.Status != metav1.ConditionTrue || resolved.ObservedGeneration != element.Generation {
@@ -284,6 +300,7 @@ func follow(stored *cometv1alpha1.ConfigDeployment, enrollment *cometv1alpha1.En
 
 			return desired, notAccepted(cometv1alpha1.EnrollmentReasonAwaitingNoChange, "the deployment stays on Shadow: "+waiting)
 		}
+		desired.Spec.ManagedFromEpoch = stored.Spec.ActivationEpoch
 	}
 
 	return desired, metav1.Condition{
@@ -345,10 +362,12 @@ type deploymentState struct {
 	generation int64
 	staged     string
 	class      cometv1alpha1.ChangeClass
+	// outcome of the active epoch ends a release's hold on the candidate.
+	outcome epochOutcome
 }
 
 func deploymentInputs(deployment *cometv1alpha1.ConfigDeployment) deploymentState {
-	s := deploymentState{generation: deployment.Generation}
+	s := deploymentState{generation: deployment.Generation, outcome: activeOutcome(deployment)}
 	if staged := deployment.Status.Staged; staged != nil {
 		s.staged, s.class = staged.Revision, staged.Class
 	}

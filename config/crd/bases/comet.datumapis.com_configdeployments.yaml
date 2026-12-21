@@ -198,6 +198,20 @@ spec:
                 required:
                 - name
                 type: object
+              managedFromEpoch:
+                description: |-
+                  ManagedFromEpoch is the activation epoch at which the deployment last
+                  moved to the Managed source. The controller sets it in that write, and
+                  the schema allows no other change. Unset means zero.
+
+                  The baseline can change the element while it is not Managed. So an
+                  epoch committed at or below this one says nothing about what the
+                  element runs now: it is no recovery target, and it does not make a
+                  revision count as committed.
+                format: int64
+                maximum: 9007199254740991
+                minimum: 0
+                type: integer
               networkElementRef:
                 description: |-
                   NetworkElementRef is the NetworkElement this deployment activates,
@@ -223,7 +237,8 @@ spec:
                   element, copied from the element's Enrollment. An epoch the agent
                   already accepted runs to commit, or rolls back, through the normal
                   health checks; nothing is aborted mid-Set. A promotion and an unpause
-                  are separate writes.
+                  are separate writes. A started release that has not promoted this
+                  deployment yet fails.
                 type: boolean
               rebind:
                 description: |-
@@ -366,6 +381,13 @@ spec:
               rule: '!has(self.recovery) || !has(self.recovery.targetRevisionRef)
                 || !has(self.activeRevisionRef) || self.recovery.targetRevisionRef.name
                 != self.activeRevisionRef.name'
+            - message: managedFromEpoch is not above the activation epoch
+              rule: '!has(self.managedFromEpoch) || self.managedFromEpoch <= self.activationEpoch'
+            - message: managedFromEpoch is set to the activation epoch when the source
+                becomes Managed, and changes at no other time
+              rule: '(has(self.managedFromEpoch) ? self.managedFromEpoch : 0) == (self.source
+                == ''Managed'' && oldSelf.source != ''Managed'' ? self.activationEpoch
+                : (has(oldSelf.managedFromEpoch) ? oldSelf.managedFromEpoch : 0))'
             - message: a deployment is created at epoch zero and not on the Managed
                 source
               optionalOldSelf: true

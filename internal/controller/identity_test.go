@@ -54,6 +54,19 @@ func testUsername(name string) string {
 type identities struct {
 	configs map[string]*rest.Config
 	clients map[string]client.Client
+
+	// namespaceController impersonates the Kubernetes controller, which envtest
+	// does not run.
+	namespaceController client.Client
+}
+
+// impersonate returns a client that acts as another user.
+func impersonate(t *testing.T, env *testenv.Env, username string) client.Client {
+	t.Helper()
+	cfg := rest.CopyConfig(env.Config)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: username, Groups: []string{"system:serviceaccounts", "system:authenticated"}}
+
+	return newClient(t, env, cfg)
 }
 
 // newIdentities creates testNamespace and a ServiceAccount per identity. RBAC
@@ -71,7 +84,10 @@ func newIdentities(t *testing.T, env *testenv.Env) *identities {
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
 		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "system:serviceaccounts"}},
 	})
-	ids := &identities{configs: map[string]*rest.Config{}, clients: map[string]client.Client{}}
+	ids := &identities{
+		configs: map[string]*rest.Config{}, clients: map[string]client.Client{},
+		namespaceController: impersonate(t, env, testConfig().NamespaceController),
+	}
 	for _, name := range slices.Concat(requiredWriters, optionalWriters, []string{stranger}) {
 		account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}
 		create(account)
@@ -122,6 +138,10 @@ func (ids *identities) deleteAll(ctx context.Context) error {
 			}
 			obj := &unstructured.Unstructured{}
 			obj.SetGroupVersionKind(cometv1alpha1.GroupVersion.WithKind(kind))
+			if kind == "ReleaseAuthorization" {
+				// Its writer may not delete one that is under way.
+				c = ids.namespaceController
+			}
 			if err := c.DeleteAllOf(ctx, obj, namespace, labels); err != nil {
 				return err
 			}

@@ -242,8 +242,9 @@ in the platforms file.
 `comet-controller`, `comet-agent`, `comet-galactic` and
 `comet-inventory-fleet`. The operator binaries start a controller-runtime
 manager. Only `comet-controller` has controllers so far, and its webhooks need a
-serving certificate before it can start. `comet-ssh`'s code lives in `internal/sshtool`,
-and lint rules keep it apart from the rest of the module.
+serving certificate and the `--writer-identity` flags before it can start (see
+[Admission](docs/design.md#admission)). `comet-ssh`'s code lives in
+`internal/sshtool`, and lint rules keep it apart from the rest of the module.
 
 ```sh
 task ci         # lint, lint-fixtures, vuln, test, build

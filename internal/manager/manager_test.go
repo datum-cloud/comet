@@ -7,6 +7,7 @@ package manager
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,23 @@ current-context: test
 	err := start("comet-test", "0", "0", false, []Setup{second})
 	if err == nil || err.Error() != "set up comet-test: setup refused" {
 		t.Errorf("start error = %v, want the setup error", err)
+	}
+}
+
+// A component's own flags are parsed next to the manager's.
+func TestRunWithFlags(t *testing.T) {
+	isolateKubeconfig(t)
+	var site string
+	bind := func(fs *flag.FlagSet) { fs.StringVar(&site, "site", "", "The site.") }
+	var stdout, stderr bytes.Buffer
+	if code := RunWithFlags("comet-test", "v1.2.3", []string{"--site=site-a", "--version"}, &stdout, &stderr, bind); code != 0 {
+		t.Errorf("exit code = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	if site != "site-a" {
+		t.Errorf("site = %q, want site-a", site)
+	}
+	if code := Run("comet-test", "v1.2.3", []string{"--site=site-a", "--version"}, &stdout, &stderr); code != 2 {
+		t.Errorf("exit code without the flag = %d, want 2", code)
 	}
 }
 

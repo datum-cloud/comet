@@ -113,28 +113,28 @@ All kinds are namespaced. One installation uses one namespace, `comet-system`, a
 
 A **network element** is anything that forwards traffic and speaks gNMI with a provider behind it: a physical switch or router, a virtual network OS in a VM or container, or a cloud router appliance. The API makes no distinction. The term is the ITU and 3GPP one for any physical or virtual node that forwards traffic, chosen over "device", which reads as hardware only. Galactic nodes are not network elements, since fabric-router manages them.
 
-| Kind | Short name | OpenConfig term | Group | Written by |
-|---|---|---|---|---|
-| `NetworkElement` | `ne` | (a gNMI target) | Inventory | The Fleet sync, or the deployment repo by hand |
-| `NetworkElementBinding` | `nebind` | | Inventory | deployment repo |
-| `Platform` | `plat` | | Inventory | deployment repo |
-| `Interface` | `cif` | `interfaces` | Intent | deployment repo |
-| `VLAN` | `cvlan` | `vlans` | Intent | deployment repo |
-| `BGPInstance` | `bgpi` | `network-instance/protocols/bgp/global` | Intent | deployment repo |
-| `BGPNeighbor` | `bgpn` | `bgp/neighbors` | Intent | deployment repo, `comet-galactic` |
-| `BGPPeerGroup` | `bgppg` | `bgp/peer-groups` | Intent | deployment repo, `comet-galactic` |
-| `PolicyDefinition` | `poldef` | `routing-policy/policy-definitions` | Intent | deployment repo |
-| `PrefixSet` | `pfxset` | `defined-sets/prefix-sets` | Intent | deployment repo |
-| `CommunitySet` | `commset` | `bgp-defined-sets/community-sets` | Intent | deployment repo |
-| `BGPNetwork` | `bgpnet` | locally originated prefixes | Intent | deployment repo |
-| `StaticRoute` | `sroute` | `protocols/static-routes` | Intent | deployment repo |
-| `ConfigRevision` | `crev` | | Rollout | Controller |
-| `ConfigDeployment` | `cdep` | | Rollout | Controller (spec, partly copied from the element's `Enrollment`), agent (status) |
-| `ActivationJournal` | `ajournal` | | Rollout | Agent |
-| `RolloutPolicy` | `rpol` | | Rollout | deployment repo |
-| `ReleaseAuthorization` | `relauth` | | Rollout | deployment repo (spec), controller (status) |
-| `Enrollment` | `enroll` | | Rollout | deployment repo (spec), controller (status) |
-| `ConfigFragment` | `cfrag` | | Reserved (see [Intent](#intent)) | deployment repo |
+| Kind | Short name | OpenConfig term | Group | Written by | Status written by |
+|---|---|---|---|---|---|
+| `NetworkElement` | `ne` | (a gNMI target) | Inventory | `fleet-sync`, or `deployment-repo` by hand | `comet-controller`, `comet-agent`, `fleet-sync` (own objects) |
+| `NetworkElementBinding` | `nebind` | | Inventory | `deployment-repo` | `comet-controller` |
+| `Platform` | `plat` | | Inventory | `deployment-repo` | `comet-controller`, `comet-agent` |
+| `Interface` | `cif` | `interfaces` | Intent | `deployment-repo` | `comet-controller` |
+| `VLAN` | `cvlan` | `vlans` | Intent | `deployment-repo` | `comet-controller` |
+| `BGPInstance` | `bgpi` | `network-instance/protocols/bgp/global` | Intent | `deployment-repo` | `comet-controller` |
+| `BGPNeighbor` | `bgpn` | `bgp/neighbors` | Intent | `deployment-repo`, `comet-galactic` | `comet-controller`, `comet-galactic` (own objects) |
+| `BGPPeerGroup` | `bgppg` | `bgp/peer-groups` | Intent | `deployment-repo`, `comet-galactic` | `comet-controller` |
+| `PolicyDefinition` | `poldef` | `routing-policy/policy-definitions` | Intent | `deployment-repo` | `comet-controller` |
+| `PrefixSet` | `pfxset` | `defined-sets/prefix-sets` | Intent | `deployment-repo` | `comet-controller` |
+| `CommunitySet` | `commset` | `bgp-defined-sets/community-sets` | Intent | `deployment-repo` | `comet-controller` |
+| `BGPNetwork` | `bgpnet` | locally originated prefixes | Intent | `deployment-repo` | `comet-controller` |
+| `StaticRoute` | `sroute` | `protocols/static-routes` | Intent | `deployment-repo` | `comet-controller` |
+| `ConfigRevision` | `crev` | | Rollout | `comet-controller` | (no status) |
+| `ConfigDeployment` | `cdep` | | Rollout | `comet-controller`, partly copied from the element's `Enrollment` | `comet-agent` |
+| `ActivationJournal` | `ajournal` | | Rollout | `comet-agent` | (no status) |
+| `RolloutPolicy` | `rpol` | | Rollout | `deployment-repo` | (no status) |
+| `ReleaseAuthorization` | `relauth` | | Rollout | `deployment-repo` | `comet-controller` |
+| `Enrollment` | `enroll` | | Rollout | `deployment-repo` | `comet-controller` |
+| `ConfigFragment` | `cfrag` | | Reserved (see [Intent](#intent)) | `deployment-repo` | |
 
 There are 19 kinds and one reserved name. None of their names or short names is used by Galactic, network-services-operator or Fleet. `ConfigFragment` is reserved only: comet defines no CRD for it, and the name check keeps its kind and short name free.
 
@@ -142,7 +142,9 @@ There are 19 kinds and one reserved name. None of their names or short names is 
 
 - Each value maps to exactly one requesting identity: `deployment-repo` to the Flux ServiceAccount that applies the deployment repo, `fleet-sync` to the Fleet sync's credential, `comet-galactic` to that module's ServiceAccount, and `comet-controller` and `comet-agent` to their own.
 - Admission refuses a create whose label does not match the requester, an update or delete from any other identity, and any change to the label itself.
-- **Status is the exception.** A write to `status`, or to any other subresource, comes from the identity the API table names for status, which may differ from the label's owner. The agent writes `ConfigDeployment` status, and the controller writes `Enrollment` and `ReleaseAuthorization` status. Admission enforces that per kind, and that identity cannot change the spec or the label.
+- **Status is the exception.** A write to `status` comes from an identity the table names for status, which may differ from the label's owner. That identity cannot change the spec or the label. "Own objects" means that the writer may write status only on objects labeled as its own. A write to any other subresource is refused.
+- An object with no label, which can exist only if it was created while the webhook was not installed, accepts no update or delete. An admin removes the webhook configuration to repair it (see [Admission](#admission)).
+- Admission refuses a create, update or status write outside the installation namespace. An owner can still delete an object there.
 
 So an authored object and one written by the Fleet sync or by `comet-galactic` never overwrite each other, and no writer can claim another's label.
 
@@ -681,6 +683,39 @@ One installation per cluster that can reach a site's element management network.
 **Sizing.** One active agent holds every session for a site. That suits a site of tens of elements. A soak test at 100 fake elements proves it, and sharding is designed only if that test fails.
 
 **Rollout order.** Lab clusters first, then staging, then production. Each cluster enrolls its elements through Baseline, Shadow and Managed independently.
+
+### Admission
+
+Every `comet-controller` replica serves the webhooks, leader or not. These flags configure the writer rules under [API](#api):
+
+| Flag | Meaning |
+|---|---|
+| `--writer-identity=<label value>=<username>` | The one username behind a `managed-by` value. Repeat it for each value. `deployment-repo`, `comet-controller` and `comet-agent` are required. While `fleet-sync` or `comet-galactic` is unset, admission refuses its label |
+| `--installation-namespace` | The namespace that holds comet objects, `comet-system` by default |
+| `--namespace-controller-username`, `--garbage-collector-username` | The two Kubernetes controllers below, for a cluster that does not run them under their usual ServiceAccounts |
+
+The controller does not start if a required writer is missing or one username stands for two writers. Delete an optional component's objects before you remove its identity, because no writer can change them afterwards.
+
+**Kubernetes' own requests.** Two controllers may change comet objects without being their writer, and only to finish a deletion:
+
+- The namespace controller may delete comet objects, so that a namespace can be deleted.
+- The garbage collector may remove its `foregroundDeletion` and `orphan` finalizers from an object that is already being deleted. It may not delete an object, so comet objects do not use owner references.
+
+**Emergency changes.** No user or group skips the writer rules. A cluster admin changes or deletes an object by impersonating its writer, for example to remove an element that Fleet no longer lists:
+
+```sh
+kubectl --as=<username of fleet-sync> -n comet-system delete networkelement <element>
+```
+
+The audit log records the admin and the writer. Anyone who may impersonate a writer's ServiceAccount, or create a token or a pod for it, can write as that writer.
+
+**While no controller replica runs,** the webhooks fail closed and nobody can write a comet object:
+
+- Flux cannot apply intent, and the agent cannot write its journal or any status. The agent treats this like an API outage.
+- An update that changes only labels or finalizers is refused too. An object with a finalizer that is already being deleted therefore stays until a replica is back.
+- An admin who cannot bring a replica back can delete the `ValidatingWebhookConfiguration`. No writer rule applies until it is installed again.
+
+**Install and uninstall order.** Create the serving certificate, then start the controller, and install the webhook configuration once a replica is ready. To uninstall, delete the webhook configuration before the controller and the namespace. Otherwise the namespace never finishes deleting, because nothing is left to admit the deletion of its comet objects.
 
 ## Operations
 

@@ -52,3 +52,24 @@ webhooks:
     resources:
     - platforms
   sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-comet-datumapis-com-writer
+  failurePolicy: Fail
+  name: writer.comet.datumapis.com
+  rules:
+  - apiGroups:
+    - comet.datumapis.com
+    apiVersions:
+    - '*'
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - '*/*'
+  sideEffects: None

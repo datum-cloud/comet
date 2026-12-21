@@ -34,6 +34,12 @@ type Setup func(ctrl.Manager) error
 // kubeconfig. It returns the process exit code: 2 for bad flags, 1 for any
 // other failure.
 func Run(name, version string, args []string, stdout, stderr io.Writer, setups ...Setup) int {
+	return RunWithFlags(name, version, args, stdout, stderr, func(*flag.FlagSet) {}, setups...)
+}
+
+// RunWithFlags is Run for a component that has flags of its own, which bind
+// adds. They are parsed when the setups are called.
+func RunWithFlags(name, version string, args []string, stdout, stderr io.Writer, bind func(*flag.FlagSet), setups ...Setup) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	showVersion := fs.Bool("version", false, "Print the version and exit.")
@@ -42,6 +48,7 @@ func Run(name, version string, args []string, stdout, stderr io.Writer, setups .
 	leaderElect := fs.Bool("leader-elect", false, "Enable leader election, so that only one replica is active.")
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(fs)
+	bind(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

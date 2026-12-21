@@ -127,7 +127,7 @@ func (f *fixture) declare(t *testing.T, name string, d *cometv1alpha1.PlatformDe
 	}
 	patch := client.MergeFrom(p.DeepCopy())
 	p.Status.Declaration = d
-	if err := f.Status().Patch(t.Context(), &p, patch); err != nil {
+	if err := f.agent.Status().Patch(t.Context(), &p, patch); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -209,7 +209,7 @@ func TestPlatform(t *testing.T) {
 // write would trigger the reconciler again without end.
 func TestUnchangedStatusIsNotWritten(t *testing.T) {
 	env := testenv.Start(t)
-	f := newFixture(t, env)
+	f := &fixture{Client: env.Client, ns: "default", agent: env.Client}
 	platform := f.platform(t, "router-os-1")
 	f.declare(t, "router-os-1", testDeclaration("BGPNeighbor.spec.peerASN"))
 	element := f.element(t, func(*cometv1alpha1.NetworkElement) {})

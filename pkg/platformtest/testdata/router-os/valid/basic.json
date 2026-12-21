@@ -1,0 +1,6 @@
+[
+  {"path": "/interfaces/interface[name=eth0]", "value": {"name": "eth0", "config": {"name": "eth0", "mtu": 9000, "description": "uplink"}}},
+  {"path": "/interfaces/interface[name=eth1]", "value": {"name": "eth1", "config": {"name": "eth1", "mtu": 1500, "description": "server"}}},
+  {"path": "/interfaces/interface[name=eth2]", "value": {"name": "eth2", "config": {"name": "eth2", "mtu": 1500}}},
+  {"path": "/routes/route[name=default]", "value": {"name": "default", "config": {"name": "default", "prefix": "198.51.100.0/24", "interface": "eth0"}}}
+]

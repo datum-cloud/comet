@@ -1,0 +1,176 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+
+	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+)
+
+// The writer webhook matches every resource and subresource in the group, so
+// a kind or subresource added later is refused until writersByKind covers it.
+//
+// +kubebuilder:webhook:path=/validate-comet-datumapis-com-writer,mutating=false,failurePolicy=fail,sideEffects=None,groups=comet.datumapis.com,resources="*/*",verbs=create;update;delete,versions="*",name=writer.comet.datumapis.com,admissionReviewVersions=v1
+
+// writerWebhookPath serves every kind in the group.
+const writerWebhookPath = "/validate-comet-datumapis-com-writer"
+
+// writerValidator refuses a write to a comet object by any identity but the
+// one its managed-by label names, or for status, the ones its kind names. It
+// makes no API calls.
+type writerValidator struct {
+	config *Config
+}
+
+func (v *writerValidator) Handle(_ context.Context, req admission.Request) admission.Response {
+	var before, after unstructured.Unstructured
+	for _, o := range []struct {
+		raw  []byte
+		into *unstructured.Unstructured
+	}{{req.OldObject.Raw, &before}, {req.Object.Raw, &after}} {
+		if len(o.raw) == 0 {
+			continue
+		}
+		if err := o.into.UnmarshalJSON(o.raw); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+	if err := v.check(&req.AdmissionRequest, &before, &after); err != nil {
+		return admission.Denied(err.Error())
+	}
+
+	return admission.Allowed("")
+}
+
+// check returns why the request is refused, or nil. before is empty on a
+// create, and after on a delete.
+func (v *writerValidator) check(req *admissionv1.AdmissionRequest, before, after *unstructured.Unstructured) error {
+	writers, ok := writersByKind[req.Kind.Kind]
+	if !ok {
+		return fmt.Errorf("%s has no known writer", req.Kind.Kind)
+	}
+	if v.finishesDeletion(req, before, after) {
+		return nil
+	}
+	// A delete is allowed elsewhere, so that an owner can remove an object
+	// that is in the wrong place.
+	if req.Operation != admissionv1.Delete && req.Namespace != v.config.InstallationNamespace {
+		return fmt.Errorf("comet objects belong in namespace %s, not %s", v.config.InstallationNamespace, req.Namespace)
+	}
+
+	username := req.UserInfo.Username
+	switch req.SubResource {
+	case "":
+	case "status":
+		return v.checkStatus(writers, username, before)
+	default:
+		return fmt.Errorf("%s/%s has no known writer", req.Kind.Kind, req.SubResource)
+	}
+
+	stored := before
+	if req.Operation == admissionv1.Create {
+		stored = after
+	}
+	owner := stored.GetLabels()[cometv1alpha1.ManagedByLabel]
+	if !slices.Contains(writers.object, owner) {
+		return fmt.Errorf("label %s is %q, and the writer of a %s is %s",
+			cometv1alpha1.ManagedByLabel, owner, req.Kind.Kind, strings.Join(writers.object, " or "))
+	}
+	if err := v.checkIdentity(owner, username); err != nil {
+		return err
+	}
+	if req.Operation == admissionv1.Update {
+		if label := after.GetLabels()[cometv1alpha1.ManagedByLabel]; label != owner {
+			return fmt.Errorf("label %s cannot change from %q to %q", cometv1alpha1.ManagedByLabel, owner, label)
+		}
+	}
+
+	return nil
+}
+
+// checkIdentity refuses a username that is not the identity of owner.
+func (v *writerValidator) checkIdentity(owner, username string) error {
+	identity, ok := v.config.WriterIdentities[owner]
+	if !ok {
+		return fmt.Errorf("writer %s is not configured", owner)
+	}
+	if username != identity {
+		return fmt.Errorf("%s is not the identity of writer %s", username, owner)
+	}
+
+	return nil
+}
+
+// checkStatus refuses a status write by an identity the kind does not name.
+// The API server keeps the stored spec and labels on such a write.
+func (v *writerValidator) checkStatus(writers kindWriters, username string, before *unstructured.Unstructured) error {
+	allowed := slices.Clone(writers.status)
+	if owner := before.GetLabels()[cometv1alpha1.ManagedByLabel]; slices.Contains(writers.ownStatus, owner) {
+		allowed = append(allowed, owner)
+	}
+	if slices.ContainsFunc(allowed, func(writer string) bool { return v.checkIdentity(writer, username) == nil }) {
+		return nil
+	}
+
+	return fmt.Errorf("%s may not write this status; its writers are: %s", username, strings.Join(allowed, ", "))
+}
+
+// finishesDeletion reports whether the request is one of the two that
+// Kubernetes makes to finish a deletion, and that no writer can make for it:
+// emptying a namespace that is being deleted, and ending a foreground or
+// orphan delete.
+func (v *writerValidator) finishesDeletion(req *admissionv1.AdmissionRequest, before, after *unstructured.Unstructured) bool {
+	if req.SubResource != "" {
+		return false
+	}
+	switch username := req.UserInfo.Username; req.Operation {
+	case admissionv1.Delete:
+		return username == v.config.NamespaceController
+	case admissionv1.Update:
+		return username == v.config.GarbageCollector && onlyRemovesDeletionFinalizers(before, after)
+	default:
+		return false
+	}
+}
+
+// onlyRemovesDeletionFinalizers reports whether after is before, an object
+// being deleted, without one or both of the garbage collector's finalizers.
+func onlyRemovesDeletionFinalizers(before, after *unstructured.Unstructured) bool {
+	if before.GetDeletionTimestamp() == nil {
+		return false
+	}
+	var kept []string
+	for _, f := range before.GetFinalizers() {
+		removable := f == metav1.FinalizerDeleteDependents || f == metav1.FinalizerOrphanDependents
+		if !removable || slices.Contains(after.GetFinalizers(), f) {
+			kept = append(kept, f)
+		}
+	}
+	if len(kept) == len(before.GetFinalizers()) || !slices.Equal(kept, after.GetFinalizers()) {
+		return false
+	}
+
+	// The API server records the write itself in managedFields.
+	rest := func(o *unstructured.Unstructured) map[string]any {
+		o = o.DeepCopy()
+		o.SetFinalizers(nil)
+		o.SetManagedFields(nil)
+
+		return o.Object
+	}
+
+	return reflect.DeepEqual(rest(before), rest(after))
+}

@@ -26,7 +26,7 @@ import (
 	"go.datum.net/comet/pkg/declaration"
 )
 
-// Both webhooks fail closed. A Platform that should have been refused cannot
+// Every webhook fails closed. A Platform that should have been refused cannot
 // be edited, and nothing later checks its never-owned paths in the
 // controller. Intent written while the controller is down would go unresolved
 // anyway.
@@ -40,7 +40,7 @@ const intentWebhookPath = "/validate-comet-datumapis-com-v1alpha1-intent"
 
 // setupWebhooks registers the webhooks, and a readiness check that holds
 // traffic back until they are served.
-func setupWebhooks(mgr ctrl.Manager) error {
+func setupWebhooks(mgr ctrl.Manager, cfg *Config) error {
 	if err := ctrl.NewWebhookManagedBy(mgr, &cometv1alpha1.Platform{}).WithValidator(platformValidator{}).Complete(); err != nil {
 		return fmt.Errorf("platform webhook: %w", err)
 	}
@@ -50,6 +50,7 @@ func setupWebhooks(mgr ctrl.Manager) error {
 		scheme:  mgr.GetScheme(),
 		decoder: admission.NewDecoder(mgr.GetScheme()),
 	}})
+	server.Register(writerWebhookPath, &webhook.Admission{Handler: &writerValidator{config: cfg}})
 	if err := mgr.AddReadyzCheck("webhook", server.StartedChecker()); err != nil {
 		return fmt.Errorf("add webhook ready check: %w", err)
 	}

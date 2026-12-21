@@ -5,12 +5,15 @@
 // Command comet-controller resolves comet intent into revisions and element
 // bindings and runs the rollout manager.
 // So far it resolves element bindings, and checks platforms and intent against
-// the provider's declaration. Its webhooks need a serving certificate, which
-// controller-runtime reads from its default directory.
+// the provider's declaration. Its webhooks need the --writer-identity flags,
+// and a serving certificate, which controller-runtime reads from its default
+// directory.
 package main
 
 import (
 	"os"
+
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	"go.datum.net/comet/internal/buildinfo"
 	"go.datum.net/comet/internal/controller"
@@ -21,5 +24,7 @@ import (
 var version = ""
 
 func main() {
-	os.Exit(manager.Run("comet-controller", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr, controller.Setup))
+	var cfg controller.Config
+	setup := func(mgr ctrl.Manager) error { return controller.Setup(mgr, &cfg) }
+	os.Exit(manager.RunWithFlags("comet-controller", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr, cfg.BindFlags, setup))
 }

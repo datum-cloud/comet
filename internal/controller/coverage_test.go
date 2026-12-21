@@ -218,7 +218,7 @@ func testUpdate(t *testing.T, f *fixture) {
 	f.waitRefused(t, other, bfdRefusal)
 
 	patch := client.MergeFrom(n.DeepCopy())
-	n.Labels = map[string]string{"example.com/team": "network"}
+	n.Labels["example.com/team"] = "network"
 	if err := f.Patch(t.Context(), n, patch); err != nil {
 		t.Errorf("an update that leaves spec unchanged: %v", err)
 	}
@@ -261,16 +261,15 @@ func testMissing(t *testing.T, f *fixture) {
 	f.waitCovered(t, metav1.ConditionUnknown, cometv1alpha1.ReasonPlatformNotFound, "router-os-1")
 }
 
-// testEveryKind checks that the webhook refuses, and a reconciler reports on,
-// each of the ten kinds.
-func testEveryKind(t *testing.T, f *fixture) {
+// testIntent returns a valid object of every intent kind, by kind.
+func testIntent() map[string]cometv1alpha1.IntentObject {
 	ref := cometv1alpha1.NetworkElementRef{Name: "element-1"}
 	const prefix = "198.51.100.0/24"
-	objects := map[string]cometv1alpha1.IntentObject{
+	return map[string]cometv1alpha1.IntentObject{
 		"Interface":        &cometv1alpha1.Interface{Spec: cometv1alpha1.InterfaceSpec{NetworkElementRef: ref, Name: "eth0", Type: "Ethernet"}},
 		"VLAN":             &cometv1alpha1.VLAN{Spec: cometv1alpha1.VLANSpec{NetworkElementRef: ref, VLANID: 10}},
 		"BGPInstance":      &cometv1alpha1.BGPInstance{Spec: cometv1alpha1.BGPInstanceSpec{NetworkElementRef: ref, LocalASN: 64500, RouterID: "192.0.2.1", AddressFamilies: []cometv1alpha1.AddressFamily{{AFI: "ipv4", SAFI: "unicast"}}}},
-		"BGPNeighbor":      testNeighbor(f.ns),
+		"BGPNeighbor":      testNeighbor(testNamespace),
 		"BGPPeerGroup":     &cometv1alpha1.BGPPeerGroup{Spec: cometv1alpha1.BGPPeerGroupSpec{NetworkElementRef: ref, AddressFamilies: []cometv1alpha1.BGPFamilySettings{{AFI: "ipv4", SAFI: "unicast"}}}},
 		"PolicyDefinition": &cometv1alpha1.PolicyDefinition{Spec: cometv1alpha1.PolicyDefinitionSpec{NetworkElementRef: ref, Terms: []cometv1alpha1.PolicyTerm{{Sequence: 10, Action: "permit"}}}},
 		"PrefixSet":        &cometv1alpha1.PrefixSet{Spec: cometv1alpha1.PrefixSetSpec{NetworkElementRef: ref, Mode: "IPv4", Prefixes: []cometv1alpha1.PrefixSetEntry{{Prefix: prefix}}}},
@@ -278,6 +277,12 @@ func testEveryKind(t *testing.T, f *fixture) {
 		"BGPNetwork":       &cometv1alpha1.BGPNetwork{Spec: cometv1alpha1.BGPNetworkSpec{NetworkElementRef: ref, AddressFamily: "ipv4", Prefixes: []cometv1alpha1.IPPrefix{prefix}}},
 		"StaticRoute":      &cometv1alpha1.StaticRoute{Spec: cometv1alpha1.StaticRouteSpec{NetworkElementRef: ref, AddressFamily: "ipv4", Destination: prefix, Action: "Discard"}},
 	}
+}
+
+// testEveryKind checks that the webhook refuses, and a reconciler reports on,
+// each of the ten kinds.
+func testEveryKind(t *testing.T, f *fixture) {
+	objects := testIntent()
 	f.platform(t, "router-os-1")
 	f.element(t, func(*cometv1alpha1.NetworkElement) {})
 	f.waitReady(t, cometv1alpha1.ReasonResolved)

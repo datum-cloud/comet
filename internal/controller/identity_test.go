@@ -99,14 +99,30 @@ func newClient(t *testing.T, env *testenv.Env, cfg *rest.Config) client.Client {
 	return c
 }
 
-// deleteAll deletes every comet object in testNamespace, each as its writer.
+// deleteAll deletes every comet object in testNamespace, each as its writer. It
+// removes finalizers first, since a failed test can leave one that nothing else
+// would remove.
 func (ids *identities) deleteAll(ctx context.Context) error {
 	for _, kind := range slices.Sorted(maps.Keys(writersByKind)) {
 		for _, writer := range writersByKind[kind].object {
+			c := ids.clients[writer]
+			namespace, labels := client.InNamespace(testNamespace), client.MatchingLabels{cometv1alpha1.ManagedByLabel: writer}
+			list := &unstructured.UnstructuredList{}
+			list.SetGroupVersionKind(cometv1alpha1.GroupVersion.WithKind(kind + "List"))
+			if err := c.List(ctx, list, namespace, labels); err != nil {
+				return err
+			}
+			for i := range list.Items {
+				if len(list.Items[i].GetFinalizers()) == 0 {
+					continue
+				}
+				if err := c.Patch(ctx, &list.Items[i], mergePatch(`{"metadata":{"finalizers":null}}`)); err != nil {
+					return err
+				}
+			}
 			obj := &unstructured.Unstructured{}
 			obj.SetGroupVersionKind(cometv1alpha1.GroupVersion.WithKind(kind))
-			err := ids.clients[writer].DeleteAllOf(ctx, obj, client.InNamespace(testNamespace), client.MatchingLabels{cometv1alpha1.ManagedByLabel: writer})
-			if err != nil {
+			if err := c.DeleteAllOf(ctx, obj, namespace, labels); err != nil {
 				return err
 			}
 		}

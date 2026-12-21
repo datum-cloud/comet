@@ -324,7 +324,7 @@ The controller sets `Ready` on each `Platform`:
 |---|---|---|
 | `False` | `DeclarationMissing` | The agent has not published a declaration |
 | `False` | `SemanticsVersionMismatch` | The declaration's semantics version is not the one the platform pins |
-| `False` | `PathsNotOwnable` | The message names every owned path that is not at or under an ownable path |
+| `False` | `PathsNotOwnable` | An owned path is not at or under an ownable path. The message names up to 10 such paths and counts the rest |
 | `True` | `DeclarationMatches` | None of the above |
 
 #### Coverage of intent

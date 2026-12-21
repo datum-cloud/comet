@@ -109,6 +109,8 @@ func checkCoverage(ctx context.Context, c client.Reader, kind string, obj cometv
 
 		return out, nil
 	}
+	// Every field is named, with no cap: the kind's schema bounds the list, and
+	// the author has to remove each one.
 	for i, f := range fields {
 		fields[i] = fmt.Sprintf("%s: not covered by %s", f, platformName)
 	}

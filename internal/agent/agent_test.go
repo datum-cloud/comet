@@ -6,6 +6,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -91,8 +92,15 @@ func createNamespace(t *testing.T, env *testenv.Env) {
 	}
 }
 
-// startAgent runs an agent for testSite until the test ends.
+// startAgent runs an agent for testSite until the test ends. It reaches no
+// provider.
 func startAgent(t *testing.T, env *testenv.Env, sessions *Sessions, mutate func(*ctrl.Options)) {
+	t.Helper()
+	startAgentWith(t, env, sessions, nil, mutate)
+}
+
+// startAgentWith is startAgent with an agent that reaches providers.
+func startAgentWith(t *testing.T, env *testenv.Env, sessions *Sessions, providers *providers, mutate func(*ctrl.Options)) {
 	t.Helper()
 	opts := ctrl.Options{
 		Scheme:  env.Scheme,
@@ -108,7 +116,10 @@ func startAgent(t *testing.T, env *testenv.Env, sessions *Sessions, mutate func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := setup(mgr, testSite, installNamespace, sessions); err != nil {
+	if providers == nil {
+		providers = newProviders(providerFiles{}, 9443, clock.RealClock{})
+	}
+	if err := setup(mgr, testSite, installNamespace, sessions, providers); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -130,6 +141,8 @@ type fixture struct {
 	key      types.NamespacedName
 	ca       *gnmitest.CA
 	target   *gnmitest.Target
+	// config is the target's config tree. Default: chassisConfig.
+	config string
 }
 
 func newFixture(t *testing.T, env *testenv.Env, sessions *Sessions, name string) *fixture {
@@ -167,7 +180,7 @@ func (f *fixture) startTarget(t *testing.T, serial string) {
 		Model:           "model-1",
 		Serial:          serial,
 		SoftwareVersion: "1.2.3",
-		InitialConfig:   []byte(chassisConfig),
+		InitialConfig:   []byte(cmp.Or(f.config, chassisConfig)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -444,6 +457,11 @@ func testOtherSite(t *testing.T, f *fixture) {
 	// No agent runs at site-b, so only this one can withdraw its claim.
 	e := f.waitConditions(t, cometv1alpha1.ReasonNoSession, cometv1alpha1.ReasonNoSession)
 	f.wantStatus(t, e, metav1.ConditionUnknown, metav1.ConditionUnknown)
+	for _, conditionType := range []string{cometv1alpha1.NetworkElementOutOfBandManagement, cometv1alpha1.NetworkElementPlatformSupported} {
+		if c := meta.FindStatusCondition(e.Status.Conditions, conditionType); c == nil || c.Reason != cometv1alpha1.ReasonNoSession {
+			t.Errorf("%s = %+v, want reason NoSession", conditionType, c)
+		}
+	}
 }
 
 func testNotReady(t *testing.T, f *fixture) {
@@ -558,12 +576,19 @@ func testForeignCondition(t *testing.T, f *fixture) {
 func testSettingsChanged(t *testing.T, f *fixture) {
 	f.start(t, testSerial)
 	f.waitVerified(t)
+	first, _ := f.sessions.Get(f.key)
 	old := f.target
 	f.startTarget(t, testSerial)
 	resolved := f.resolved(t)
 	f.updateStatus(t, func(s *cometv1alpha1.NetworkElementStatus) { s.Resolved = resolved })
 	f.eventually(t, "the session moves to the new target", func() bool {
 		return old.Connections() == 0 && f.target.Connections() == 1
+	})
+	// The conditions can still be those of the first session.
+	f.eventually(t, "there is a new session", func() bool {
+		s, ok := f.sessions.Get(f.key)
+
+		return ok && s != first
 	})
 	f.waitVerified(t)
 }

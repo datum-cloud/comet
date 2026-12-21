@@ -33,6 +33,7 @@ func TestEnrollments(t *testing.T) {
 		"candidate follows intent":              testCandidateFollowsIntent,
 		"unresolved intent":                     testUnresolvedCandidate,
 		"element not ready":                     testElementNotReadyKeepsDeployment,
+		"session lost":                          testLostSessionKeepsDeployment,
 		"baseline has no candidate":             testBaselineCandidate,
 		"deployment deleted and created again":  testDeploymentRecreated,
 		"another writer's enrollment condition": testEnrollmentForeignCondition,
@@ -458,6 +459,33 @@ func testElementNotReadyKeepsDeployment(t *testing.T, f *fixture) {
 	f.waitDeployment(t, "the changed intent as candidate", func(d *cometv1alpha1.ConfigDeployment) bool {
 		return candidateName(d) != candidateName(before)
 	})
+}
+
+// testLostSessionKeepsDeployment has the agent lose a managed element's
+// session, and changes the element's intent before there is another.
+func testLostSessionKeepsDeployment(t *testing.T, f *fixture) {
+	n := f.neighbor(t, nil)
+	f.ready(t, unchanged)
+	e := f.enroll(t, shadow)
+	before := f.manage(t, e)
+
+	f.setOutOfBand(t, metav1.ConditionUnknown, cometv1alpha1.ReasonNoSession, "no session")
+	f.waitIntent(t, cometv1alpha1.ReasonElementNotReady, cometv1alpha1.ReasonInBandManagement)
+	f.patch(t, n, func() { n.Spec.PeerASN = 64502 })
+	if after := f.settle(t, e, cometv1alpha1.EnrollmentReasonAccepted); after.UID != before.UID || after.Generation != before.Generation {
+		t.Errorf("spec went from %+v to %+v while there is no session", before.Spec, after.Spec)
+	}
+	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: candidateName(before)}, &cometv1alpha1.ConfigRevision{}); err != nil {
+		t.Errorf("get the candidate revision while there is no session: %v", err)
+	}
+
+	f.setOutOfBand(t, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
+	after := f.waitDeployment(t, "the changed intent as candidate", func(d *cometv1alpha1.ConfigDeployment) bool {
+		return candidateName(d) != candidateName(before)
+	})
+	if after.Spec.Source != managed || after.Spec.Paused {
+		t.Errorf("spec = %+v after the session is back, want it Managed and not paused", after.Spec)
+	}
 }
 
 func testBaselineCandidate(t *testing.T, f *fixture) {

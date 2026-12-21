@@ -90,14 +90,21 @@ func newSessions(c clock.Clock) *Sessions {
 // caller that keeps the session watches its Done channel, and calls Get again
 // when Source next queues the element.
 func (s *Sessions) Get(key types.NamespacedName) (*gnmi.Session, bool) {
+	st, ok := s.verified(key)
+
+	return st.session, ok
+}
+
+// verified is Get, with the identity the element reported on the session.
+func (s *Sessions) verified(key types.NamespacedName) (state, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.workers[key]
 	if w == nil || w.state.session == nil || w.state.session.Err() != nil {
-		return nil, false
+		return state{}, false
 	}
 
-	return w.state.session, true
+	return w.state, true
 }
 
 // Source queues an element each time its session opens, ends or is refused.

@@ -99,8 +99,16 @@ spec:
                 x-kubernetes-preserve-unknown-fields: true
               provider:
                 description: |-
-                  Provider names the provider Service that serves this platform. comet
-                  treats it as an opaque string.
+                  Provider names the provider Service that serves this platform. The agent
+                  calls no provider whose name is not a single DNS label.
+                maxLength: 253
+                minLength: 1
+                type: string
+              providerPlatform:
+                description: |-
+                  ProviderPlatform is the platform name in the provider's declaration
+                  that this platform compiles for. Platforms that pin different semantics
+                  versions can name the same one.
                 maxLength: 253
                 minLength: 1
                 type: string
@@ -114,6 +122,7 @@ spec:
             required:
             - ownedPaths
             - provider
+            - providerPlatform
             - semanticsVersion
             type: object
             x-kubernetes-validations:
@@ -223,8 +232,9 @@ spec:
                     x-kubernetes-list-type: set
                   details:
                     description: |-
-                      Details holds the rest of the declaration, such as the health table,
-                      in the form the agent publishes it. comet's API does not type it yet.
+                      Details holds the rest of the declaration, such as the health table:
+                      the canonical JSON of the provider contract's Declaration message,
+                      without its name and the fields above.
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
                   ownablePaths:

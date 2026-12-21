@@ -82,6 +82,7 @@ func validPlatform(ns, name string) *cometv1alpha1.Platform {
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
 		Spec: cometv1alpha1.PlatformSpec{
 			Provider:         "router-os-provider",
+			ProviderPlatform: "router-os",
 			SemanticsVersion: "1.0.0",
 			Parameters:       &apiextensionsv1.JSON{Raw: []byte(`{"mtu":9100,"bfd":{"intervalMs":300}}`)},
 			OwnedPaths:       []string{"/interfaces", "/network-instances/network-instance[name=default]/protocols"},
@@ -170,6 +171,7 @@ func testPlatformImmutable(ctx context.Context, t *testing.T, c client.Client, n
 		mutate func(*cometv1alpha1.PlatformSpec)
 	}{
 		{"provider", func(s *cometv1alpha1.PlatformSpec) { s.Provider = "switch-os-provider" }},
+		{"providerPlatform", func(s *cometv1alpha1.PlatformSpec) { s.ProviderPlatform = "switch-os" }},
 		{"semanticsVersion", func(s *cometv1alpha1.PlatformSpec) { s.SemanticsVersion = "1.1.0" }},
 		{"parameters", func(s *cometv1alpha1.PlatformSpec) {
 			s.Parameters = &apiextensionsv1.JSON{Raw: []byte(`{"mtu":9100,"bfd":{"intervalMs":100}}`)}
@@ -189,6 +191,12 @@ func testPlatformImmutable(ctx context.Context, t *testing.T, c client.Client, n
 			wantInvalid(t, c.Update(ctx, platform), "Platform spec is immutable")
 		})
 	}
+
+	t.Run("providerPlatform is required", func(t *testing.T) {
+		platform := validPlatform(ns, "no-provider-platform")
+		platform.Spec.ProviderPlatform = ""
+		wantInvalid(t, c.Create(ctx, platform), "spec.providerPlatform")
+	})
 
 	t.Run("metadata change is allowed", func(t *testing.T) {
 		platform := validPlatform(ns, "immutable-metadata")

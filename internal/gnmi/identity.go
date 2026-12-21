@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
@@ -78,12 +79,23 @@ func (s *Session) read(ctx context.Context, names ...string) ([]*gpb.Update, err
 	for _, name := range names {
 		path.Elem = append(path.Elem, &gpb.PathElem{Name: name})
 	}
-	resp, err := s.client.Get(ctx, &gpb.GetRequest{Path: []*gpb.Path{path}, Type: gpb.GetRequest_STATE, Encoding: s.enc})
+
+	return s.get(ctx, gpb.GetRequest_STATE, path)
+}
+
+// get is read for any path and data type.
+func (s *Session) get(ctx context.Context, dataType gpb.GetRequest_DataType, path *gpb.Path) ([]*gpb.Update, error) {
+	resp, err := s.client.Get(ctx, &gpb.GetRequest{Path: []*gpb.Path{path}, Type: dataType, Encoding: s.enc})
 	if status.Code(err) == codes.NotFound {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, s.rpcError("Get /"+strings.Join(names, "/"), err)
+		var names strings.Builder
+		for _, elem := range path.GetElem() {
+			names.WriteString("/" + elem.GetName())
+		}
+
+		return nil, s.rpcError("Get "+names.String(), err)
 	}
 
 	var updates []*gpb.Update
@@ -105,27 +117,12 @@ type leaves map[string]map[string]string
 // An element may answer with one value for the container, one per component
 // or one per leaf.
 func (l leaves) add(u *gpb.Update) error {
-	v, err := decode(u.GetVal())
+	v, err := nest(u)
 	if err != nil {
 		return err
 	}
-	// Nest the value under the path, so that every shape becomes the first.
-	elems := u.GetPath().GetElem()
-	for i := len(elems) - 1; i >= 0; i-- {
-		name := localName(elems[i].GetName())
-		if key, ok := elems[i].GetKey()["name"]; ok && name == "component" {
-			entry, _ := v.(map[string]any)
-			if entry == nil {
-				return nil
-			}
-			entry["name"] = key
-			v = []any{entry}
-		}
-		v = map[string]any{name: v}
-	}
 
-	list, _ := child(child(v, "components"), "component").([]any)
-	for i, entry := range list {
+	for i, entry := range entries(child(v, "components"), "component") {
 		name, ok := child(entry, "name").(string)
 		if !ok {
 			name = fmt.Sprintf("#%d", i)
@@ -142,6 +139,40 @@ func (l leaves) add(u *gpb.Update) error {
 	}
 
 	return nil
+}
+
+// nest returns an update's value as the JSON document that holds it at the
+// update's path. So one value for a container, one per list entry and one per
+// leaf all give the same shape. A path's keys become members of the entry. It
+// returns nil when a keyed path has a value that is not a list entry.
+func nest(u *gpb.Update) (any, error) {
+	v, err := decode(u.GetVal())
+	if err != nil {
+		return nil, err
+	}
+	elems := u.GetPath().GetElem()
+	for i := len(elems) - 1; i >= 0; i-- {
+		if keys := elems[i].GetKey(); len(keys) > 0 {
+			entry, ok := v.(map[string]any)
+			if !ok || entry == nil {
+				return nil, nil
+			}
+			for name, key := range keys {
+				entry[localName(name)] = key
+			}
+			v = []any{entry}
+		}
+		v = map[string]any{localName(elems[i].GetName()): v}
+	}
+
+	return v, nil
+}
+
+// entries returns the entries of the list with this name in the object v.
+func entries(v any, name string) []any {
+	list, _ := child(v, name).([]any)
+
+	return list
 }
 
 // child returns the member of the object v with this name, whatever its
@@ -173,12 +204,17 @@ func decode(val *gpb.TypedValue) (any, error) {
 		return v.StringVal, nil
 	case *gpb.TypedValue_AsciiVal:
 		return v.AsciiVal, nil
+	case *gpb.TypedValue_UintVal:
+		return json.Number(strconv.FormatUint(v.UintVal, 10)), nil
 	default:
-		// Not a type an identity leaf has.
+		// Not a type that a leaf comet reads as text has. Where the leaf is a
+		// list key, its value is in the path too.
 		return nil, nil
 	}
 	var out any
-	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&out); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
 		return nil, fmt.Errorf("%w: Get: the element's JSON cannot be read", ErrRPC)
 	}
 

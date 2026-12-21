@@ -247,13 +247,24 @@ func TestOptions(t *testing.T) {
 	var opts Options
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	opts.AddFlags(fs)
-	if err := opts.Check(); err == nil || !strings.Contains(err.Error(), "--site") {
-		t.Errorf("without --site: error = %v, want one naming it", err)
+	for _, flag := range []string{"--site", "--provider-tls-cert", "--provider-tls-key", "--provider-ca"} {
+		if err := opts.Check(); err == nil || !strings.Contains(err.Error(), flag+" is required") {
+			t.Errorf("without %s: error = %v, want one naming it", flag, err)
+		}
+		if err := fs.Parse([]string{flag + "=value"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := fs.Parse([]string{"--site=site-a"}); err != nil {
+	if want := (Options{Site: "value", ProviderCert: "value", ProviderKey: "value", ProviderCA: "value", ProviderPort: 9443}); opts != want {
+		t.Errorf("options = %+v, want %+v", opts, want)
+	}
+	if err := opts.Check(); err != nil {
+		t.Errorf("with every required flag: %v", err)
+	}
+	if err := fs.Parse([]string{"--provider-port=70000"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := opts.Check(); err != nil || opts.Site != "site-a" {
-		t.Errorf("site = %q, error = %v; want site-a", opts.Site, err)
+	if err := opts.Check(); err == nil || !strings.Contains(err.Error(), "--provider-port") {
+		t.Errorf("with port 70000: error = %v, want one naming the flag", err)
 	}
 }

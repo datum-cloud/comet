@@ -143,7 +143,7 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 
 ### Network element
 
-**`NetworkElement`** is comet's handle on one element. It is not an inventory record: its identity and placement come from Fleet, through the Fleet sync, or are authored by hand where there is no Fleet. The controller and agent never create it.
+**`NetworkElement`** is comet's handle on one element. It is not an inventory record: its identity and placement come from Fleet, through the Fleet sync, or are authored by hand where there is no Fleet. The controller and agent never create it. Its name is at most 242 characters, because a `ConfigRevision` name adds a hyphen and ten hex digits to it and Kubernetes allows 253.
 
 | Field | Set by | Meaning |
 |---|---|---|

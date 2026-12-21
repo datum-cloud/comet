@@ -172,13 +172,11 @@ spec:
                 default: default
                 description: |-
                   NetworkInstance is the routing instance BGP runs in. Only default is
-                  modeled. Immutable.
+                  modeled. It cannot change: the name rule ties it to metadata.name,
+                  which is immutable.
                 enum:
                 - default
                 type: string
-                x-kubernetes-validations:
-                - message: networkInstance is immutable
-                  rule: self == oldSelf
               routerID:
                 description: RouterID is the BGP identifier in IPv4 dotted-decimal
                   notation.

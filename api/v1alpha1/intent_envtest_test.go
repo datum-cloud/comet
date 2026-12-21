@@ -381,6 +381,30 @@ func refusals() []refusal {
 		{"localAddress neither IP nor name", neighbor("nbr-local", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.Transport.LocalAddress = ptr.To("lo 0") }), []string{"localAddress must be an IP address or an interface name"}},
 		{"BFD detectMultiplier of 1", neighbor("nbr-bfd", func(n *cometv1alpha1.BGPNeighbor) { n.Spec.BFD.DetectMultiplier = ptr.To[int32](1) }), []string{"spec.bfd.detectMultiplier"}},
 
+		{"IPv6 with the evpn SAFI", instance("leaf6-default", func(b *cometv1alpha1.BGPInstance) {
+			b.Spec.AddressFamilies = []cometv1alpha1.AddressFamily{{AFI: cometv1alpha1.AFIIPv6, SAFI: cometv1alpha1.SAFIEVPN}}
+			b.Spec.FamilySettings = nil
+		}), []string{"spec.addressFamilies[0]", "IPv6 only supports unicast SAFI"}},
+		{"L2VPN with the unicast SAFI", instance("leaf7-default", func(b *cometv1alpha1.BGPInstance) {
+			b.Spec.AddressFamilies = []cometv1alpha1.AddressFamily{{AFI: cometv1alpha1.AFIL2VPN, SAFI: cometv1alpha1.SAFIUnicast}}
+			b.Spec.FamilySettings = nil
+		}), []string{"spec.addressFamilies[0]", "L2VPN only supports evpn SAFI"}},
+		{"family settings IPv4 with evpn", neighbor("nbr-fs-v4", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.FamilySettings = []cometv1alpha1.BGPFamilySettings{{AFI: cometv1alpha1.AFIIPv4, SAFI: cometv1alpha1.SAFIEVPN}}
+		}), []string{"spec.familySettings[0]", "IPv4 only supports unicast SAFI"}},
+		{"family settings IPv6 with evpn", neighbor("nbr-fs-v6", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.FamilySettings = []cometv1alpha1.BGPFamilySettings{{AFI: cometv1alpha1.AFIIPv6, SAFI: cometv1alpha1.SAFIEVPN}}
+		}), []string{"spec.familySettings[0]", "IPv6 only supports unicast SAFI"}},
+		{"family settings L2VPN with unicast", neighbor("nbr-fs-l2vpn", func(n *cometv1alpha1.BGPNeighbor) {
+			n.Spec.FamilySettings = []cometv1alpha1.BGPFamilySettings{{AFI: cometv1alpha1.AFIL2VPN, SAFI: cometv1alpha1.SAFIUnicast}}
+		}), []string{"spec.familySettings[0]", "L2VPN only supports evpn SAFI"}},
+		{"peer group holdTime of 2s", variant("leaf1-spines", "pg-hold", func(g *cometv1alpha1.BGPPeerGroup) {
+			g.Spec.HoldTime = &metav1.Duration{Duration: 2 * time.Second}
+		}), []string{"spec.holdTime", "holdTime must be 0 or >= 3s"}},
+		{"peer group keepaliveTime of 31s", variant("leaf1-spines", "pg-keepalive", func(g *cometv1alpha1.BGPPeerGroup) {
+			g.Spec.KeepaliveTime = &metav1.Duration{Duration: 31 * time.Second}
+		}), []string{"spec.keepaliveTime", "keepaliveTime must be 0 or <= 30s"}},
+
 		// PolicyDefinition.
 		{"set on a deny term", policy("pol-deny-set", func(p *cometv1alpha1.PolicyDefinition) {
 			p.Spec.Terms[1].Set = &cometv1alpha1.PolicySetActions{Metric: ptr.To[int64](1)}
@@ -389,6 +413,9 @@ func refusals() []refusal {
 			p.Spec.Terms[1].Match.PrefixSetRef = &cometv1alpha1.LocalObjectRef{Name: "leaf1-local"}
 		}), []string{"any excludes every other match condition"}},
 		{"next hop self and address", policy("pol-nexthop", func(p *cometv1alpha1.PolicyDefinition) { p.Spec.Terms[0].Set.NextHop.Address = ptr.To("192.0.2.7") }), []string{"set either self: true or address, not both"}},
+		{"next hop address not an IP", policy("pol-nexthop-ip", func(p *cometv1alpha1.PolicyDefinition) {
+			p.Spec.Terms[0].Set.NextHop = &cometv1alpha1.PolicyNextHopSet{Address: ptr.To("gateway")}
+		}), []string{"address must be a valid IP address"}},
 		{"duplicate term sequence", policy("pol-dup-seq", func(p *cometv1alpha1.PolicyDefinition) { p.Spec.Terms[1].Sequence = 10 }), []string{"spec.terms[1]", "Duplicate value"}},
 		{"standard community out of range", policy("pol-community", func(p *cometv1alpha1.PolicyDefinition) {
 			p.Spec.Terms[0].Set.StandardCommunities.Values = []string{"70000:1"}
@@ -433,6 +460,7 @@ func refusals() []refusal {
 		{"Discard with interface", route("sr-discard-interface", func(r *cometv1alpha1.StaticRoute) {
 			r.Spec.Action, r.Spec.NextHop = cometv1alpha1.StaticRouteDiscard, nil
 		}), []string{"interface is allowed only with action NextHop"}},
+		{"nextHop not an IP", route("sr-nexthop-ip", func(r *cometv1alpha1.StaticRoute) { r.Spec.NextHop = ptr.To("gateway") }), []string{"nextHop must be a valid IP address"}},
 		{"link-local nextHop without interface", route("sr-ll-no-interface", func(r *cometv1alpha1.StaticRoute) { r.Spec.Interface = nil }), []string{"a link-local nextHop needs an interface"}},
 	}
 }

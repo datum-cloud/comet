@@ -54,10 +54,10 @@ type BGPInstanceSpec struct {
 	NetworkElementRef NetworkElementRef `json:"networkElementRef"`
 
 	// NetworkInstance is the routing instance BGP runs in. Only default is
-	// modeled. Immutable.
+	// modeled. It cannot change: the name rule ties it to metadata.name,
+	// which is immutable.
 	// +optional
 	// +kubebuilder:default=default
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="networkInstance is immutable"
 	NetworkInstance NetworkInstance `json:"networkInstance,omitempty"`
 
 	// LocalASN is the element's autonomous system number, 2 or 4 bytes

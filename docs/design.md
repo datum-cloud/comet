@@ -524,9 +524,9 @@ The agent writes the result to the element's `OutOfBandManagement` condition, an
 - A `Platform` without `neverOwnedPaths` fails, and so does an interface the element reports in no network instance.
 - A network instance whose OpenConfig type is `DEFAULT_INSTANCE` counts as the default one, whatever its name.
 
-The agent runs the check once for each session, because a change of the management address ends the session. A failed read is retried. At most 16 elements are checked at once, for at most 30 seconds each, so a slow element does not hold up the others.
+The agent runs the check once for each session, because a change of the management address ends the session. An address that moves in band without ending the session is found by the check before the next activation, and `Ready` stays true until then. A failed read is retried. At most 16 elements are checked at once, for at most 30 seconds each, so a slow element does not hold up the others.
 
-`OutOfBandManagement` is `Unknown` while there is no session, and a missing or unknown result counts as not passed. `Ready` has the reason `InBandManagement` in every case, and its message tells an element that failed the check from one that was not checked. So an outage pauses new revisions for the element. It does not withdraw the current one: `status.currentRevisionRef` keeps its value.
+`OutOfBandManagement` is `Unknown` while there is no session, and a missing or unknown result counts as not passed. So does a result for an earlier generation of the element's spec, which can come from the agent of a site the element has left. `Ready` has the reason `InBandManagement` in every case, and its message tells an element that failed the check from one that was not checked. So an outage pauses new revisions for the element. It does not withdraw the current one: `status.currentRevisionRef` keeps its value.
 ## Activation
 
 ```mermaid

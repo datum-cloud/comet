@@ -233,7 +233,10 @@ func newHungChecks(t *testing.T, clk *testingclock.FakeClock, hung int) *hungChe
 		// the quick one has a platform of its own.
 		e := &cometv1alpha1.NetworkElement{ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: name}, Spec: cometv1alpha1.NetworkElementSpec{Site: testSite}}
 		e.Status.Resolved = &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{PlatformRef: &cometv1alpha1.InventoryObjectReference{Name: "platform-1"}}}
+		// What an earlier session gave.
+		setCondition(e, cometv1alpha1.NetworkElementOutOfBandManagement, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "earlier")
 		if name == "quick" {
+			e.Status.Conditions = nil
 			quick := platform.DeepCopy()
 			quick.Name, quick.UID, quick.Spec.NeverOwnedPaths = "platform-2", "uid-2", []string{"/quick"}
 			objects = append(objects, quick)
@@ -320,6 +323,58 @@ func (h *hungChecks) quickPassed(t *testing.T) func() bool {
 	}
 }
 
+// A result stands for one session, and only while the agent holds the element.
+func TestCheckedOnce(t *testing.T) {
+	h := newHungChecks(t, testingclock.NewFakeClock(time.Unix(1700000000, 0)), 0)
+	calls := 0
+	h.reconciler.check = func(context.Context, managedElement, []string) (outcome, error) {
+		calls++
+
+		return outcome{metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed"}, nil
+	}
+	quick := h.requests[0]
+	reconciled := func(wantCalls int) {
+		t.Helper()
+		if _, err := h.reconciler.Reconcile(t.Context(), quick); err != nil {
+			t.Fatal(err)
+		}
+		if calls != wantCalls {
+			t.Errorf("the element was checked %d times, want %d", calls, wantCalls)
+		}
+	}
+	reconciled(1)
+	reconciled(1)
+
+	sessions := h.reconciler.elements.sessions
+	first, _ := sessions.Get(quick.NamespacedName)
+	want := sessions.workers[quick.NamespacedName].settings
+	sessions.stop(quick.NamespacedName)
+	reconciled(1)
+	if got := h.outOfBand(t, "quick"); got.Status != metav1.ConditionUnknown || got.Reason != cometv1alpha1.ReasonNoSession {
+		t.Errorf("condition without a session = %+v, want Unknown NoSession", got)
+	}
+	sessions.ensure(quick.NamespacedName, want)
+	until(t, "there is another session", func() bool {
+		s, ok := sessions.Get(quick.NamespacedName)
+
+		return ok && s != first
+	})
+	reconciled(2)
+
+	var e cometv1alpha1.NetworkElement
+	if err := h.Get(t.Context(), quick.NamespacedName, &e); err != nil {
+		t.Fatal(err)
+	}
+	e.Spec.Site = "site-b"
+	if err := h.Update(t.Context(), &e); err != nil {
+		t.Fatal(err)
+	}
+	reconciled(2)
+	if n := len(h.reconciler.checked); n != 0 {
+		t.Errorf("the agent keeps %d results of elements that left its site", n)
+	}
+}
+
 // Hung elements do not hold up another one: neither while there is a place
 // left, nor, when they take every place, beyond the time limit.
 func TestHungChecks(t *testing.T) {
@@ -336,15 +391,16 @@ func TestHungChecks(t *testing.T) {
 
 			if hung < maxChecks {
 				until(t, "the other element is checked", h.quickPassed(t))
-				if got := h.outOfBand(t, "hung-0"); got != nil {
-					t.Errorf("condition of a hung element = %+v, want none before its time is up", got)
+				// An earlier session's result does not stand meanwhile.
+				if got := h.outOfBand(t, "hung-0"); got.Status != metav1.ConditionUnknown || got.Reason != cometv1alpha1.ReasonCheckPending {
+					t.Errorf("condition of a hung element = %+v, want Unknown CheckPending before its time is up", got)
 				}
 
 				return
 			}
 			clk.Step(checkTimeout)
 			until(t, "the other element is checked", h.quickPassed(t))
-			until(t, "the hung element is reported", func() bool { return h.outOfBand(t, "hung-0") != nil })
+			until(t, "the hung element is reported", func() bool { return h.outOfBand(t, "hung-0").Reason != cometv1alpha1.ReasonCheckPending })
 			got := h.outOfBand(t, "hung-0")
 			if got.Status != metav1.ConditionUnknown || got.Reason != cometv1alpha1.ReasonGNMIFailed || !strings.Contains(got.Message, "timed out") {
 				t.Errorf("condition of a hung element = %+v, want Unknown GNMIFailed for a timeout", got)

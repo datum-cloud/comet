@@ -102,6 +102,7 @@ func intentCoverage() *cometv1alpha1.PlatformDeclaration {
 
 func unchanged(*cometv1alpha1.NetworkElement) {}
 
+// patch changes obj as its writer. The agent checks a changed element again.
 func (f *fixture) patch(t *testing.T, obj client.Object, mutate func()) {
 	t.Helper()
 	before, ok := obj.DeepCopyObject().(client.Object)
@@ -111,6 +112,9 @@ func (f *fixture) patch(t *testing.T, obj client.Object, mutate func()) {
 	mutate()
 	if err := f.writer(obj).Patch(t.Context(), obj, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := obj.(*cometv1alpha1.NetworkElement); ok {
+		f.setOutOfBand(t, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
 	}
 }
 

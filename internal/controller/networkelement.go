@@ -81,9 +81,9 @@ func (r *networkElementReconciler) Reconcile(ctx context.Context, req reconcile.
 
 // needsOutOfBand returns ready, or a false condition when ready is true but
 // the agent has not found the element to be managed out of band. A condition
-// the agent has not written counts as not passed. The message tells an element
-// that failed the check from one that was not checked, such as one without a
-// session.
+// the agent has not written for the current spec counts as not passed. The
+// message tells an element that failed the check from one that was not
+// checked, such as one without a session.
 func needsOutOfBand(ready metav1.Condition, conditions []metav1.Condition) metav1.Condition {
 	if ready.Status != metav1.ConditionTrue {
 		return ready
@@ -92,8 +92,11 @@ func needsOutOfBand(ready metav1.Condition, conditions []metav1.Condition) metav
 	switch {
 	case check == nil:
 		ready.Message = "out-of-band management has not been checked: the agent has not reported on the element"
-	case check.Status == metav1.ConditionTrue:
+	case check.Status == metav1.ConditionTrue && check.ObservedGeneration >= ready.ObservedGeneration:
 		return ready
+	case check.Status == metav1.ConditionTrue:
+		// The element can have moved to a site with no agent to check it.
+		ready.Message = "out-of-band management has not been checked: the agent's result is for an earlier spec"
 	case check.Status == metav1.ConditionFalse:
 		ready.Message = "the element is not managed out of band: " + check.Message
 	default:

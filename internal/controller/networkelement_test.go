@@ -148,9 +148,11 @@ func TestReadyNeedsOutOfBand(t *testing.T) {
 	check := func(status metav1.ConditionStatus, message string) []metav1.Condition {
 		return []metav1.Condition{
 			{Type: cometv1alpha1.NetworkElementReachable, Status: metav1.ConditionTrue},
-			{Type: cometv1alpha1.NetworkElementOutOfBandManagement, Status: status, Message: message},
+			{Type: cometv1alpha1.NetworkElementOutOfBandManagement, Status: status, Message: message, ObservedGeneration: 3},
 		}
 	}
+	stale := check(metav1.ConditionTrue, "passed")
+	stale[1].ObservedGeneration = 2
 	for name, tc := range map[string]struct {
 		ready       metav1.Condition
 		conditions  []metav1.Condition
@@ -161,6 +163,7 @@ func TestReadyNeedsOutOfBand(t *testing.T) {
 		"unknown": {resolved, check(metav1.ConditionUnknown, "no session"), cometv1alpha1.ReasonInBandManagement, "out-of-band management has not been checked: no session"},
 		"false":   {resolved, check(metav1.ConditionFalse, "on interface eth1"), cometv1alpha1.ReasonInBandManagement, "the element is not managed out of band: on interface eth1"},
 		"true":    {resolved, check(metav1.ConditionTrue, "passed"), cometv1alpha1.ReasonResolved, "resolved"},
+		"stale":   {resolved, stale, cometv1alpha1.ReasonInBandManagement, "out-of-band management has not been checked: the agent's result is for an earlier spec"},
 		"a binding problem comes first": {
 			conflict, check(metav1.ConditionFalse, "on interface eth1"), cometv1alpha1.ReasonBindingConflict, "conflict",
 		},

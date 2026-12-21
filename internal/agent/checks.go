@@ -101,7 +101,7 @@ func (r *checkReconciler) Reconcile(ctx context.Context, req reconcile.Request) 
 		return reconcile.Result{}, r.elements.patchStatus(ctx, before, &element)
 	}
 
-	supported := platformSupported(platform, st.identity.OSVersion)
+	supported := platformSupported(platform, st.identity.OSVersion, st.session.Redact)
 	set(&element, cometv1alpha1.NetworkElementPlatformSupported, supported)
 	result, ok := r.lookup(req.NamespacedName, st.session, platform.UID)
 	if !ok {
@@ -221,8 +221,9 @@ func (r *checkReconciler) platformElements(ctx context.Context, platform client.
 }
 
 // platformSupported compares the OS version the element reports with the OS
-// trains of the platform's declaration.
-func platformSupported(platform *cometv1alpha1.Platform, osVersion string) outcome {
+// trains of the platform's declaration. redact prepares the version for a
+// message.
+func platformSupported(platform *cometv1alpha1.Platform, osVersion string, redact func(string) string) outcome {
 	published := platform.Status.Declaration
 	if published == nil {
 		return outcome{metav1.ConditionUnknown, cometv1alpha1.ReasonDeclarationMissing,
@@ -242,11 +243,11 @@ func platformSupported(platform *cometv1alpha1.Platform, osVersion string) outco
 		return outcome{metav1.ConditionFalse, cometv1alpha1.ReasonOSTrainNotDeclared, "the element reports no OS version"}
 	case !slices.Contains(details.GetOsTrains(), osVersion):
 		return outcome{metav1.ConditionFalse, cometv1alpha1.ReasonOSTrainNotDeclared,
-			fmt.Sprintf("the element runs OS version %q, which the provider of platform %q does not declare", osVersion, platform.Name)}
+			fmt.Sprintf("the element runs OS version %q, which the provider of platform %q does not declare", redact(osVersion), platform.Name)}
 	}
 
 	return outcome{metav1.ConditionTrue, cometv1alpha1.ReasonOSTrainDeclared,
-		fmt.Sprintf("the provider of platform %q declares OS version %q", platform.Name, osVersion)}
+		fmt.Sprintf("the provider of platform %q declares OS version %q", platform.Name, redact(osVersion))}
 }
 
 func set(element *cometv1alpha1.NetworkElement, conditionType string, o outcome) {

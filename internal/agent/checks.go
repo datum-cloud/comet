@@ -202,9 +202,9 @@ func resolvedPlatform(element *cometv1alpha1.NetworkElement) string {
 }
 
 // platformElements maps a platform to the agent's elements that use it.
-func (r *checkReconciler) platformElements(ctx context.Context, platform client.Object) []reconcile.Request {
+func (r *networkElementReconciler) platformElements(ctx context.Context, platform client.Object) []reconcile.Request {
 	var elements cometv1alpha1.NetworkElementList
-	if err := r.elements.client.List(ctx, &elements, client.InNamespace(platform.GetNamespace())); err != nil {
+	if err := r.client.List(ctx, &elements, client.InNamespace(platform.GetNamespace())); err != nil {
 		log.FromContext(ctx).Error(err, "list elements for a platform", "platform", platform.GetName())
 
 		return nil
@@ -212,7 +212,7 @@ func (r *checkReconciler) platformElements(ctx context.Context, platform client.
 
 	var requests []reconcile.Request
 	for i := range elements.Items {
-		if element := &elements.Items[i]; r.elements.holds(element) && resolvedPlatform(element) == platform.GetName() {
+		if element := &elements.Items[i]; r.holds(element) && resolvedPlatform(element) == platform.GetName() {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(element)})
 		}
 	}

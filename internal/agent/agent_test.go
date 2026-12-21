@@ -143,6 +143,8 @@ type fixture struct {
 	target   *gnmitest.Target
 	// config is the target's config tree. Default: chassisConfig.
 	config string
+	// osVersion is what the target reports. Default: 1.2.3.
+	osVersion string
 }
 
 func newFixture(t *testing.T, env *testenv.Env, sessions *Sessions, name string) *fixture {
@@ -179,7 +181,7 @@ func (f *fixture) startTarget(t *testing.T, serial string) {
 		ClientCAs:       f.ca.Pool(),
 		Model:           "model-1",
 		Serial:          serial,
-		SoftwareVersion: "1.2.3",
+		SoftwareVersion: cmp.Or(f.osVersion, "1.2.3"),
 		InitialConfig:   []byte(cmp.Or(f.config, chassisConfig)),
 	})
 	if err != nil {

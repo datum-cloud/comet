@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
@@ -69,17 +71,21 @@ type providers struct {
 
 	mu      sync.Mutex
 	workers map[string]*providerWorker
-	queues  []workqueue.TypedRateLimitingInterface[reconcile.Request]
-	stopped bool
+	// answered are called with a provider's name each time it answers
+	// Describe.
+	answered []func(provider string)
+	stopped  bool
 }
 
 // providerWorker calls one provider.
 type providerWorker struct {
 	cancel context.CancelFunc
 	done   chan struct{}
-	// The provider's last answer. providers.mu guards both.
+	// The provider's last answer, and the connection it came on until that
+	// ends. providers.mu guards all three.
 	described    bool
 	declarations []*providerv1alpha1.Declaration
+	conn         *providerConn
 }
 
 func newProviders(files providerFiles, port int, c clock.Clock) *providers {
@@ -100,15 +106,37 @@ func providerRequest(provider string) reconcile.Request {
 	return reconcile.Request{NamespacedName: types.NamespacedName{Name: provider}}
 }
 
-// source queues a provider each time it answers Describe.
-func (p *providers) source() source.Source {
-	return source.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+// source queues what requests returns for a provider, each time that provider
+// answers Describe.
+func (p *providers) source(requests func(ctx context.Context, provider string) []reconcile.Request) source.Source {
+	return source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		p.queues = append(p.queues, queue)
+		p.answered = append(p.answered, func(provider string) {
+			for _, req := range requests(ctx, provider) {
+				queue.Add(req)
+			}
+		})
 
 		return nil
 	})
+}
+
+// live returns a client for the provider that a platform names, or false when
+// there is no connection to it or it no longer declares the semantics version
+// that the platform pins.
+func (p *providers) live(platform *cometv1alpha1.Platform) (providerv1alpha1.ProviderClient, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := p.workers[platform.Spec.Provider]
+	if w == nil || w.conn == nil {
+		return nil, false
+	}
+	if _, err := declared(platform, w.declarations); err != nil {
+		return nil, false
+	}
+
+	return w.conn.client, true
 }
 
 // Start waits for ctx to end, then closes every connection.
@@ -189,11 +217,12 @@ func (p *providers) run(ctx context.Context, name string, w *providerWorker) {
 		case err != nil:
 			log.Log.WithName("providers").Error(err, "call provider", "provider", name)
 		default:
-			p.publish(name, w, declarations)
+			p.publish(name, w, conn, declarations)
 			select {
 			case <-conn.ended:
 			case <-ctx.Done():
 			}
+			p.disconnected(w)
 			// The delay goes on growing for a provider that drops each
 			// connection soon after it opens.
 			if p.clock.Since(opened) >= backoffMax {
@@ -211,13 +240,20 @@ func (p *providers) run(ctx context.Context, name string, w *providerWorker) {
 	}
 }
 
-func (p *providers) publish(name string, w *providerWorker, declarations []*providerv1alpha1.Declaration) {
+func (p *providers) publish(name string, w *providerWorker, conn *providerConn, declarations []*providerv1alpha1.Declaration) {
+	p.mu.Lock()
+	w.described, w.declarations, w.conn = true, declarations, conn
+	answered := slices.Clone(p.answered)
+	p.mu.Unlock()
+	for _, notify := range answered {
+		notify(name)
+	}
+}
+
+func (p *providers) disconnected(w *providerWorker) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	w.described, w.declarations = true, declarations
-	for _, queue := range p.queues {
-		queue.Add(providerRequest(name))
-	}
+	w.conn = nil
 }
 
 // describe opens a connection to a provider and calls Describe on it. The

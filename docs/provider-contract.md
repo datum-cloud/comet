@@ -37,6 +37,15 @@ A coverage entry is `<Kind>.<json path>`, such as `Interface.spec.mtu`, and cove
 
 `v1alpha1` first asked for every field a resource sets, this one included. The rule changed inside `v1alpha1`, although changing what a field means otherwise needs a new contract version, for two reasons: no release has carried the contract, and a declaration that lists the field is still accepted.
 
+## Owned paths
+
+comet compares what `Compile` rendered with the element's config under the platform's owned paths. It refuses a revision, and names the subtree, when that is unsafe.
+
+- `Compile` returns only `replace` and `delete` operations. None overlap, and no path has a wildcard.
+- The operations cover every subtree that the element can hold config in under the owned paths, also when the revision has nothing for it. A `delete` or an empty `replace` covers such a subtree. comet itself covers the interfaces that no `Interface` names.
+- A value is JSON or JSON_IETF. If it holds the key of its list entry, the key is the one in the path.
+- `Normalize` gives the same leaf the same path and the same JSON, whether it reads rendered config or config from an element.
+
 ## Contract version
 
 The contract version follows Kubernetes API versioning: `v1alpha1`, then `v1alpha2` and so on, then `v1beta1`, then `v1`.

@@ -5,15 +5,18 @@
 package agent
 
 import (
+	"context"
 	"flag"
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -128,7 +131,7 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 	err = ctrl.NewControllerManagedBy(mgr).
 		Named("networkelement-checks").
 		For(&cometv1alpha1.NetworkElement{}).
-		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(checks.platformElements)).
+		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(r.platformElements)).
 		WatchesRawSource(sessions.Source()).
 		WithOptions(checks.options()).
 		Complete(checks)
@@ -142,10 +145,34 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		WatchesRawSource(source.Kind(mgr.GetCache(), &cometv1alpha1.Platform{},
 			handler.TypedEnqueueRequestsFromMapFunc(platforms.platformProvider),
 			predicate.TypedGenerationChangedPredicate[*cometv1alpha1.Platform]{})).
-		WatchesRawSource(providers.source()).
+		WatchesRawSource(providers.source(func(_ context.Context, provider string) []reconcile.Request {
+			return []reconcile.Request{providerRequest(provider)}
+		})).
 		Complete(platforms)
 	if err != nil {
 		return fmt.Errorf("platform reconciler: %w", err)
+	}
+
+	return setupStaging(mgr, newStagingReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock))
+}
+
+func setupStaging(mgr ctrl.Manager, r *stagingReconciler) error {
+	if err := mgr.Add(r.watches); err != nil {
+		return fmt.Errorf("add the config subscriptions: %w", err)
+	}
+	// A deployment has its element's name. Its own status does not queue it.
+	err := ctrl.NewControllerManagedBy(mgr).
+		Named("configdeployment-staging").
+		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&cometv1alpha1.NetworkElement{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(elementChanged())).
+		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(r.elements.platformElements), builder.WithPredicates(declarationChanged())).
+		WatchesRawSource(r.elements.sessions.Source()).
+		WatchesRawSource(r.providers.source(r.providerElements)).
+		WatchesRawSource(r.source()).
+		WithOptions(r.options()).
+		Complete(r)
+	if err != nil {
+		return fmt.Errorf("staging reconciler: %w", err)
 	}
 
 	return nil

@@ -113,9 +113,16 @@ func (n *providerNet) providers(c clock.Clock) *providers {
 	return p
 }
 
-// serve runs a provider behind the Service name until the test ends or stop
-// is called. Its certificate is for certName, or for the Service.
+// serve is serveProvider for a provider that only has declarations.
 func (n *providerNet) serve(t *testing.T, name, certName string, declarations ...*providerv1alpha1.Declaration) (stop func()) {
+	t.Helper()
+
+	return n.serveProvider(t, name, certName, &fakeProvider{declarations: declarations})
+}
+
+// serveProvider runs a provider behind the Service name until the test ends
+// or stop is called. Its certificate is for certName, or for the Service.
+func (n *providerNet) serveProvider(t *testing.T, name, certName string, provider providerv1alpha1.ProviderServer) (stop func()) {
 	t.Helper()
 	host := name + "." + installNamespace + ".svc"
 	if certName == "" {
@@ -136,7 +143,7 @@ func (n *providerNet) serve(t *testing.T, name, certName string, declarations ..
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- providerv1alpha1.Serve(ctx, listener, &fakeProvider{declarations: declarations}, tlsConfig)
+		done <- providerv1alpha1.Serve(ctx, listener, provider, tlsConfig)
 	}()
 	address := net.JoinHostPort(host, "9443")
 	n.mu.Lock()
@@ -370,7 +377,10 @@ func TestProviderReconnect(t *testing.T) {
 	c := fakeClient(t, testPlatform("platform-1", "provider-1", "router-os"))
 	r := &platformReconciler{client: c, providers: providers, namespace: installNamespace, clock: clk}
 	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-	if err := providers.source().Start(t.Context(), queue); err != nil {
+	requests := func(_ context.Context, provider string) []reconcile.Request {
+		return []reconcile.Request{providerRequest(provider)}
+	}
+	if err := providers.source(requests).Start(t.Context(), queue); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

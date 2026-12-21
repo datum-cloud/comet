@@ -601,8 +601,10 @@ spec:
                 format: int64
                 type: integer
               observedGeneration:
-                description: ObservedGeneration is the spec generation the agent acted
-                  on.
+                description: |-
+                  ObservedGeneration is the spec generation that staged was computed for.
+                  The agent writes both in one update. While it cannot stage, such as
+                  when paused, both stay as they are.
                 format: int64
                 type: integer
               staged:
@@ -624,14 +626,18 @@ spec:
                     maxLength: 65536
                     type: string
                   diffTruncated:
-                    description: DiffTruncated is true when Diff was cut short.
+                    description: |-
+                      DiffTruncated is true when Paths or Diff leaves anything out. Class
+                      covers what was left out too.
                     type: boolean
                   digest:
                     description: Digest is its activation dependency digest.
                     pattern: ^[0-9a-f]{64}$
                     type: string
                   paths:
-                    description: Paths summarizes the change per owned path.
+                    description: |-
+                      Paths are the changed paths, the most disruptive first. It holds at
+                      most 512 paths and 128 KiB.
                     items:
                       description: StagedPath is the change to one owned path.
                       properties:
@@ -645,8 +651,10 @@ spec:
                           - Disruptive
                           type: string
                         path:
-                          description: Path is the owned path, in gNMI path string
-                            form.
+                          description: |-
+                            Path is the changed path, in gNMI path string form. A path that is too
+                            long is cut to an ancestor, and the value of a list key that neither
+                            the platform nor the candidate names is withheld.
                           maxLength: 1024
                           minLength: 1
                           type: string

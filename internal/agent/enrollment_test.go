@@ -25,6 +25,7 @@ import (
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/controller"
+	"go.datum.net/comet/internal/providers/reference"
 	"go.datum.net/comet/internal/testenv"
 	"go.datum.net/comet/pkg/gnmitest"
 )
@@ -54,6 +55,68 @@ func TestEnrollment(t *testing.T) {
 	t.Run("declarations", e.testDeclarations)
 	t.Run("semantics-version", e.testSemanticsVersion)
 	t.Run("os-train", e.testOSTrain)
+	t.Run("shadow-to-managed", e.testShadowToManaged)
+}
+
+// The agent's result is what moves an element from Shadow to Managed, and it
+// stages the candidate again under Managed.
+func (e *enrollment) testShadowToManaged(t *testing.T) {
+	const name = "managed"
+	e.create(t, referencePlatform(t, name, "provider-managed"))
+	e.net.serveProvider(t, "provider-managed", "", newHookedProvider())
+	f := e.elementRunning(t, name, name, elementConfig(
+		[]string{iface("mgmt0", 0, "ipv4", "127.0.0.1"), eth1Config(1500)},
+		[]string{instance("default", "DEFAULT_INSTANCE"), instance("mgmt", "L3VRF", "mgmt0.0")},
+	), reference.OSTrain)
+	e.create(t, &cometv1alpha1.NetworkElementBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: name},
+		Spec: cometv1alpha1.NetworkElementBindingSpec{
+			Selector:     cometv1alpha1.NetworkElementSelector{Name: name},
+			ElementReach: cometv1alpha1.ElementReach{Role: "tor"},
+		},
+	})
+	e.create(t, &cometv1alpha1.Interface{
+		ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: "managed-eth1"},
+		Spec: cometv1alpha1.InterfaceSpec{
+			NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: name}, Name: "eth1", Type: cometv1alpha1.InterfaceTypeEthernet, MTU: ptr.To[int32](1500),
+		},
+	})
+	enrolled := &cometv1alpha1.Enrollment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: name},
+		Spec:       cometv1alpha1.EnrollmentSpec{Source: cometv1alpha1.ConfigSourceShadow, RolloutPolicyRef: cometv1alpha1.RolloutObjectReference{Name: "default"}},
+	}
+	e.create(t, enrolled)
+
+	stagedAs := func(source cometv1alpha1.ConfigSource) {
+		t.Helper()
+		defer func() {
+			if t.Failed() {
+				var d cometv1alpha1.ConfigDeployment
+				err := e.Client.Get(context.Background(), f.key, &d)
+				t.Logf("deployment %+v, status %+v (%v)", d.Spec, d.Status, err)
+				t.Logf("element status %+v", f.element(t).Status)
+			}
+		}()
+		until(t, "the candidate is staged as NoChange under "+string(source), func() bool {
+			var d cometv1alpha1.ConfigDeployment
+			if err := e.Client.Get(t.Context(), f.key, &d); err != nil {
+				return false
+			}
+
+			return d.Spec.Source == source && d.Status.ObservedGeneration == d.Generation &&
+				d.Status.Staged != nil && d.Status.Staged.Class == cometv1alpha1.ChangeClassNoChange
+		})
+	}
+	stagedAs(cometv1alpha1.ConfigSourceShadow)
+	before := enrolled.DeepCopy()
+	enrolled.Spec.Source = cometv1alpha1.ConfigSourceManaged
+	if err := e.repo.Patch(t.Context(), enrolled, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+	stagedAs(cometv1alpha1.ConfigSourceManaged)
+	if n := len(f.target.SetRequests()); n != 0 {
+		t.Errorf("the target received %d Sets, want none", n)
+	}
 }
 
 // configAs is an administrator's config under the username of a writer.
@@ -122,8 +185,15 @@ func (e *enrollment) create(t *testing.T, obj client.Object) {
 // that reaches it.
 func (e *enrollment) element(t *testing.T, name, platform, configTree string) *fixture {
 	t.Helper()
+
+	return e.elementRunning(t, name, platform, configTree, "")
+}
+
+// elementRunning is element with a target that reports an OS version.
+func (e *enrollment) elementRunning(t *testing.T, name, platform, configTree, osVersion string) *fixture {
+	t.Helper()
 	f := newFixture(t, e.Env, e.sessions, name)
-	f.config = configTree
+	f.config, f.osVersion = configTree, osVersion
 	f.startTarget(t, testSerial)
 	f.createSecret(t, f.secretData(t, f.ca))
 	reach := f.resolved(t).ElementReach

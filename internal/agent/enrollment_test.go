@@ -137,19 +137,17 @@ func (e *enrollment) element(t *testing.T, name, platform, configTree string) *f
 }
 
 // waitCondition waits until a condition of the element has reason, and
-// returns the element.
-func (f *fixture) waitCondition(t *testing.T, conditionType string, status metav1.ConditionStatus, reason string) (*cometv1alpha1.NetworkElement, *metav1.Condition) {
+// returns it.
+func (f *fixture) waitCondition(t *testing.T, conditionType string, status metav1.ConditionStatus, reason string) *metav1.Condition {
 	t.Helper()
-	var element *cometv1alpha1.NetworkElement
 	var c *metav1.Condition
 	f.eventually(t, conditionType+" is "+string(status)+" with reason "+reason, func() bool {
-		element = f.element(t)
-		c = meta.FindStatusCondition(element.Status.Conditions, conditionType)
+		c = meta.FindStatusCondition(f.element(t).Status.Conditions, conditionType)
 
 		return c != nil && c.Status == status && c.Reason == reason
 	})
 
-	return element, c
+	return c
 }
 
 func (e *enrollment) waitPlatform(t *testing.T, name string, status metav1.ConditionStatus, reason string) *cometv1alpha1.Platform {
@@ -181,16 +179,14 @@ func (e *enrollment) testInBand(t *testing.T) {
 		},
 	}
 	e.create(t, binding)
-	inBand := func() *cometv1alpha1.NetworkElement {
+	inBand := func() {
 		t.Helper()
 		f.waitCondition(t, cometv1alpha1.NetworkElementOutOfBandManagement, metav1.ConditionFalse, cometv1alpha1.ReasonInBandManagement)
 		f.eventually(t, "Ready tells that the check failed", func() bool {
-			_, c := f.waitCondition(t, cometv1alpha1.NetworkElementReady, metav1.ConditionFalse, cometv1alpha1.ReasonInBandManagement)
+			c := f.waitCondition(t, cometv1alpha1.NetworkElementReady, metav1.ConditionFalse, cometv1alpha1.ReasonInBandManagement)
 
 			return strings.Contains(c.Message, `is not managed out of band: the session's address 127.0.0.1 is on interface "eth1"`)
 		})
-
-		return f.element(t)
 	}
 	inBand()
 
@@ -290,7 +286,7 @@ func (e *enrollment) testOSTrain(t *testing.T) {
 
 	e.net.serve(t, "provider-trains", "", listed, unlisted)
 	supported.waitCondition(t, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionTrue, cometv1alpha1.ReasonOSTrainDeclared)
-	_, c := unsupported.waitCondition(t, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionFalse, cometv1alpha1.ReasonOSTrainNotDeclared)
+	c := unsupported.waitCondition(t, cometv1alpha1.NetworkElementPlatformSupported, metav1.ConditionFalse, cometv1alpha1.ReasonOSTrainNotDeclared)
 	if !strings.Contains(c.Message, `"1.2.3"`) {
 		t.Errorf("message = %q, want it to name the OS version", c.Message)
 	}

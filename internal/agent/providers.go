@@ -61,10 +61,9 @@ func (f *providerFiles) load() (tls.Certificate, *x509.CertPool, error) {
 // version runs behind it, so a new version shows as a new connection. The
 // manager runs it on the leader only.
 type providers struct {
-	files     providerFiles
-	port      int
-	namespace string
-	clock     clock.Clock
+	files providerFiles
+	port  int
+	clock clock.Clock
 	// dial connects to host:port. Tests replace it.
 	dial func(ctx context.Context, address string) (net.Conn, error)
 
@@ -83,12 +82,11 @@ type providerWorker struct {
 	declarations []*providerv1alpha1.Declaration
 }
 
-func newProviders(files providerFiles, port int, namespace string, c clock.Clock) *providers {
+func newProviders(files providerFiles, port int, c clock.Clock) *providers {
 	return &providers{
-		files:     files,
-		port:      port,
-		namespace: namespace,
-		clock:     c,
+		files: files,
+		port:  port,
+		clock: c,
 		// The dialer's default TCP keepalive finds a provider that went away
 		// without closing the connection.
 		dial: func(ctx context.Context, address string) (net.Conn, error) {
@@ -229,7 +227,7 @@ func (p *providers) describe(ctx context.Context, name string) (*providerConn, [
 	if err != nil {
 		return nil, nil, err
 	}
-	host := name + "." + p.namespace + ".svc"
+	host := name + "." + installNamespace + ".svc"
 	tlsConfig, err := providerv1alpha1.ClientTLSConfig(cert, roots, host)
 	if err != nil {
 		return nil, nil, err

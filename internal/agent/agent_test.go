@@ -117,7 +117,7 @@ func startAgentWith(t *testing.T, env *testenv.Env, sessions *Sessions, provider
 		t.Fatal(err)
 	}
 	if providers == nil {
-		providers = newProviders(providerFiles{}, 9443, installNamespace, clock.RealClock{})
+		providers = newProviders(providerFiles{}, 9443, clock.RealClock{})
 	}
 	if err := setup(mgr, testSite, installNamespace, sessions, providers); err != nil {
 		t.Fatal(err)

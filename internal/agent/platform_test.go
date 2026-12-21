@@ -98,7 +98,7 @@ func writeProviderFiles(t *testing.T, issuer, trusted *gnmitest.CA) providerFile
 
 // providers returns an agent's providers that dial through the network.
 func (n *providerNet) providers(c clock.Clock) *providers {
-	p := newProviders(n.files, 9443, installNamespace, c)
+	p := newProviders(n.files, 9443, c)
 	p.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		n.mu.Lock()
 		listener, ok := n.listeners[address]
@@ -342,7 +342,7 @@ func TestDeclarationRefused(t *testing.T) {
 			// What an earlier answer gave goes too.
 			platform.Status.Declaration = &cometv1alpha1.PlatformDeclaration{SemanticsVersion: "1.0.0"}
 			c := fakeClient(t, platform)
-			providers := newProviders(providerFiles{}, 9443, installNamespace, clock.RealClock{})
+			providers := newProviders(providerFiles{}, 9443, clock.RealClock{})
 			providers.workers["provider-1"] = &providerWorker{described: true, declarations: tc.declarations}
 			r := &platformReconciler{client: c, providers: providers, namespace: installNamespace, clock: clock.RealClock{}}
 			var l logs

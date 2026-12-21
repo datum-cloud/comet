@@ -79,7 +79,7 @@ func (o *Options) Setup(mgr ctrl.Manager) error {
 	}
 	c := clock.RealClock{}
 
-	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, installNamespace, c))
+	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c))
 }
 
 func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, providers *providers) error {

@@ -194,7 +194,7 @@ func newAgentsEnv(t *testing.T, agents ...activationConfig) *stagingEnv {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := ctrl.Manager(mgr)
+		run := mgr
 		sessions := e.sessions
 		if i == 0 {
 			e.secrets = &changingSecrets{Manager: mgr, Reader: mgr.GetAPIReader()}

@@ -159,6 +159,10 @@ func canonicalKeys(e *yang.Entry, keys map[string]string) (map[string]string, st
 
 func explodeKnown(e *yang.Entry, canon, orig *gnmi.Path, v any, emit func(leaf)) {
 	switch {
+	case v == nil:
+		explodeUnknown(orig, v, "has no value", emit)
+	case (e.IsLeaf() || e.IsLeafList()) && !agreesWithKey(canon, v):
+		explodeUnknown(orig, v, keyMismatch, emit)
 	case e.IsLeaf() || e.IsLeafList():
 		emit(leaf{path: canon, value: canonicalValue(e, v), schema: e, orig: orig, raw: v})
 	case e.IsList() && len(canon.GetElem()[len(canon.GetElem())-1].GetKey()) == 0:
@@ -190,6 +194,25 @@ func explodeKnown(e *yang.Entry, canon, orig *gnmi.Path, v any, emit func(leaf))
 	}
 }
 
+const keyMismatch = "differs from the list entry's key"
+
+// agreesWithKey reports whether v is the value of the key it repeats, for a
+// list entry's key leaf and the config leaf behind it. It is true for any
+// other leaf.
+func agreesWithKey(p *gnmi.Path, v any) bool {
+	n := len(p.GetElem())
+	name := p.GetElem()[n-1].GetName()
+	above := n - 2
+	if above > 0 && p.GetElem()[above].GetName() == "config" {
+		above--
+	}
+	if above < 0 {
+		return true
+	}
+	key, ok := p.GetElem()[above].GetKey()[name]
+	return !ok || canonicalKey(name, scalarString(v)) == key
+}
+
 // explodeKeys emits the key leaves of the list entry at canon, so an entry
 // with nothing else in it is still there.
 func explodeKeys(e *yang.Entry, canon, orig *gnmi.Path, obj map[string]any, emit func(leaf)) {
@@ -198,7 +221,7 @@ func explodeKeys(e *yang.Entry, canon, orig *gnmi.Path, obj map[string]any, emit
 		key := canon.GetElem()[last].GetKey()[k]
 		raw, ok := member(obj, k)
 		if ok && canonicalKey(k, scalarString(raw)) != key {
-			explodeUnknown(at(orig, k), raw, "differs from the key in the path", emit)
+			explodeUnknown(at(orig, k), raw, keyMismatch, emit)
 			continue
 		}
 		value := keyValue(e, k, key)
@@ -322,10 +345,7 @@ func scalarString(v any) string {
 
 // localName drops a YANG module prefix from a node or identity name.
 func localName(name string) string {
-	if _, after, ok := strings.Cut(name, ":"); ok {
-		return after
-	}
-	return name
+	return name[strings.LastIndex(name, ":")+1:]
 }
 
 // The leaves, by name, whose value is an IP address or prefix. An element
@@ -369,7 +389,7 @@ func canonicalValue(e *yang.Entry, v any) any {
 	if !ok || !e.IsLeafList() {
 		return v
 	}
-	var out []any
+	out := []any{}
 	for _, item := range items {
 		if s, ok := item.(string); ok && e.Name == "trunk-vlans" {
 			if vlans, ok := expandVLANRange(s); ok {

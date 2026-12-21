@@ -7,6 +7,7 @@ package reference
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/openconfig/gnmi/proto/gnmi"
@@ -189,6 +190,48 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+// TestNormalizeRepeatedNextHop checks next hops whose indexes are in each
+// other's way: two are the same, and one has the index another should have.
+func TestNormalizeRepeatedNextHop(t *testing.T) {
+	const static = "/network-instances/network-instance[name=default]/protocols/protocol[identifier=STATIC][name=STATIC]/static-routes/static[prefix=198.51.100.0/24]"
+	for name, hops := range map[string]string{
+		"same next hop twice":  `[{"index":"0","config":{"next-hop":"192.0.2.1"}},{"index":"00","config":{"next-hop":"192.0.2.1"}}]`,
+		"index of another hop": `[{"index":"0","config":{"next-hop":"192.0.2.1"}},{"index":"192.0.2.1","config":{"next-hop":"192.0.2.2"}}]`,
+	} {
+		once := normalize(t, notify("", upd(static+"/next-hops", `{"next-hop":`+hops+`}`)))
+		again := normalize(t, notify("", once.GetUpdate()...))
+		if !proto.Equal(once, again) {
+			t.Errorf("%s: Normalize of its own output changed it:\n%v\nto\n%v", name, once, again)
+		}
+		for i := range 2 {
+			index := []string{"192.0.2.1", map[string]string{"same next hop twice": "0", "index of another hop": "192.0.2.2"}[name]}[i]
+			if _, ok := leafValues(once)[static+"/next-hops/next-hop[index="+index+"]/config/next-hop"]; !ok {
+				t.Errorf("%s: no next hop with index %s", name, index)
+			}
+		}
+	}
+}
+
+// TestRefusedKeyOfTwo checks an entry with two keys, one of which the schema
+// refuses and one of which the config leaves out. The provider fills in the
+// second, and must not report it as the element's.
+func TestRefusedKeyOfTwo(t *testing.T) {
+	const prefix = "/routing-policy/defined-sets/prefix-sets/prefix-set[name=aggregates]/prefixes/prefix[ip-prefix=::ffff:192.0.2.1][masklength-range=exact]"
+	payload := notify("", upd(prefix, `{"config":{"ip-prefix":"::ffff:192.0.2.1","masklength-range":null}}`))
+	for p := range refusals(importConfig(t, payload).GetRefusals()) {
+		if !strings.HasPrefix(p, prefix) {
+			t.Errorf("refused %s, which is not in the config", p)
+		}
+	}
+	once := normalize(t, payload)
+	if len(leafValues(once)) != len(once.GetUpdate()) {
+		t.Errorf("a path is in the result twice: %v", once)
+	}
+	if again := normalize(t, notify("", once.GetUpdate()...)); !proto.Equal(once, again) {
+		t.Errorf("Normalize of its own output changed it:\n%v\nto\n%v", once, again)
+	}
+}
+
 // TestNormalizeDeletes checks that a later notification's delete applies, and
 // that the result still says so.
 func TestNormalizeDeletes(t *testing.T) {
@@ -205,5 +248,55 @@ func TestNormalizeDeletes(t *testing.T) {
 	}
 	if want := []string{"/interfaces/interface[name=eth1]/config/mtu"}; !slices.Equal(pathStrings(got.GetDelete()), want) {
 		t.Errorf("deletes = %v, want %v", pathStrings(got.GetDelete()), want)
+	}
+}
+
+// TestMalformedConfig checks values no element should send. Import refuses
+// the leaf and returns only objects that compile, and Normalize shows the
+// value as it is and stays idempotent.
+func TestMalformedConfig(t *testing.T) {
+	const eth1 = "/interfaces/interface[name=eth1]"
+	for name, tc := range map[string]struct {
+		config  string
+		refused string
+		value   string
+	}{
+		"fraction": {
+			`{"config":{"name":"eth1","type":"iana-if-type:ethernetCsmacd","mtu":1500.5}}`,
+			eth1 + "/config/mtu", `1500.5`,
+		},
+		"null": {
+			`{"config":{"name":"eth1","type":"iana-if-type:ethernetCsmacd","mtu":null}}`,
+			eth1 + "/config/mtu", `null`,
+		},
+		"name other than the key": {
+			`{"config":{"name":"eth2","type":"iana-if-type:ethernetCsmacd"}}`,
+			eth1 + "/config/name", `"eth2"`,
+		},
+		"key the schema refuses": {
+			`{"config":{"name":"eth1","type":"iana-if-type:ethernetCsmacd"},"subinterfaces":{"subinterface":[{"index":0,"ipv6":{"config":{"enabled":true},"addresses":{"address":[{"ip":"::ffff:192.0.2.1","config":{"prefix-length":64}}]}}}]}}`,
+			eth1 + "/subinterfaces/subinterface[index=0]/ipv6/addresses/address[ip=::ffff:192.0.2.1]/config/prefix-length", `64`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload := notify("", upd(eth1, tc.config))
+			resp := importConfig(t, payload)
+			if refusals(resp.GetRefusals())[tc.refused] == "" {
+				t.Errorf("refusals = %v, want %s", refusals(resp.GetRefusals()), tc.refused)
+			}
+			if got := slices.Sorted(maps.Keys(resources(resp))); !slices.Equal(got, []string{"Interface/eth1"}) {
+				t.Errorf("objects = %v, want Interface/eth1", got)
+			}
+			compiled(t, compile(t, "", resp.GetResources()...))
+
+			once := normalize(t, payload)
+			if got := leafValues(once)[tc.refused]; got != tc.value {
+				t.Errorf("Normalize gives %s = %s, want %s", tc.refused, got, tc.value)
+			}
+			again := normalize(t, gnmiPayload(&providerv1alpha1.GNMIPayload{Notifications: []*gnmi.Notification{once}}))
+			if !proto.Equal(once, again) {
+				t.Errorf("Normalize of its own output changed it:\n%v\nto\n%v", once, again)
+			}
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"regexp"
@@ -126,8 +127,8 @@ func (c *config) split() (known, unknown []leaf) {
 var nextHopDepth = len(staticRoutesPath.GetElem()) + 3
 
 // renameNextHops replaces each next hop's index with the one Compile gives
-// it, since an index is any string its writer picks. A next hop that is
-// shown twice keeps its second index.
+// it, since an index is any string its writer picks. Of two next hops that are
+// the same, one keeps the index it had.
 func renameNextHops(leaves []leaf) {
 	hopPath := func(l leaf) *gnmi.Path {
 		if len(l.path.GetElem()) <= nextHopDepth || !under(l.path, staticRoutesPath) || l.path.GetElem()[nextHopDepth-1].GetName() != "next-hop" {
@@ -162,13 +163,17 @@ func renameNextHops(leaves []leaf) {
 		}
 	}
 	rename := map[string]string{}
+	want := map[string]string{}
 	taken := map[string]bool{}
-	ids := make([]string, 0, len(hops))
-	for id := range hops {
-		ids = append(ids, id)
+	ids := slices.Sorted(maps.Keys(hops))
+	// An index is unique per route, which is the hop's grandparent.
+	slot := func(id, index string) string {
+		return pathString(parent(parent(paths[id]))) + "\x00" + index
 	}
-	slices.Sort(ids)
 	for _, id := range ids {
+		index := paths[id].GetElem()[nextHopDepth-1].GetKey()["index"]
+		rename[id], want[id] = index, index
+		taken[slot(id, index)] = true
 		h := *hops[id]
 		if !h.drop && h.address == "" {
 			continue
@@ -176,12 +181,20 @@ func renameNextHops(leaves []leaf) {
 		if s := subs[id]; s != "" && s != "0" && h.iface != "" {
 			h.iface += "." + s
 		}
-		// The index is unique per route, which is the hop's grandparent.
-		index := h.index()
-		key := pathString(parent(parent(paths[id]))) + "\x00" + index
-		if !taken[key] {
-			taken[key] = true
-			rename[id] = index
+		want[id] = h.index()
+	}
+	// A hop moves to its index once no other hop is there. That frees the one
+	// it had, so go round until nothing moves. A hop never moves twice.
+	for moved := true; moved; {
+		moved = false
+		for _, id := range ids {
+			if rename[id] == want[id] || taken[slot(id, want[id])] {
+				continue
+			}
+			delete(taken, slot(id, rename[id]))
+			rename[id] = want[id]
+			taken[slot(id, want[id])] = true
+			moved = true
 		}
 	}
 	for i, l := range leaves {

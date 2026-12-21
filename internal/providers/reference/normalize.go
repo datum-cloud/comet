@@ -65,8 +65,16 @@ func (*Provider) Normalize(_ context.Context, req *providerv1alpha1.NormalizeReq
 	ordered := entry(policiesPath, "policy-definition", "name", "*")
 	ordered = at(ordered, "statements")
 	done := map[string]bool{}
+	// A list entry's key may be wrong or missing in its config, where the
+	// tree has the right one. The result shows what the element has.
+	for _, l := range unknown {
+		done[pathString(l.path)] = true
+	}
 	for _, l := range t.leaves.all() {
 		p, v := l.path, l.value
+		if done[pathString(p)] {
+			continue
+		}
 		if under(p, ordered) {
 			p = &gnmi.Path{Elem: p.GetElem()[:len(ordered.GetElem())]}
 			if done[pathString(p)] {

@@ -102,7 +102,17 @@ func newTree(leaves []leaf) (*tree, []badLeaf, error) {
 			fit = append(fit, l)
 		}
 	}
-	fit = withListKeys(fit)
+	fit, badKeys := withListKeys(fit)
+	fit = slices.DeleteFunc(fit, func(l leaf) bool {
+		i := slices.IndexFunc(badKeys, func(k badLeaf) bool { return under(l.path, k.leaf.path) })
+		if i < 0 {
+			return false
+		}
+		if l.orig != nil { // Not one withListKeys added.
+			bad = append(bad, badLeaf{leaf: l, reason: "the list entry's key is refused: " + badKeys[i].reason})
+		}
+		return true
+	})
 	t := &tree{device: &openconfig.Device{}, leaves: newLeafSet(), lists: map[string][]*gnmi.Path{}}
 	for _, l := range pruneSubinterfaces(fit) {
 		val, err := typedValue(l.value)
@@ -148,8 +158,10 @@ func isListKey(p *gnmi.Path) bool {
 
 // withListKeys adds the config leaf of each list entry's keys where it is
 // not set. An element that sends one update per leaf may leave it out, since
-// the path says as much.
-func withListKeys(leaves []leaf) []leaf {
+// the path says as much. It also returns the path of each entry whose key the
+// schema refuses, and why.
+func withListKeys(leaves []leaf) ([]leaf, []badLeaf) {
+	var bad []badLeaf
 	present := map[string]bool{}
 	for _, l := range leaves {
 		present[pathString(l.path)] = true
@@ -169,15 +181,20 @@ func withListKeys(leaves []leaf) []leaf {
 				}
 				present[pathString(p)] = true
 				key := leaf{path: p, schema: config.Dir[k], value: keyValue(e, k, el.GetKey()[k])}
-				// A key the schema refuses is left out. If the config set the
-				// leaf, it is refused there.
-				if val, err := typedValue(key.value); err == nil && setLeaf(&openconfig.Device{}, key, val) == nil {
-					leaves = append(leaves, key)
+				val, err := typedValue(key.value)
+				if err == nil {
+					err = setLeaf(&openconfig.Device{}, key, val)
 				}
+				if err != nil {
+					entry := &gnmi.Path{Elem: l.path.GetElem()[:i+1]}
+					bad = append(bad, badLeaf{leaf: leaf{path: entry}, reason: valueReason(key.schema, err)})
+					continue
+				}
+				leaves = append(leaves, key)
 			}
 		}
 	}
-	return leaves
+	return leaves, bad
 }
 
 func typedValue(v any) (*gnmi.TypedValue, error) {
@@ -190,6 +207,10 @@ func typedValue(v any) (*gnmi.TypedValue, error) {
 
 // setLeaf sets the leaf and checks its value.
 func setLeaf(d *openconfig.Device, l leaf, val *gnmi.TypedValue) error {
+	// SetNode would drop the fraction. No leaf of the platform is a decimal.
+	if n, ok := l.value.(json.Number); ok && strings.ContainsAny(n.String(), ".eE") {
+		return fmt.Errorf("%s is not an integer", n)
+	}
 	if err := ytypes.SetNode(rootSchema(), d, l.path, val, &ytypes.InitMissingElements{}); err != nil {
 		return err
 	}

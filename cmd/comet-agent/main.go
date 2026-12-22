@@ -20,7 +20,7 @@ import (
 var version = ""
 
 func main() {
-	var opts agent.Options
+	opts := agent.Options{Version: buildinfo.Version(version)}
 	flags := manager.Flags{Add: opts.AddFlags, Check: opts.Check}
-	os.Exit(manager.RunWithFlags("comet-agent", buildinfo.Version(version), os.Args[1:], os.Stdout, os.Stderr, flags, opts.Setup))
+	os.Exit(manager.RunWithFlags("comet-agent", opts.Version, os.Args[1:], os.Stdout, os.Stderr, flags, opts.Setup))
 }

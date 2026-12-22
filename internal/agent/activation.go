@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -111,6 +112,16 @@ type activationConfig struct {
 	// the agent's own applier; without one nothing commits, and Ready is
 	// Programmed.
 	committed *committedWatches
+
+	// heartbeatClock runs and dates the heartbeats. Nil means the
+	// reconciler's clock. Tests pass a fake one.
+	heartbeatClock clock.Clock
+	// version is the agent's build, which the heartbeats report.
+	version string
+	// registry gets the agent's metrics on the leader. Nil means a registry
+	// of the agent's own that nothing serves, so tests can run several
+	// agents in one process.
+	registry prometheus.Registerer
 }
 
 // activationReconciler accepts each deployment's active epoch at the agent's
@@ -130,6 +141,9 @@ type activationReconciler struct {
 	config    activationConfig
 	// check is checkOutOfBand, except in tests.
 	check func(context.Context, managedElement, []string) (outcome, error)
+	// reporter and heartbeats may be nil.
+	reporter   *epochReporter
+	heartbeats *heartbeats
 
 	mu      sync.Mutex
 	cluster string
@@ -329,6 +343,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		if apierrors.IsNotFound(err) {
 			r.unwatch(key)
 			r.forget(key)
+			r.heartbeats.forget(key)
 		}
 
 		return reconcile.Result{}, client.IgnoreNotFound(err)
@@ -339,6 +354,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	} else if err != nil || !r.elements.holds(&element) {
 		r.unwatch(key)
 		r.forget(key)
+		r.heartbeats.forget(key)
 
 		return reconcile.Result{}, nil
 	}
@@ -736,6 +752,7 @@ func (r *activationReconciler) accept(ctx context.Context, p *promotion, rendere
 		return reconcile.Result{}, fmt.Errorf("record epoch %d as Accepted: %w", p.deployment.Spec.ActivationEpoch, err)
 	}
 	r.acceptedOwn(key, next.UID, p.deployment.Spec.ActivationEpoch)
+	r.reporter.written(key, p.journal, next, "")
 	if r.config.accepted != nil {
 		r.config.accepted(key)
 	}
@@ -763,6 +780,7 @@ func (r *activationReconciler) decline(ctx context.Context, d *cometv1alpha1.Con
 		if err := r.elements.client.Update(ctx, next); err != nil {
 			return fmt.Errorf("record epoch %d as refused: %w", d.Spec.ActivationEpoch, err)
 		}
+		r.reporter.written(client.ObjectKeyFromObject(d), j, next, authorizationName(d.Spec.AuthorizationRef))
 		j = next
 		v.message = next.Spec.Refused.Detail
 	}
@@ -848,7 +866,10 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 			ObservedGeneration: d.Generation,
 		})
 	}
+	r.heartbeats.stamp(&before.Status, &d.Status)
 	if equality.Semantic.DeepEqual(before.Status, d.Status) {
+		r.heartbeats.reported(client.ObjectKeyFromObject(d), &d.Status)
+
 		return nil
 	}
 
@@ -856,6 +877,7 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 	if err := r.elements.client.Status().Patch(ctx, d, patch); err != nil {
 		return client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
 	}
+	r.heartbeats.reported(client.ObjectKeyFromObject(d), &d.Status)
 
 	return nil
 }

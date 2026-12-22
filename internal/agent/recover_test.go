@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -776,15 +777,45 @@ func TestRecoverCommitConfirmed(t *testing.T) {
 
 			return true
 		}
+		// armedAfter is the most Sets the target had received when the worker
+		// last armed its backoff timer.
+		var mu sync.Mutex
+		armedAfter := 0
+		env.mu.Lock()
+		env.onBackingOff[f.key] = func() {
+			n := len(f.target.SetRequests())
+			mu.Lock()
+			armedAfter = max(armedAfter, n)
+			mu.Unlock()
+		}
+		env.mu.Unlock()
+		defer func() {
+			env.mu.Lock()
+			delete(env.onBackingOff, f.key)
+			env.mu.Unlock()
+		}()
 
 		release()
 		// The cancel fails, so the commit may still be pending: recovery sends
 		// the cancel again with backoff, and nothing else, until the element's
-		// rollback deadline 90s after the commit.
-		for want := 3; want <= 5; want++ {
+		// rollback deadline 90s after the commit. The clock is stepped only once
+		// the worker has armed the backoff timer that follows each cancel: a step
+		// before it would leave the timer armed at the new time, unfired.
+		backedOff := func(want int) {
+			t.Helper()
 			until(t, fmt.Sprintf("cancel %d is sent", want-2), func() bool { return len(f.target.SetRequests()) >= want })
+			until(t, fmt.Sprintf("the worker backs off after cancel %d", want-2), func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+
+				return armedAfter >= want
+			})
+		}
+		for want := 3; want <= 5; want++ {
+			backedOff(want)
 			env.clock.Step(5 * time.Second)
 		}
+		backedOff(6)
 		if !onlyCancels() {
 			t.Fatalf("Sets = %v, want cancels only after epoch 2", f.target.SetRequests()[2:])
 		}

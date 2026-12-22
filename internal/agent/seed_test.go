@@ -460,6 +460,36 @@ func TestApplySeedRecovery(t *testing.T) {
 		// Only epoch 1's Set: neither epoch 2 nor anything from recovery.
 		wantSets(t, f, 1)
 	})
+	t.Run("eligible-target-differs", func(t *testing.T) {
+		// The element leaves its committed revision, which is also the
+		// eligible recovery target, while the never-sent epoch waits for
+		// recovery. Recovery leaves the element as it is, and once the epoch
+		// is no longer pending the comparison with the committed revision
+		// reports the drift.
+		env := newRecoverEnv(t, false)
+		env.start(t)
+		f := recoverElement(t, env, "unsent-drifted")
+		release := env.holdRecovery(f)
+		defer release()
+		epoch := failUnsent(t, env, f, sessionEndsBeforeSet)
+		newSession(t, f, mtuPath, "9000")
+
+		release()
+		if entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered); !entry.NotSent {
+			t.Errorf("epoch %d = %+v, want it journaled as not sent", epoch, entry)
+		}
+		f.waitDegraded(t, cometv1alpha1.DeploymentReasonCommittedMismatch)
+		// Only epoch 1's Set: recovery did not send the target.
+		wantSets(t, f, 1)
+		if !strings.Contains(string(f.target.TreeJSON()), `"mtu":9000`) {
+			t.Error("recovery changed the element, want it left as it is")
+		}
+		stays(t, "the deployment stays Degraded CommittedMismatch", func() bool {
+			c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionDegraded)
+
+			return c != nil && c.Status == metav1.ConditionTrue && c.Reason == cometv1alpha1.DeploymentReasonCommittedMismatch
+		})
+	})
 }
 
 // failUnsent commits epoch 1 as the recovery target, then promotes a revision

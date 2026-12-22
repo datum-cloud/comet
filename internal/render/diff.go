@@ -165,7 +165,10 @@ func diff(ctx context.Context, provider providerv1alpha1.ProviderClient, in Inpu
 	var removed []*gpb.Path
 	for _, op := range r.operations {
 		keys.hold(op.path)
-		if op.removes {
+		// A request is also compared after it was applied, with the
+		// interfaces the element has then. The delete of an interface that is
+		// gone removes nothing more.
+		if op.removes && hasInterface(in.Interfaces, op.path) {
 			removed = append(removed, op.path)
 		}
 	}
@@ -174,6 +177,17 @@ func diff(ctx context.Context, provider providerv1alpha1.ProviderClient, in Inpu
 	}
 
 	return compare(want, have, set, removed, keys, rules, detail.limits()), nil
+}
+
+// hasInterface reports whether the element has the interface that path, the
+// path of a delete that complete added, names.
+func hasInterface(interfaces []gnmi.Interface, path *gpb.Path) bool {
+	if len(path.GetElem()) < 2 {
+		return true
+	}
+	name := path.Elem[1].Key["name"]
+
+	return slices.ContainsFunc(interfaces, func(i gnmi.Interface) bool { return i.Name == name })
 }
 
 // normalize returns config in the provider's canonical form, by path. The

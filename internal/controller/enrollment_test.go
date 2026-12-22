@@ -268,7 +268,7 @@ func TestCandidate(t *testing.T) {
 			held := revisionRef(oldRevision(elementKey.Namespace, "b"))
 			d := newDeployment(element)
 			d.Spec.CandidateRevisionRef = held
-			got, err := (&enrollmentReconciler{client: c, live: c}).candidate(t.Context(), element, d)
+			got, err := (&enrollmentReconciler{client: c, live: c}).candidate(t.Context(), fakeEnrollment(cometv1alpha1.ConfigSourceManaged), element, d)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,7 +300,7 @@ func TestCandidateHeldByRelease(t *testing.T) {
 		c := fakeClient(platform, current, m.revision, release.DeepCopy())
 		// The deployment can have moved on before the release started.
 		m.deployment.Spec.CandidateRevisionRef = revisionRef(current)
-		got, err := (&enrollmentReconciler{client: c, live: c}).candidate(t.Context(), m.element, m.deployment)
+		got, err := (&enrollmentReconciler{client: c, live: c}).candidate(t.Context(), fakeEnrollment(cometv1alpha1.ConfigSourceManaged), m.element, m.deployment)
 		if err != nil {
 			t.Fatal(err)
 		}

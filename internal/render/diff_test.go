@@ -204,6 +204,17 @@ func TestDiffDelete(t *testing.T) {
 		t.Errorf("diff = %q, want %q", d.Text, want)
 	}
 
+	// The same request compared after it was applied: the element no longer
+	// has lo1, so its delete removes nothing more. An lo1 that is back does.
+	applied, after := mustRender(t, p, in), in
+	after.Interfaces = nil
+	if d, err := Diff(t.Context(), p, after, applied, config[1:]); err != nil || d.Class != cometv1alpha1.ChangeClassNoChange || d.Text != "" {
+		t.Errorf("class %s and diff %q after the delete of lo1 was applied (%v), want no difference", d.Class, d.Text, err)
+	}
+	if d, err := Diff(t.Context(), p, in, applied, config); err != nil || d.Class != cometv1alpha1.ChangeClassDisruptive {
+		t.Errorf("class %s with lo1 back after the delete was applied (%v), want Disruptive", d.Class, err)
+	}
+
 	in.Interfaces = nil
 	if d := mustDiff(t, p, in, config[1]); d.Class != cometv1alpha1.ChangeClassNoChange || d.Text != "" {
 		t.Errorf("class %s and diff %q for a subtree with defaults only, want no difference", d.Class, d.Text)

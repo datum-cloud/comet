@@ -9,12 +9,14 @@ import (
 	"flag"
 	"fmt"
 
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -42,6 +44,10 @@ type Options struct {
 
 	// ProviderPort is the port of every provider's Service.
 	ProviderPort int
+
+	// Version is the agent's build, which it reports in each deployment's
+	// status.agentVersion. It is not a flag.
+	Version string
 }
 
 // AddFlags defines the flags on fs.
@@ -84,10 +90,31 @@ func (o *Options) Setup(mgr ctrl.Manager) error {
 
 	// The agent gets no Applier until failure domains are enforced, so it
 	// accepts no epoch.
-	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c), activationConfig{})
+	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c),
+		activationConfig{version: o.Version, registry: metrics.Registry})
 }
 
 func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, providers *providers, activation activationConfig) error {
+	m := newAgentMetrics()
+	registry := activation.registry
+	if registry == nil {
+		registry = prometheus.NewRegistry()
+	}
+	if err := mgr.Add(&metricsExporter{metrics: m, registry: registry}); err != nil {
+		return fmt.Errorf("add the metrics: %w", err)
+	}
+	recorder := mgr.GetEventRecorder("comet-agent")
+	reporter := &epochReporter{events: recorder, metrics: m}
+	heartbeatClock := activation.heartbeatClock
+	if heartbeatClock == nil {
+		heartbeatClock = sessions.clock
+	}
+	beats := newHeartbeats(heartbeatClock, activation.version, m)
+	if err := mgr.Add(beats); err != nil {
+		return fmt.Errorf("add the heartbeats: %w", err)
+	}
+
+	sessions.metrics = m
 	if err := mgr.Add(sessions); err != nil {
 		return fmt.Errorf("add sessions: %w", err)
 	}
@@ -158,15 +185,16 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		return fmt.Errorf("platform reconciler: %w", err)
 	}
 
-	err = setupStaging(mgr, newStagingReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock),
-		source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
+	stager := newStagingReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock)
+	stager.heartbeats, stager.watches.metrics = beats, m
+	err = setupStaging(mgr, stager, source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
 	if err != nil {
 		return err
 	}
 
 	if activation.apply != nil {
 		a := newApplier(mgr.GetClient(), mgr.GetAPIReader(), sessions, providers, *activation.apply)
-		a.events = mgr.GetEventRecorder("comet-agent")
+		a.events, a.reporter, a.metrics = recorder, reporter, m
 		if err := mgr.Add(a); err != nil {
 			return fmt.Errorf("add the applier: %w", err)
 		}
@@ -177,14 +205,17 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		if err != nil {
 			return err
 		}
+		committed.metrics = m
 		activation.committed = committed
 		if err := mgr.Add(activation.committed); err != nil {
 			return fmt.Errorf("add the committed watches: %w", err)
 		}
 	}
 
-	return setupActivation(mgr, newActivationReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock, activation),
-		source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
+	activations := newActivationReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock, activation)
+	activations.reporter, activations.heartbeats = reporter, beats
+
+	return setupActivation(mgr, activations, source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
 }
 
 // setupActivation registers r. secrets queues the elements that use a Secret,
@@ -207,6 +238,10 @@ func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.S
 		// effective source move off Managed.
 		b = b.WatchesRawSource(a.source())
 		changed = predicate.Or(changed, degradedChanged())
+	}
+	if r.heartbeats != nil {
+		// A deployment whose heartbeat is due.
+		b = b.WatchesRawSource(r.heartbeats.source())
 	}
 	err := b.
 		Named("configdeployment-activation").

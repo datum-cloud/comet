@@ -574,6 +574,7 @@ func (r *activationReconciler) settlePending(ctx context.Context, key types.Name
 		if err != nil {
 			return nil, fmt.Errorf("record epochs %v as ApplyFailed: %w", epochs, err)
 		}
+		r.reporter.written(key, journal, next, "")
 		log.FromContext(ctx).Info("accepted epochs were never applied", "epochs", epochs)
 		journal = next
 	}

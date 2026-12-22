@@ -254,6 +254,15 @@ func testDomainNotStartedNotEnrolled(t *testing.T, f *fixture, _ *controllerEnv)
 	f.element(t, func(e *cometv1alpha1.NetworkElement) {
 		e.Name, e.Spec.Serial, e.Spec.FailureDomain = "element-2", "SN-element-2", "rack-1"
 	})
+	// The release records the members it sees first, so element-2 has to be
+	// in rack-1 by then.
+	eventually(t, func() error {
+		if domain := failureDomain(f.networkElement(t, "element-2")); domain != "rack-1" {
+			return fmt.Errorf("element-2 is in failure domain %q, want rack-1", domain)
+		}
+
+		return nil
+	})
 	r := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1"))
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonMemberNotTargeted)
 	f.wantEpoch(t, "element-1", 0)

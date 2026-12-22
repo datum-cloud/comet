@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -530,6 +531,68 @@ devices:
 
 			if got := h.stdout.String(); got != tc.want {
 				t.Errorf("stdout:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// --limit matches a device's groups as well as its name.
+func TestLimitByGroup(t *testing.T) {
+	inv := writeInventory(t, `
+devices:
+  - {name: edge1, host: 192.0.2.11, platform: router-os, groups: [site-a, edge, pair-1]}
+  - {name: edge2, host: 192.0.2.12, platform: router-os, groups: [site-a, edge, pair-1]}
+  - {name: tor1, host: 192.0.2.21, platform: switch-os, groups: [site-b, tor]}
+  - {name: lab1, host: 192.0.2.31, platform: switch-os}
+`)
+
+	cases := map[string]struct {
+		limit   []string
+		want    []string
+		wantErr string
+	}{
+		"site name":          {limit: []string{"-l", "site-a"}, want: []string{"edge1", "edge2"}},
+		"group glob":         {limit: []string{"-l", "site-*"}, want: []string{"edge1", "edge2", "tor1"}},
+		"role":               {limit: []string{"-l", "tor"}, want: []string{"tor1"}},
+		"name pattern":       {limit: []string{"-l", "edge*"}, want: []string{"edge1", "edge2"}},
+		"name without group": {limit: []string{"-l", "lab1"}, want: []string{"lab1"}},
+		"group and name":     {limit: []string{"-l", "site-b,edge1"}, want: []string{"edge1", "tor1"}},
+		"name and its group": {limit: []string{"-l", "edge1", "-l", "pair-1"}, want: []string{"edge1", "edge2"}},
+		"matches nothing":    {limit: []string{"-l", "site-c"}, wantErr: `--limit pattern "site-c" matches no device`},
+		"one of two matches nothing": {
+			limit:   []string{"-l", "site-a,site-c"},
+			wantErr: `--limit pattern "site-c" matches no device`,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var h harness
+
+			err := h.execute(t, append([]string{"exec", "-i", inv, "-c", "x"}, tc.limit...)...)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
+				}
+
+				if len(h.targets) != 0 {
+					t.Fatalf("sessions created despite error: %v", h.targets)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("exec: %v", err)
+			}
+
+			got := make([]string, 0, len(h.targets))
+			for _, tgt := range h.targets {
+				got = append(got, tgt.Name)
+			}
+
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("devices run = %v, want %v", got, tc.want)
 			}
 		})
 	}

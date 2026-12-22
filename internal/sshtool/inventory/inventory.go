@@ -18,15 +18,17 @@ import (
 )
 
 // Device is one inventory entry. Optional fields left empty take their value
-// from command-line flags.
+// from command-line flags. Groups has no flag: it only gives --limit more
+// names to match the device by.
 type Device struct {
-	Name      string `yaml:"name"`
-	Host      string `yaml:"host"`
-	Platform  string `yaml:"platform"`
-	Port      int    `yaml:"port"`
-	Transport string `yaml:"transport"`
-	Username  string `yaml:"username"`
-	SSHKey    string `yaml:"ssh_key"`
+	Name      string   `yaml:"name"`
+	Host      string   `yaml:"host"`
+	Platform  string   `yaml:"platform"`
+	Groups    []string `yaml:"groups"`
+	Port      int      `yaml:"port"`
+	Transport string   `yaml:"transport"`
+	Username  string   `yaml:"username"`
+	SSHKey    string   `yaml:"ssh_key"`
 }
 
 // Inventory is the top-level inventory document.
@@ -87,6 +89,16 @@ func Parse(b []byte) (*Inventory, error) {
 
 		if strings.IndexFunc(inv.Devices[i].Name, unicode.IsControl) >= 0 {
 			return nil, fmt.Errorf("device %d: name %q contains control characters", i, inv.Devices[i].Name)
+		}
+
+		for _, g := range d.Groups {
+			if g == "" {
+				return nil, fmt.Errorf("device %d (%q): a group is empty", i, inv.Devices[i].Name)
+			}
+
+			if strings.IndexFunc(g, unicode.IsControl) >= 0 {
+				return nil, fmt.Errorf("device %d (%q): group %q contains control characters", i, inv.Devices[i].Name, g)
+			}
 		}
 	}
 

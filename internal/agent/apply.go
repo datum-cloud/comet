@@ -63,6 +63,12 @@ type applyConfig struct {
 	// compared runs after the window has compared the owned config, with
 	// whether it could judge it, so a test steps the clock only after.
 	compared func(types.NamespacedName, bool)
+	// lost runs when a window has ended because a subscription did, after
+	// its timers stopped and before the next window starts.
+	lost func(types.NamespacedName, int64)
+	// opened runs once a window has opened its subscriptions and armed its
+	// limit, before it has synced.
+	opened func(types.NamespacedName, int64)
 	// finished runs once a worker has written its last journal update, before
 	// it stops. A test holds a worker there to accept the next epoch while it
 	// still runs.
@@ -549,6 +555,9 @@ func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *ap
 		case windowUnhealthy:
 			return session, why
 		}
+		if a.config.lost != nil {
+			a.config.lost(key, act.Deployment.Spec.ActivationEpoch)
+		}
 		gap = true
 		// A subscription can end just before its session does: the session's
 		// end cuts the backoff short, and the agent waits for the next one.
@@ -617,8 +626,11 @@ type healthEvent struct {
 // the timer ends with health intact.
 //
 // A config change the agent cannot judge, because the read fails or the
-// provider does not answer, is compared again with backoff until judgeBy.
-// Still not judged then, it fails health, as an unknown subject does.
+// provider does not answer, is compared again with backoff until the window's
+// limit: judgeBy, or one apply timeout after the window starts if that is
+// later. A comparison in this window that is still not judged then fails
+// health, as an unknown subject does, and so does a config subscription that
+// has not synced.
 func (a *applier) window(ctx context.Context, key types.NamespacedName, session *gnmi.Session, act *Activation, judge *healthJudge, judgeBy time.Time) (windowEnd, string) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -658,11 +670,21 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	// configJudged is false from a config event until a comparison has
 	// judged it. The window cannot end healthy meanwhile.
 	configJudged := false
+	// attempted says a comparison was made in this window. Only one that
+	// came back unjudged fails the window at its limit.
+	attempted := false
 	var timer, retry clock.Timer
 	var expired, again <-chan time.Time
-	limit := a.config.clock.NewTimer(max(judgeBy.Sub(a.config.clock.Now()), 0))
+	// A window that starts after judgeBy, as one restarted by a late session
+	// drop does, gets one apply timeout to sync and compare.
+	settings := *act.Deployment.Spec.Activation
+	limitIn := max(judgeBy.Sub(a.config.clock.Now()), seconds(settings.ApplyTimeoutSeconds))
+	limit := a.config.clock.NewTimer(limitIn)
 	limited := limit.C()
 	pastLimit := false
+	if a.config.opened != nil {
+		a.config.opened(key, act.Deployment.Spec.ActivationEpoch)
+	}
 	defer func() {
 		for _, t := range []clock.Timer{timer, retry, limit} {
 			if t != nil {
@@ -674,6 +696,7 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	compare := func() {
 		why, judged := a.drift(ctx, session, act)
 		configJudged = judged
+		attempted = true
 		if a.config.compared != nil {
 			a.config.compared(key, judged)
 		}
@@ -734,9 +757,17 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 		if pending, why := judge.verdict(); !pending && why != "" {
 			return windowUnhealthy, why
 		}
-		if pastLimit && !configJudged {
+		since := func() time.Duration {
+			return a.config.clock.Since(judgeBy.Add(-rollbackDuration(settings))).Round(time.Second)
+		}
+		switch {
+		case !pastLimit:
+		case !configSynced:
+			return windowUnhealthy, fmt.Sprintf("the subscription to the owned config of element %s did not sync within %s of applying epoch %d, so the agent could not judge whether the config changed",
+				act.Deployment.Name, since(), act.Deployment.Spec.ActivationEpoch)
+		case attempted && !configJudged:
 			return windowUnhealthy, fmt.Sprintf("the agent could not judge whether the owned config of element %s changed within %s of applying epoch %d, because the read or the provider did not answer",
-				act.Deployment.Name, rollbackDuration(*act.Deployment.Spec.Activation), act.Deployment.Spec.ActivationEpoch)
+				act.Deployment.Name, since(), act.Deployment.Spec.ActivationEpoch)
 		}
 		if timer == nil && healthSynced && configSynced {
 			timer = a.config.clock.NewTimer(seconds(act.Deployment.Spec.Activation.StabilizationSeconds))

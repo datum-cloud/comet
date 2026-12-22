@@ -12,9 +12,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -23,6 +25,12 @@ import (
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
+
+// LeaseDuration is how long a leader's lease lasts without a renewal, which
+// is controller-runtime's default made explicit. A leader that loses the
+// lease has stopped by then, so the agent waits that long past another
+// agent's apply before it takes the apply as stopped.
+const LeaseDuration = 15 * time.Second
 
 // A Setup registers a component's reconcilers or webhooks with its manager.
 type Setup func(ctrl.Manager) error
@@ -125,6 +133,7 @@ func start(name, metricsAddr, probeAddr string, leaderElect bool, setups []Setup
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         leaderElect,
 		LeaderElectionID:       name + ".comet.datumapis.com",
+		LeaseDuration:          ptr.To(LeaseDuration),
 	})
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)

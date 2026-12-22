@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -957,5 +958,73 @@ func TestAcceptedBeforeApply(t *testing.T) {
 	}
 	if n := len(appliers[0].epochs(f.key)) + len(appliers[1].epochs(f.key)); n != 1 {
 		t.Errorf("the Appliers applied epoch 1 %d times, want once", n)
+	}
+}
+
+// TestAcceptedByAnotherAgent writes Accepted for the agent's epoch after the
+// agent first read the journal, as another agent would during a change of
+// leader. The agent leaves the epoch Accepted until acceptedDeadline passes
+// on its clock, and then records it as ApplyFailed.
+func TestAcceptedByAnotherAgent(t *testing.T) {
+	clk := clocktesting.NewFakeClock(time.Now())
+	applier := newRecordingApplier()
+	var once sync.Once
+	reading, write := make(chan struct{}), make(chan struct{})
+	// The agent holds its first Accepted write until the other one is in.
+	accepting := func(types.NamespacedName) {
+		once.Do(func() {
+			close(reading)
+			<-write
+		})
+	}
+	env := newAgentsEnv(t, activationConfig{applier: applier, accepting: accepting, clock: clk})
+	f := activationElement(t, env, "foreign")
+	t.Cleanup(func() { wantNoSets(t, env, f) })
+	revision := f.activationRevision(t, 1500)
+	rendered := f.managed(t, revision)
+	f.waitJournal(t)
+	f.promote(t, revision, rendered, identity(f.release(t, "foreign", f.releaseTarget(t, revision))), "")
+
+	select {
+	case <-reading:
+	case <-time.After(waitTimeout):
+		t.Fatal("the agent did not reach the Accepted write")
+	}
+	d := f.deployment(t)
+	err := f.Update(t.Context(), accepted(f.journal(t), d, rendered, metav1.NewTime(clk.Now())))
+	close(write)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The agent's own write fails, and it reconciles the other agent's epoch.
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonApplying)
+	entry := journalEpoch(f.journal(t), 1)
+	if entry == nil || entry.Stage != cometv1alpha1.ActivationStageAccepted {
+		t.Fatalf("epoch 1 = %+v before its deadline, want Accepted", entry)
+	}
+	if calls := applier.epochs(f.key); len(calls) != 0 {
+		t.Fatalf("the agent applied epochs %v, want none: the other agent accepted the epoch", calls)
+	}
+
+	clk.SetTime(acceptedDeadline(entry, d, string(d.UID)))
+	// The requeue at the deadline waits on the workqueue's own clock, so a
+	// change to the journal queues the deployment instead.
+	j := f.journal(t)
+	patch := client.MergeFrom(j.DeepCopy())
+	j.Annotations = map[string]string{"test": "deadline"}
+	if err := f.Patch(t.Context(), j, patch); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "epoch 1 is ApplyFailed", func() bool {
+		e := journalEpoch(f.journal(t), 1)
+
+		return e != nil && e.Stage == cometv1alpha1.ActivationStageApplyFailed
+	})
+	if e := journalEpoch(f.journal(t), 1); !strings.Contains(e.Detail, "the agent stopped after it accepted epoch 1") {
+		t.Errorf("detail = %q, want the agent that stopped", e.Detail)
+	}
+	if calls := applier.epochs(f.key); len(calls) != 0 {
+		t.Errorf("the agent applied epochs %v, want none", calls)
 	}
 }

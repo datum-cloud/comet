@@ -557,41 +557,43 @@ func rebindWaits(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJ
 		d.Spec.Rebind != nil && d.Spec.Rebind.FromDeploymentUID == j.Spec.DeploymentUID && pendingEpoch(j) != nil
 }
 
-// settlePending records as ApplyFailed every Accepted epoch no worker holds,
-// then hands the first pending epoch that no worker holds to recovery. It
-// returns the journal as written, or nil if another writer won.
-func (r *activationReconciler) settlePending(ctx context.Context, key types.NamespacedName, journal *cometv1alpha1.ActivationJournal, element string) (*cometv1alpha1.ActivationJournal, error) {
-	next, epochs, err := r.unfinished(key, journal, element)
+// settlePending records as ApplyFailed every Accepted epoch that no worker
+// holds and no other agent can be applying (see unfinished), then hands the
+// first pending epoch that no worker holds to recovery. It returns the
+// journal as written, or nil if another writer won, and how long until an
+// epoch another agent accepted passes its deadline, or 0.
+func (r *activationReconciler) settlePending(ctx context.Context, key types.NamespacedName, d *cometv1alpha1.ConfigDeployment, journal *cometv1alpha1.ActivationJournal, element string) (*cometv1alpha1.ActivationJournal, time.Duration, error) {
+	next, epochs, wait, err := r.unfinished(key, d, journal, element)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if next != nil {
 		err := r.elements.client.Update(ctx, next)
 		if apierrors.IsConflict(err) {
 			// The other writer's update queues the deployment.
-			return nil, nil
+			return nil, 0, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("record epochs %v as ApplyFailed: %w", epochs, err)
+			return nil, 0, fmt.Errorf("record epochs %v as ApplyFailed: %w", epochs, err)
 		}
 		log.FromContext(ctx).Info("accepted epochs were never applied", "epochs", epochs)
 		journal = next
 	}
 	rec, ok := r.config.applier.(recoverer)
 	if !ok || journal == nil {
-		return journal, nil
+		return journal, wait, nil
 	}
 	for _, e := range journal.Spec.Epochs {
 		if (e.Stage == cometv1alpha1.ActivationStageApplied || e.Stage == cometv1alpha1.ActivationStageApplyFailed) && !r.config.applier.Applying(key, e.Epoch) {
 			if err := rec.Recover(ctx, key, journal.Spec.DeploymentUID, e.Epoch); err != nil {
-				return nil, fmt.Errorf("recover epoch %d: %w", e.Epoch, err)
+				return nil, 0, fmt.Errorf("recover epoch %d: %w", e.Epoch, err)
 			}
 
 			break
 		}
 	}
 
-	return journal, nil
+	return journal, wait, nil
 }
 
 // elementView is what the reconciler compares an element on.

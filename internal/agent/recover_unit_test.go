@@ -5,12 +5,14 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
@@ -132,4 +134,87 @@ func TestSettled(t *testing.T) {
 	if _, err := settled(j, 1, cometv1alpha1.ActivationStageDegraded, "why", metav1.Now()); !errors.Is(err, errStage) {
 		t.Errorf("settling a committed epoch: %v, want errStage", err)
 	}
+}
+
+// idleApplier applies nothing and holds no epoch.
+type idleApplier struct{}
+
+func (idleApplier) Apply(context.Context, *Activation) error  { return nil }
+func (idleApplier) Applying(types.NamespacedName, int64) bool { return false }
+
+// TestUnfinished checks which Accepted epochs with no worker the agent
+// records as ApplyFailed: one Accepted at its first read of the journal and
+// one it accepted itself at once, and one another agent accepted since only
+// after acceptedDeadline.
+func TestUnfinished(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	key := types.NamespacedName{Namespace: "comet-system", Name: "leaf1"}
+	d := &cometv1alpha1.ConfigDeployment{
+		ObjectMeta: metav1.ObjectMeta{UID: "uid-d"},
+		Spec: cometv1alpha1.ConfigDeploymentSpec{ActivationEpoch: 2, Activation: &cometv1alpha1.ActivationSettings{
+			StabilizationSeconds: 60, ApplyTimeoutSeconds: 30,
+		}},
+	}
+	journal := func(uid types.UID, stages ...cometv1alpha1.ActivationStage) *cometv1alpha1.ActivationJournal {
+		j := &cometv1alpha1.ActivationJournal{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: cometv1alpha1.ActivationJournalSpec{DeploymentUID: "uid-d"}}
+		for i, stage := range stages {
+			j.Spec.Epochs = append(j.Spec.Epochs, cometv1alpha1.JournalEpoch{Epoch: int64(i + 1), Stage: stage, UpdatedAt: metav1.NewTime(at)})
+		}
+
+		return j
+	}
+	newReconciler := func() (*activationReconciler, *clocktesting.FakeClock) {
+		clk := clocktesting.NewFakeClock(at)
+
+		return &activationReconciler{clock: clk, config: activationConfig{applier: idleApplier{}}}, clk
+	}
+	failed := func(t *testing.T, r *activationReconciler, j *cometv1alpha1.ActivationJournal, want []int64, wantWait time.Duration) {
+		t.Helper()
+		next, epochs, wait, err := r.unfinished(key, d, j, "leaf1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(epochs) != len(want) || (len(want) > 0 && epochs[0] != want[0]) || (next == nil) != (len(want) == 0) {
+			t.Errorf("unfinished recorded epochs %v as ApplyFailed, want %v", epochs, want)
+		}
+		if wait != wantWait {
+			t.Errorf("unfinished waits %s, want %s", wait, wantWait)
+		}
+	}
+	committed, accepted := cometv1alpha1.ActivationStageCommitted, cometv1alpha1.ActivationStageAccepted
+
+	t.Run("accepted at the first read", func(t *testing.T) {
+		r, _ := newReconciler()
+		failed(t, r, journal("j1", committed, accepted), []int64{2}, 0)
+	})
+	t.Run("accepted by another agent since", func(t *testing.T) {
+		r, clk := newReconciler()
+		failed(t, r, journal("j1", committed), nil, 0)
+		// The apply timeout, the lease duration, and a second for the
+		// recorded time's precision.
+		window := 30*time.Second + 15*time.Second + time.Second
+		failed(t, r, journal("j1", committed, accepted), nil, window)
+		clk.Step(window - time.Millisecond)
+		failed(t, r, journal("j1", committed, accepted), nil, time.Millisecond)
+		clk.Step(time.Millisecond)
+		failed(t, r, journal("j1", committed, accepted), []int64{2}, 0)
+	})
+	t.Run("accepted by another agent at an earlier epoch", func(t *testing.T) {
+		r, _ := newReconciler()
+		failed(t, r, journal("j1"), nil, 0)
+		// The deployment has moved on, so the longest apply timeout counts.
+		failed(t, r, journal("j1", accepted), nil, maxApplyTimeout+16*time.Second)
+	})
+	t.Run("accepted by this agent", func(t *testing.T) {
+		r, _ := newReconciler()
+		failed(t, r, journal("j1", committed), nil, 0)
+		r.acceptedOwn(key, "j1", 2)
+		failed(t, r, journal("j1", committed, accepted), []int64{2}, 0)
+	})
+	t.Run("a new journal", func(t *testing.T) {
+		r, _ := newReconciler()
+		failed(t, r, journal("j1", committed), nil, 0)
+		// A journal with another UID is read for the first time.
+		failed(t, r, journal("j2", committed, accepted), []int64{2}, 0)
+	})
 }

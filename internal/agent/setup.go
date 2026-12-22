@@ -82,7 +82,8 @@ func (o *Options) Setup(mgr ctrl.Manager) error {
 	}
 	c := clock.RealClock{}
 
-	// No Applier exists yet, so the agent accepts no epoch.
+	// The agent gets no Applier until failure domains are enforced, so it
+	// accepts no epoch.
 	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c), activationConfig{})
 }
 
@@ -161,6 +162,14 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
 	if err != nil {
 		return err
+	}
+
+	if activation.apply != nil {
+		a := newApplier(mgr.GetClient(), mgr.GetAPIReader(), sessions, providers, *activation.apply)
+		if err := mgr.Add(a); err != nil {
+			return fmt.Errorf("add the applier: %w", err)
+		}
+		activation.applier = a
 	}
 
 	return setupActivation(mgr, newActivationReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock, activation),

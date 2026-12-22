@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/revisions"
 )
 
 // verdict is why the agent does not accept a deployment's active epoch.
@@ -161,6 +162,34 @@ func returnsToPrevious(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.
 	return entry != nil && entry.Stage == cometv1alpha1.ActivationStageCommitted &&
 		entry.AuthorizationRef != nil && *entry.AuthorizationRef == *d.Spec.AuthorizationRef &&
 		entry.RecoveryTarget == d.Spec.ActiveRevisionRef.Name
+}
+
+// checkReturn returns why a return to the previous revision (see
+// returnsToPrevious) cannot be applied, or nil. A withdrawal can revoke a
+// prefix after that revision was committed, and the release that replaced it
+// checked only its own revision. So the agent refuses a return whose revision
+// originates a prefix that the promotion revokes. The deployment is the one
+// the pass read from the API server, and the authorization permits it.
+func checkReturn(d *cometv1alpha1.ConfigDeployment, authorization *cometv1alpha1.ReleaseAuthorization, revision *cometv1alpha1.ConfigRevision) (*verdict, error) {
+	i := slices.IndexFunc(authorization.Spec.Deployments, func(t cometv1alpha1.ReleaseTarget) bool { return t.Deployment == d.Name })
+	if i < 0 {
+		return nil, nil
+	}
+	if t := authorization.Spec.Deployments[i]; t.Revision == d.Spec.ActiveRevisionRef.Name && t.ActivationDependencyDigest == d.Spec.ActivationDependencyDigest {
+		// The release's own revision, which the controller checked.
+		return nil, nil
+	}
+	prefix, err := revisions.OriginatedWithin(revision, revokedPrefixes(d))
+	if err != nil {
+		return nil, fmt.Errorf("check the revoked prefixes of %s: %w", revision.Name, err)
+	}
+	if prefix == "" {
+		return nil, nil
+	}
+
+	return refusedFor(cometv1alpha1.DeploymentReasonPromotionRefused,
+		"epoch %d of deployment %s returns the element to ConfigRevision %s, which originates %s, and the promotion revokes it: the agent never applies it. A Release that restores the prefix can promote the revision again",
+		d.Spec.ActivationEpoch, d.Name, revision.Name, prefix), nil
 }
 
 // checkRevision returns why the active revision cannot be applied to the

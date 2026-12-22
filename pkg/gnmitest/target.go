@@ -91,6 +91,7 @@ type Target struct {
 	gets       []*gpb.GetRequest
 	refuseLast bool
 	drop       dropFault
+	held       chan struct{}
 	stalled    bool
 	subs       map[*subscriber]struct{}
 	pending    *pendingCommit
@@ -304,6 +305,18 @@ func (t *Target) DropAfterSet() {
 	t.drop = dropAfter
 }
 
+// HoldNextSet makes the target hold the next Set, without applying it, until
+// the client gives up on the call or release is called. A released Set is then
+// applied as usual. SetRequests records it when it arrives.
+func (t *Target) HoldNextSet() (release func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	held := make(chan struct{})
+	t.held = held
+	var once sync.Once
+	return func() { once.Do(func() { close(held) }) }
+}
+
 // StallSubscriptions holds every subscription's responses, including the
 // initial updates and sync marker of a new one, until ReleaseSubscriptions.
 func (t *Target) StallSubscriptions() {
@@ -512,6 +525,17 @@ func (s *server) Set(ctx context.Context, req *gpb.SetRequest) (*gpb.SetResponse
 		t.mu.Unlock()
 		t.dropConn(ctx)
 		return nil, status.Error(codes.Unavailable, "gnmitest: connection dropped before Set")
+	}
+	if held := t.held; held != nil {
+		t.held = nil
+		t.mu.Unlock()
+		select {
+		case <-held:
+		case <-ctx.Done():
+			// The client gave up: the Set is not applied.
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+		t.mu.Lock()
 	}
 	results, err := t.setLocked(req, refuse)
 	t.mu.Unlock()

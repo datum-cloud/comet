@@ -143,6 +143,12 @@ other leaf is the element's alone and is printed as `(value withheld)`.
 | 1 | Something differs |
 | 2 | The comparison could not be made. The error is on standard error |
 
+The revision is rendered by the provider binary on your machine, not by the
+one the agent calls. `comet` checks only that it declares the `Platform`'s
+semantics version. A local build that renders differently under the same
+version can show a difference where the agent sees none, or none where the
+agent reports drift, so run the build the agent's provider was made from.
+
 An element with nothing committed fails with status 2 before `comet` starts a
 provider or connects to the element: one with no `ActivationJournal`, or whose
 journal records no commit. So does one whose committed revision no longer

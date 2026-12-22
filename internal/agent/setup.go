@@ -8,6 +8,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,9 +47,21 @@ type Options struct {
 	// ProviderPort is the port of every provider's Service.
 	ProviderPort int
 
+	// HoldDown, FlapCount and FlapWindow are the Applier's settings for the
+	// health of a committed epoch (see applyConfig).
+	HoldDown   time.Duration
+	FlapCount  int
+	FlapWindow time.Duration
+
 	// Version is the agent's build, which it reports in each deployment's
 	// status.agentVersion. It is not a flag.
 	Version string
+
+	// providerDialer, when set, connects to providers in place of a TCP
+	// dial. Tests set it, because no provider Service resolves there.
+	providerDialer interface {
+		DialContext(ctx context.Context, network, address string) (net.Conn, error)
+	}
 }
 
 // AddFlags defines the flags on fs.
@@ -57,6 +71,12 @@ func (o *Options) AddFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.ProviderKey, "provider-tls-key", "", "The PEM file with the key of --provider-tls-cert. Required.")
 	fs.StringVar(&o.ProviderCA, "provider-ca", "", "The PEM file with the CA certificates that platform providers' certificates must chain to. Required.")
 	fs.IntVar(&o.ProviderPort, "provider-port", 9443, "The port of the platform providers' Services.")
+	fs.DurationVar(&o.HoldDown, "hold-down", defaultHoldDown,
+		"How long the health of a committed epoch must fail without a break before Ready reports Unhealthy. 0 means the default.")
+	fs.IntVar(&o.FlapCount, "flap-count", defaultFlapCount,
+		"How many failures of a committed epoch's health within --flap-window make Ready report Unhealthy at once. At least 2.")
+	fs.DurationVar(&o.FlapWindow, "flap-window", defaultFlapWindow,
+		"The window --flap-count counts failures in, and how long health must then hold before Ready turns True again. 0 means the default.")
 }
 
 // Check validates the flags.
@@ -74,6 +94,15 @@ func (o *Options) Check() error {
 	if o.ProviderPort < 1 || o.ProviderPort > 65535 {
 		return fmt.Errorf("--provider-port %d is out of range", o.ProviderPort)
 	}
+	if o.HoldDown < 0 {
+		return fmt.Errorf("--hold-down %s is negative", o.HoldDown)
+	}
+	if o.FlapCount < 2 {
+		return fmt.Errorf("--flap-count %d is below 2", o.FlapCount)
+	}
+	if o.FlapWindow < 0 {
+		return fmt.Errorf("--flap-window %s is negative", o.FlapWindow)
+	}
 
 	return nil
 }
@@ -87,11 +116,18 @@ func (o *Options) Setup(mgr ctrl.Manager) error {
 		return err
 	}
 	c := clock.RealClock{}
+	providers := newProviders(files, o.ProviderPort, c)
+	if o.providerDialer != nil {
+		providers.dial = func(ctx context.Context, address string) (net.Conn, error) {
+			return o.providerDialer.DialContext(ctx, "tcp", address)
+		}
+	}
 
-	// The agent gets no Applier until failure domains are enforced, so it
-	// accepts no epoch.
-	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c),
-		activationConfig{version: o.Version, registry: metrics.Registry})
+	return setup(mgr, o.Site, installNamespace, newSessions(c), providers, activationConfig{
+		apply:    &applyConfig{clock: c, holdDown: o.HoldDown, flapCount: o.FlapCount, flapWindow: o.FlapWindow},
+		version:  o.Version,
+		registry: metrics.Registry,
+	})
 }
 
 func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, providers *providers, activation activationConfig) error {

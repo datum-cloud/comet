@@ -450,31 +450,43 @@ func TestStartTime(t *testing.T) {
 }
 
 // TestWithdrawalRefusedBesideRelease has the agent refuse the withdrawal at one
-// of a running release's targets. The release does not count the target as done:
-// the prefix is revoked there, and its own revision originates it.
+// of a running release's targets, or recover it without ever sending it. The
+// release does not count the target as done: the prefix is revoked there, and
+// its own revision originates it.
 func TestWithdrawalRefusedBesideRelease(t *testing.T) {
-	m := originating(t, "element-1")
-	released := revisionOf(m.element, "c")
-	released.Spec.Configuration = m.previous.Spec.Configuration
-	release := inPhase(testRelease("release-1", 1, m), cometv1alpha1.ReleasePhaseStarted)
-	release.Spec.Deployments[0].Revision = released.Name
-	release.Spec.Deployments[0].ActivationDependencyDigest = released.Spec.ActivationDependencyDigest
-	withdrawal := withdrawalOf("withdrawal-1", 2, m)
-	w := newRollout(append(members(m), m.previous, released, release, withdrawal)...)
-	w.begin(t, withdrawal)
-	w.epoch(t, "element-1", 2)
-	w.step(t, release)
-	w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForRelease)
-	w.change(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
-		reportRefusal(d, cometv1alpha1.DeploymentReasonDigestMismatch)
-	})
-	w.step(t, withdrawal)
-	if got := w.want(t, withdrawal, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonTargetFailed); !got.Status.RecoveryVerified {
-		t.Error("a refused epoch needs recovery")
+	for name, report := range map[string]func(*cometv1alpha1.ConfigDeployment){
+		"refused": func(d *cometv1alpha1.ConfigDeployment) {
+			reportRefusal(d, cometv1alpha1.DeploymentReasonDigestMismatch)
+		},
+		"never sent": reportNotSent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := originating(t, "element-1")
+			released := revisionOf(m.element, "c")
+			released.Spec.Configuration = m.previous.Spec.Configuration
+			release := inPhase(testRelease("release-1", 1, m), cometv1alpha1.ReleasePhaseStarted)
+			release.Spec.Deployments[0].Revision = released.Name
+			release.Spec.Deployments[0].ActivationDependencyDigest = released.Spec.ActivationDependencyDigest
+			withdrawal := withdrawalOf("withdrawal-1", 2, m)
+			w := newRollout(append(members(m), m.previous, released, release, withdrawal)...)
+			w.begin(t, withdrawal)
+			w.epoch(t, "element-1", 2)
+			w.step(t, release)
+			w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForRelease)
+			w.change(t, "element-1", report)
+			w.step(t, withdrawal)
+			got := w.want(t, withdrawal, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonTargetFailed)
+			if !got.Status.RecoveryVerified {
+				t.Errorf("an epoch %s needs recovery", name)
+			}
+			if len(got.Status.LeftBehind) != 0 {
+				t.Errorf("leftBehind = %+v, want none: an epoch %s changed nothing", got.Status.LeftBehind, name)
+			}
+			w.step(t, release)
+			w.want(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonRevokedPrefix)
+			w.epoch(t, "element-1", 2)
+		})
 	}
-	w.step(t, release)
-	w.want(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonRevokedPrefix)
-	w.epoch(t, "element-1", 2)
 }
 
 // TestHeldForWithdrawal checks which of a release and a withdrawal decides the

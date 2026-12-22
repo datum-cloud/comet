@@ -101,6 +101,13 @@ func reportStage(d *cometv1alpha1.ConfigDeployment, stage cometv1alpha1.Activati
 	d.Status.Epochs = append([]cometv1alpha1.EpochStatus{{Epoch: d.Spec.ActivationEpoch, Revision: activeRevision(d), Stage: stage}}, d.Status.Epochs...)
 }
 
+// reportNotSent reports the active epoch Recovered without the agent ever
+// having sent it.
+func reportNotSent(d *cometv1alpha1.ConfigDeployment) {
+	reportStage(d, cometv1alpha1.ActivationStageRecovered)
+	d.Status.Epochs[0].NotSent = true
+}
+
 func reportRefusal(d *cometv1alpha1.ConfigDeployment, reason string) {
 	meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
 		Type: cometv1alpha1.DeploymentConditionAccepted, Status: metav1.ConditionFalse, Reason: reason, ObservedGeneration: d.Generation,
@@ -215,6 +222,17 @@ func TestActiveOutcome(t *testing.T) {
 			reportStage(d, cometv1alpha1.ActivationStageRecovered)
 			d.Spec.Recovery = nil
 		}, epochDegraded},
+		// An epoch the agent never sent changed nothing, as a refused one.
+		"recovered, never sent":                   {reportNotSent, epochRefused},
+		"recovered, never sent, without a target": {func(d dep) { reportNotSent(d); d.Spec.Recovery = nil }, epochRefused},
+		"recovered, never sent, on another revision": {func(d dep) {
+			reportNotSent(d)
+			d.Status.AppliedRevision = "element-1-cccccccccc"
+		}, epochRefused},
+		"apply failed, never sent": {func(d dep) {
+			reportStage(d, cometv1alpha1.ActivationStageApplyFailed)
+			d.Status.Epochs[0].NotSent = true
+		}, epochRecovering},
 		// These pass, or the refusal is not of this epoch.
 		"refused for another reason": {refusal("Paused"), epochActivating},
 		"refused for an earlier generation": {func(d dep) {

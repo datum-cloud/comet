@@ -49,7 +49,9 @@ const (
 
 	epochCommitted
 
-	// epochRefused will never be accepted, so nothing was applied.
+	// epochRefused will never be accepted, so nothing was applied. It also
+	// covers an epoch the agent accepted and recovered without ever sending
+	// it (status.epochs[].notSent).
 	epochRefused
 
 	// epochRecovering failed, and the agent is still restoring the element.
@@ -94,6 +96,11 @@ func activeOutcome(d *cometv1alpha1.ConfigDeployment) epochOutcome {
 	case cometv1alpha1.ActivationStageApplyFailed:
 		return epochRecovering
 	case cometv1alpha1.ActivationStageRecovered:
+		if status.Epochs[i].NotSent {
+			// The agent never sent the epoch, so it changed nothing on the
+			// element, as a refused one does.
+			return epochRefused
+		}
 		if r := spec.Recovery; r != nil && r.TargetRevisionRef != nil && r.TargetRevisionRef.Name == status.AppliedRevision {
 			return epochRecovered
 		}

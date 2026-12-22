@@ -24,6 +24,8 @@ type subscriber struct {
 	once     bool
 	queue    []*gpb.SubscribeResponse
 	wake     chan struct{}
+	// ended makes the stream end with Unavailable when it next wakes.
+	ended bool
 }
 
 func (s *subscriber) signal() {
@@ -84,8 +86,10 @@ func (s *subscriber) initial(i int, view map[string]any, ts int64) {
 // diff queues, for each subscription path, one notification with an update
 // for every leaf added or changed between before and after and a delete for
 // every leaf removed. Subscribing to a container thus reports leaves, as a
-// target does without allow_aggregation.
-func (s *subscriber) diff(before, after map[string]any, ts int64) {
+// target does without allow_aggregation. When at is set, the removed leaves
+// under it are reported as one delete of at instead, as a target may report
+// a removed subtree; at must not be above the subscription prefix.
+func (s *subscriber) diff(before, after map[string]any, ts int64, at []*gpb.PathElem) {
 	if s.once {
 		return
 	}
@@ -98,10 +102,19 @@ func (s *subscriber) diff(before, after map[string]any, ts int64) {
 				upd = append(upd, now[k])
 			}
 		}
+		subtree := false
 		for _, k := range sortedKeys(old) {
-			if _, ok := now[k]; !ok {
-				del = append(del, old[k])
+			if _, ok := now[k]; ok {
+				continue
 			}
+			if at != nil && under(old[k].elems, at) {
+				subtree = true
+				continue
+			}
+			del = append(del, old[k])
+		}
+		if subtree {
+			del = append(del, leaf{elems: at})
 		}
 		if s.notify(i, upd, del, ts) {
 			queued = true
@@ -110,6 +123,25 @@ func (s *subscriber) diff(before, after map[string]any, ts int64) {
 	if queued {
 		s.signal()
 	}
+}
+
+// under reports whether elems is at or below at. An element of at without
+// keys names every entry of its list.
+func under(elems, at []*gpb.PathElem) bool {
+	if len(at) > len(elems) {
+		return false
+	}
+	for i, e := range at {
+		if e.GetName() != elems[i].GetName() {
+			return false
+		}
+		for k, v := range e.GetKey() {
+			if elems[i].GetKey()[k] != v {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (srv *server) Subscribe(stream gpb.GNMI_SubscribeServer) error {
@@ -180,6 +212,10 @@ func (srv *server) Subscribe(stream gpb.GNMI_SubscribeServer) error {
 		case <-sub.wake:
 		}
 		t.mu.Lock()
+		if sub.ended {
+			t.mu.Unlock()
+			return status.Error(codes.Unavailable, "the target ended the subscription")
+		}
 		if t.stalled {
 			t.mu.Unlock()
 			continue

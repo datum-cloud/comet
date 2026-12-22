@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
@@ -94,6 +95,11 @@ type Config struct {
 	// a cluster whose controllers share one credential.
 	NamespaceController string
 	GarbageCollector    string
+
+	// StuckTargetAfter is how long a promoted target may wait for the agent
+	// to accept its epoch, for a reason that can pass, before its release
+	// reports it as stuck.
+	StuckTargetAfter time.Duration
 }
 
 // BindFlags adds the flags that set c, with their defaults.
@@ -109,7 +115,15 @@ func (c *Config) BindFlags(fs *flag.FlagSet) {
 			"Repeat it for each writer. Required: %s. Optional: %s.",
 			strings.Join(requiredWriters, ", "), strings.Join(optionalWriters, ", ")),
 		c.addWriterIdentity)
+	fs.DurationVar(&c.StuckTargetAfter, "stuck-target-after", defaultStuckTargetAfter,
+		"How long a promoted target may wait for the agent to accept its epoch, for a reason that can pass, "+
+			"before its release sets TargetStuck, emits an event and counts it in comet_release_stuck_targets.")
 }
+
+// defaultStuckTargetAfter matches the design's alert for an unreachable
+// element. It is well past the default heartbeat timeout and the agent's
+// reconnect backoff, so a short wait clears before it.
+const defaultStuckTargetAfter = 10 * time.Minute
 
 func (c *Config) addWriterIdentity(s string) error {
 	value, username, ok := strings.Cut(s, "=")
@@ -136,6 +150,9 @@ func (c *Config) validate() error {
 	var errs []error
 	if c.InstallationNamespace == "" {
 		errs = append(errs, errors.New("the installation namespace is empty"))
+	}
+	if c.StuckTargetAfter <= 0 {
+		errs = append(errs, fmt.Errorf("--stuck-target-after %s is not positive", c.StuckTargetAfter))
 	}
 	for _, value := range requiredWriters {
 		if _, ok := c.WriterIdentities[value]; !ok {

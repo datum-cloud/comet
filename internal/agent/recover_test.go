@@ -180,6 +180,7 @@ func TestRecover(t *testing.T) {
 		{"revoked-since-the-epoch", testRevokedSinceEpoch},
 		{"baseline-error-does-not-block", testBaselineErrorDoesNotBlock},
 		{"degraded-flips", testDegradedFlips},
+		{"ready-after-recovery", testReadyAfterRecovery},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, recoverElement(t, env, tc.name))
@@ -563,6 +564,31 @@ func testDegradedFlips(t *testing.T, env *applyEnv, f *stagingFixture) {
 	f.wantNotDegraded(t)
 	until(t, "the effective source is Managed again", func() bool {
 		return f.deployment(t).Status.EffectiveSource == cometv1alpha1.ConfigSourceManaged
+	})
+}
+
+// testReadyAfterRecovery checks which result Ready reports. For a committed
+// active epoch it is the watch of its health after the commit. For a
+// recovered one it is the epoch's stage, whatever that watch last said.
+func testReadyAfterRecovery(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	revA := f.deployment(t).Status.AppliedRevision
+	env.clock.Step(time.Hour)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+
+	revB := f.applyRevision(t, 9000, bgpIntent()...)
+	epoch, _ := promoteNext(t, env, f, revB, recoveryTo(revA))
+	failHealth(t, f)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered)
+	// The neighbor is still down, and Ready keeps the recovered stage.
+	stays(t, "Ready reports the recovered epoch", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Reason == cometv1alpha1.DeploymentReasonRecovered
 	})
 }
 

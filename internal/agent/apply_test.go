@@ -522,6 +522,7 @@ func TestApply(t *testing.T) {
 	}{
 		{"healthy", testApplyHealthy},
 		{"peer-drops", testApplyPeerDrops},
+		{"peer-state-deleted", testApplyPeerStateDeleted},
 		{"owned-config-changes", testApplyOwnedChange},
 		{"operational-state-changes", testApplyOperationalChange},
 		{"set-refused", testApplyRefused},
@@ -589,6 +590,23 @@ func testApplyHealthy(t *testing.T, env *applyEnv, f *stagingFixture) {
 	if req := f.target.SetRequests()[0]; len(req.GetExtension()) != 0 {
 		t.Errorf("the Set carries %d extensions, want none: the platform has no commit-confirmed", len(req.GetExtension()))
 	}
+}
+
+// testApplyPeerStateDeleted removes a node above the peer's watched leaf in
+// the window, reported as one delete of that node. It removes the neighbor's
+// state, not its entry, whose config the epoch owns.
+func testApplyPeerStateDeleted(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, "192.0.2.1")
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+
+	f.setLeaf(t, peerState("192.0.2.1"), "ESTABLISHED")
+	env.waitJudged(t, f, peerState("192.0.2.1"), "ESTABLISHED")
+	if err := f.target.DeleteSubtreeOutOfBand(gnmitest.MustParsePath(strings.TrimSuffix(peerState("192.0.2.1"), "/session-state"))); err != nil {
+		t.Fatal(err)
+	}
+	f.waitHealthCheckFailed(t, epoch, "required peer 192.0.2.1 is not Established")
+	wantSets(t, f, 1)
 }
 
 func testApplyPeerDrops(t *testing.T, env *applyEnv, f *stagingFixture) {

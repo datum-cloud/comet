@@ -87,7 +87,7 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 	deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization, progress string) error {
 	waitFor := waiter(release, progress)
 	// An emergency withdrawal goes first.
-	if withdrawal := outstandingWithdrawal(authorizations); withdrawal != nil {
+	if withdrawal := blockingWithdrawal(release, authorizations); withdrawal != nil {
 		waitFor(cometv1alpha1.ReleaseReasonWaitingForRelease, "waiting for emergency withdrawal "+withdrawal.Name)
 
 		return nil
@@ -121,7 +121,8 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 		// has to be Ready and healthy. One that an emergency withdrawal took
 		// over is left to it in a domain of one, and in a larger domain keeps
 		// the domain from changing all or nothing.
-		switch phase := memberPhaseOf(objects.deployment, release, target, authorizations); {
+		phase := memberPhaseOf(objects.deployment, release, target, authorizations)
+		switch {
 		case phase == memberSuperseded && len(domain.Members) > 1:
 			fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonSuperseded, fmt.Sprintf(
 				"failure domain %s cannot start: %s committed the revision of emergency withdrawal %s, so the domain cannot change all or nothing; cut a new release from its members' committed revisions",
@@ -139,8 +140,17 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 			}
 		}
 		enrollments = append(enrollments, objects.enrollment)
-		if why == "" {
+		switch {
+		case why != "":
+		case !repairs(release):
 			reason, why = notReady(release, target, objects, authorizations)
+		// A repair starts on a domain that is not all healthy. It checks only
+		// the members it changes.
+		case phase != memberCommitted:
+			reason, why = cometv1alpha1.ReleaseReasonWaitingForDomain, repairNotReady(member, objects.element)
+			if why == "" {
+				reason, why = cometv1alpha1.ReleaseReasonWaitingForStaging, awaitingStaging(objects.deployment, target)
+			}
 		}
 	}
 	if policies := policyConflict(enrollments); policies != "" {
@@ -177,6 +187,11 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 	}
 
 	failed := func(member, why string) (reconcile.Result, error) {
+		if repairs(release) {
+			stopRepair(release, domain, member, why, r.clock.Now(), deployments)
+
+			return reconcile.Result{}, nil
+		}
 		domain.FailedMember = member
 		promoting(release, fmt.Sprintf("%s; %s, so failure domain %s returns", progress, why, domain.Name))
 
@@ -186,7 +201,8 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 		d := deployments[member]
 		switch phases[i] {
 		case memberCommitted:
-			if unhealthy(d) {
+			// A repair watches only the members it changed.
+			if (!repairs(release) || promotedUnder(d, release)) && unhealthy(d) {
 				return failed(member, member+" is not healthy after it committed")
 			}
 		case memberSuperseded:
@@ -205,6 +221,11 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 			return r.watchAgent(ctx, release, deployments[member], progress)
 		case memberWaiting:
 			return r.next(ctx, release, targets[member], authorizations, inFlight(deployments, authorizations), progress, func(refused *targetError) {
+				if repairs(release) {
+					stopRepair(release, domain, member, refused.message, r.clock.Now(), deployments)
+
+					return
+				}
 				// A domain of one fails as a single target does.
 				if len(domain.Members) == 1 {
 					domain.Phase = cometv1alpha1.DomainPhaseRolledBack
@@ -316,7 +337,7 @@ func (r *releaseReconciler) nextReturn(ctx context.Context, release *cometv1alph
 	err = checkTarget(returning, back, objects)
 	if err == nil {
 		// The prefixes the release restored are revoked again by the return.
-		err = originatesRestored(release, back, objects)
+		err = originatesRestored(release, back, objects, "the return")
 	}
 	if err == nil {
 		err = checkSequence(objects.deployment, release, authorizations)
@@ -360,15 +381,16 @@ func returnAuthorization(release *cometv1alpha1.ReleaseAuthorization) *cometv1al
 }
 
 // originatesRestored returns a targetError if the revision a member returns to
-// originates a prefix the release restored, which the return revokes again.
-func originatesRestored(release *cometv1alpha1.ReleaseAuthorization, back *cometv1alpha1.ReleaseTarget, objects *targetObjects) error {
+// originates a prefix the release restored, which the return, or the repair
+// that replaces it, revokes again.
+func originatesRestored(release *cometv1alpha1.ReleaseAuthorization, back *cometv1alpha1.ReleaseTarget, objects *targetObjects, by string) error {
 	prefix, err := originatedWithin(objects.revision, release.Spec.RestoredPrefixes)
 	if err != nil || prefix == "" {
 		return err
 	}
 
 	return &targetError{cometv1alpha1.ReleaseReasonRevokedPrefix,
-		fmt.Sprintf("deployment %s: revision %s originates %s, which the return revokes again", back.Deployment, back.Revision, prefix)}
+		fmt.Sprintf("deployment %s: revision %s originates %s, which %s revokes again", back.Deployment, back.Revision, prefix, by)}
 }
 
 // splitDomain ends the release with the domain Split. Recovery is not
@@ -376,12 +398,14 @@ func originatesRestored(release *cometv1alpha1.ReleaseAuthorization, back *comet
 func (r *releaseReconciler) splitDomain(release *cometv1alpha1.ReleaseAuthorization, domain *cometv1alpha1.DomainStatus,
 	deployments map[string]*cometv1alpha1.ConfigDeployment, why string) {
 	domain.Phase = cometv1alpha1.DomainPhaseSplit
+	// The members a repair takes back are recorded before anything else.
+	recordSplit(release, domain, deployments)
 	message := fmt.Sprintf("failure domain %s is split: %s", domain.Name, why)
 	fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonDomainSplit, message)
 	release.Status.RecoveryVerified = false
 	meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
 		Type: cometv1alpha1.ReleaseConditionDomainSplit, Status: metav1.ConditionTrue, Reason: cometv1alpha1.ReleaseReasonDomainSplit,
-		Message: message + "; its members may run different revisions, and a person decides how to repair it", ObservedGeneration: release.Generation,
+		Message: message + "; its members may run different revisions, and status.leftBehind names the ones a repair takes back", ObservedGeneration: release.Generation,
 	})
 }
 

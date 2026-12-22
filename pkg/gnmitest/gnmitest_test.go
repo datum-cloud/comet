@@ -553,6 +553,33 @@ func TestStalledSubscriptionDeliversNothingUntilReleased(t *testing.T) {
 	}
 }
 
+func TestEndedSubscriptionKeepsConnection(t *testing.T) {
+	f := start(t, Config{})
+	ch := subscribe(t, f, descPath)
+	nextValue(t, ch)
+	wantSync(t, ch)
+	connections := f.target.Connections()
+
+	f.target.EndSubscriptions()
+	select {
+	case r, ok := <-ch:
+		if ok {
+			t.Fatalf("ended subscription delivered %v", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the subscription did not end")
+	}
+	waitFor(t, "the target forgets the subscription", func() bool { return f.target.Subscriptions() == 0 })
+	if n := f.target.Connections(); n != connections {
+		t.Fatalf("connections = %d, want %d", n, connections)
+	}
+
+	// A new subscription on the same connection is served as usual.
+	again := subscribe(t, f, descPath)
+	nextValue(t, again)
+	wantSync(t, again)
+}
+
 func TestDroppedConnection(t *testing.T) {
 	t.Run("before Set", func(t *testing.T) {
 		f := start(t, Config{})
@@ -750,6 +777,32 @@ func wantChanges(t *testing.T, r *gpb.SubscribeResponse, wantUpd map[string]any,
 	}
 	if !reflect.DeepEqual(del, wantDel) {
 		t.Errorf("deletes = %v, want %v", del, wantDel)
+	}
+}
+
+func TestDeleteSubtreeReportsOneDelete(t *testing.T) {
+	const (
+		entry  = "/interfaces/interface[name=port1]"
+		config = entry + "/config"
+	)
+	for _, at := range []string{entry, "/interfaces/interface", "/interfaces"} {
+		t.Run(at, func(t *testing.T) {
+			f := start(t, Config{})
+			ch := subscribe(t, f, config+"/description", config+"/mtu")
+			next(t, ch)
+			next(t, ch)
+			wantSync(t, ch)
+			if err := f.target.DeleteSubtreeOutOfBand(MustParsePath(at)); err != nil {
+				t.Fatal(err)
+			}
+			// Each subscription path reports the one delete of at.
+			wantChanges(t, next(t, ch), nil, []string{at})
+			wantChanges(t, next(t, ch), nil, []string{at})
+			if err := f.target.ChangeOutOfBand(update(descPath, `"back"`)); err != nil {
+				t.Fatal(err)
+			}
+			wantChanges(t, next(t, ch), map[string]any{config + "/description": "back"}, nil)
+		})
 	}
 }
 

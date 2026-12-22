@@ -249,6 +249,18 @@ spec:
                 maxLength: 63
                 minLength: 1
                 type: string
+              repair:
+                description: |-
+                  Repair marks a Release that repairs the members that failed releases
+                  and withdrawals left behind, and starts while they are outstanding. Each
+                  target either keeps its committed revision or is such a member: one in
+                  a Split domain goes to the revision recorded for it, and a Degraded one
+                  to its committed revision with reactivate, or, after a failed
+                  EmergencyWithdrawal, to a revision that differs from that one only by
+                  originating none of the deployment's revoked prefixes. A repair stops
+                  at the first target that fails and returns nothing. Only a Release
+                  repairs, and a repair restores no prefix and retires nothing.
+                type: boolean
               restoredPrefixes:
                 description: |-
                   RestoredPrefixes are revoked prefixes a Release lifts, so that its
@@ -328,6 +340,11 @@ spec:
             - message: only a Release reactivates
               rule: self.type == 'Release' || !has(self.deployments) || self.deployments.all(d,
                 !has(d.reactivate) || !d.reactivate)
+            - message: only a Release repairs, and a repair restores no prefix and
+                retires nothing
+              rule: '!has(self.repair) || !self.repair || (self.type == ''Release''
+                && !has(self.restoredPrefixes) && (!has(self.deployments) || self.deployments.all(d,
+                !has(d.retire) || !d.retire)))'
           status:
             description: ReleaseAuthorizationStatus is a release's progress.
             properties:
@@ -423,15 +440,17 @@ spec:
                       type: string
                     phase:
                       description: |-
-                        Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
-                        is Complete only when every member has committed the new revision, or,
-                        in a domain of one, was left to an emergency withdrawal.
+                        Phase is Pending, InProgress, Complete, RolledBack, Split or, for a
+                        repair that failed, Stopped. A domain is Complete only when every
+                        member has committed the new revision, or, in a domain of one, was left
+                        to an emergency withdrawal.
                       enum:
                       - Pending
                       - InProgress
                       - Complete
                       - RolledBack
                       - Split
+                      - Stopped
                       type: string
                   required:
                   - name
@@ -445,6 +464,72 @@ spec:
               finishedAt:
                 format: date-time
                 type: string
+              leftBehind:
+                description: |-
+                  LeftBehind records each target the failed release left Degraded, and
+                  each member of a Split domain that is not on the revision that makes
+                  the domain whole again. A repair (spec.repair) can start while the
+                  release is outstanding only to deal with these members. Entries are
+                  added and never removed.
+                items:
+                  description: |-
+                    LeftBehindMember is a member that a failed release left for a repair.
+
+                    A Degraded member is dealt with once it commits an epoch above Epoch under
+                    the same deployment UID, or once its deployment is gone, recreated or has
+                    left Managed. A Split member is dealt with once it commits Revision above
+                    Epoch, or once its element is back on Managed since the split (under a new
+                    deployment UID, or with managedFromEpoch at or above Epoch), or is no
+                    longer Active.
+                  properties:
+                    activationDependencyDigest:
+                      description: ActivationDependencyDigest is that revision's digest.
+                      pattern: ^([0-9a-f]{64})?$
+                      type: string
+                    cause:
+                      description: Cause is Degraded or Split.
+                      enum:
+                      - Degraded
+                      - Split
+                      maxLength: 32
+                      type: string
+                    deployment:
+                      description: Deployment is the ConfigDeployment's name.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    deploymentUID:
+                      description: DeploymentUID is the UID the release named for
+                        it.
+                      maxLength: 36
+                      minLength: 1
+                      type: string
+                    epoch:
+                      description: |-
+                        Epoch is the deployment's activation epoch when the member was
+                        recorded, or zero if the deployment was gone.
+                      format: int64
+                      maximum: 9007199254740991
+                      minimum: 0
+                      type: integer
+                    revision:
+                      description: |-
+                        Revision is the ConfigRevision that makes a Split domain whole again at
+                        this member: the one it ran before the release. It is empty for a
+                        Degraded member, and for a Split member that no release can repair.
+                      maxLength: 253
+                      type: string
+                  required:
+                  - cause
+                  - deployment
+                  - deploymentUID
+                  - epoch
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - deployment
+                x-kubernetes-list-type: map
               phase:
                 description: |-
                   Phase is the release's progress. A release is outstanding while
@@ -462,9 +547,11 @@ spec:
               recoveryVerified:
                 description: |-
                   RecoveryVerified is set on a Failed release once every target that
-                  failed is confirmed back on its recovery target. A target counts no
-                  more if nothing was applied to its element, if its deployment is gone
-                  or recreated, or if the agent reports that the element left Managed.
+                  failed is confirmed back on its recovery target, and repairs have dealt
+                  with every member in leftBehind. A target counts no more if nothing was
+                  applied to its element, if its deployment is gone or recreated, or if
+                  the agent reports that the element left Managed. A member left behind
+                  counts once a repair commits its revision (see leftBehind).
                 type: boolean
               startEpochs:
                 description: |-
@@ -501,6 +588,35 @@ spec:
               startedAt:
                 format: date-time
                 type: string
+              targetWait:
+                description: |-
+                  TargetWait is the target whose epoch the agent has not accepted yet,
+                  for a reason that can pass, and since when the controller has seen it
+                  wait. It sets TargetStuck once the wait passes the controller's
+                  --stuck-target-after, and is removed once the target moves on.
+                properties:
+                  deployment:
+                    description: Deployment is the ConfigDeployment's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  epoch:
+                    description: Epoch is the activation epoch that waits.
+                    format: int64
+                    maximum: 9007199254740991
+                    minimum: 1
+                    type: integer
+                  since:
+                    description: |-
+                      Since is when the controller first saw the epoch wait. A change of the
+                      agent's reason keeps it.
+                    format: date-time
+                    type: string
+                required:
+                - deployment
+                - epoch
+                - since
+                type: object
             type: object
             x-kubernetes-validations:
             - message: a started release records when it started

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -305,6 +306,7 @@ func TestConfigFlags(t *testing.T) {
 		"a Kubernetes identity":   {append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:kube-system:generic-garbage-collector")), "is also the garbage collector"},
 		"no namespace":            {append(slices.Clone(required), "--installation-namespace="), "the installation namespace is empty"},
 		"no namespace controller": {append(slices.Clone(required), "--namespace-controller-username="), `the namespace controller: username "" is empty`},
+		"no stuck threshold":      {append(slices.Clone(required), "--stuck-target-after=0s"), "--stuck-target-after 0s is not positive"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var config Config
@@ -331,5 +333,8 @@ func TestConfigFlags(t *testing.T) {
 	config.BindFlags(flag.NewFlagSet("test", flag.ContinueOnError))
 	if config.InstallationNamespace != "comet-system" {
 		t.Errorf("the installation namespace defaults to %q, want comet-system", config.InstallationNamespace)
+	}
+	if config.StuckTargetAfter != 10*time.Minute {
+		t.Errorf("the stuck target threshold defaults to %s, want 10m", config.StuckTargetAfter)
 	}
 }

@@ -336,6 +336,18 @@ func (t *Target) ReleaseSubscriptions() {
 	}
 }
 
+// EndSubscriptions ends every open subscription with Unavailable and keeps
+// the connections open, so a client sees a subscription end on a live
+// session. New subscriptions are served as usual.
+func (t *Target) EndSubscriptions() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for s := range t.subs {
+		s.ended = true
+		s.signal()
+	}
+}
+
 // ReportSerial makes the target report serial instead of Config.Serial. An
 // empty serial restores Config.Serial. Subscribers to the serial see the
 // change.
@@ -361,15 +373,38 @@ func (t *Target) ChangeOutOfBand(req *gpb.SetRequest) error {
 	return nil
 }
 
+// DeleteSubtreeOutOfBand deletes the node at path, as ChangeOutOfBand does,
+// but reports it to each subscription that loses leaves under it as one
+// delete of path, not a delete per leaf, as a target may for a removed list
+// entry or container. path must not be above any subscription's prefix.
+func (t *Target) DeleteSubtreeOutOfBand(path *gpb.Path) error {
+	elems, err := join(nil, path)
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	next, _, err := applyOps(t.tree, &gpb.SetRequest{Delete: []*gpb.Path{path}}, false)
+	if err != nil {
+		return err
+	}
+	t.changeAtLocked(func() { t.tree = next }, elems)
+	return nil
+}
+
 // changeLocked runs fn, which changes what reads return, and queues the
 // difference for every subscriber.
-func (t *Target) changeLocked(fn func()) {
+func (t *Target) changeLocked(fn func()) { t.changeAtLocked(fn, nil) }
+
+// changeAtLocked is changeLocked, reporting the leaves removed under at as
+// one delete of at.
+func (t *Target) changeAtLocked(fn func(), at []*gpb.PathElem) {
 	before := t.viewLocked()
 	fn()
 	after := t.viewLocked()
 	ts := t.cfg.Clock.Now().UnixNano()
 	for s := range t.subs {
-		s.diff(before, after, ts)
+		s.diff(before, after, ts, at)
 	}
 }
 

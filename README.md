@@ -3,8 +3,8 @@
 This repository ships two command-line tools:
 
 - [`comet`](#comet-cli) is the operator's CLI for network element configuration.
-  It is at an early stage: the commands it will have are described in the
-  [design](docs/design.md).
+  It is at an early stage: it has one command, and the others it will have are
+  described in the [design](docs/design.md).
 - [`comet-ssh`](#comet-ssh) runs CLI commands against network devices and
   collects their running configurations over SSH, using
   [scrapligo](https://github.com/scrapli/scrapligo).
@@ -62,10 +62,45 @@ gh attestation verify comet-ssh_<version>_linux_amd64.tar.gz --repo datum-cloud/
 
 ## comet CLI
 
-`comet` prints its version with `--version`. It has no other commands yet; the
-[design](docs/design.md) describes the import, diff, drift and export commands
-it will have. If you run `comet exec` or `comet config`, it exits with status
-1 and an error naming the `comet-ssh` command to use instead.
+`comet` prints its version with `--version`. It has one command so far,
+`comet element export`; the [design](docs/design.md) describes the import, diff
+and drift commands it will have. If you run `comet exec` or `comet config`, it
+exits with status 1 and an error naming the `comet-ssh` command to use instead.
+
+`comet element` commands read the cluster that your kubeconfig names
+(`$KUBECONFIG`, then `~/.kube/config`). `--context` chooses a context other
+than the current one, and `--namespace`/`-n` a namespace other than the
+context's.
+
+### Exporting an inventory for comet-ssh
+
+`comet element export` writes the namespace's network elements as an
+[inventory file](#inventory) for `comet-ssh`:
+
+```sh
+comet element export --namespace network -o inventory.yaml
+comet-ssh exec -i inventory.yaml -l site-a -c "show version"
+```
+
+It writes one device per `NetworkElement` whose `Ready` condition is true and
+whose lifecycle is not `Retired`, ordered by name:
+
+| Inventory key | Taken from |
+|---|---|
+| `name` | The element's name |
+| `host` | The first resolved management address, `status.resolved.gnmi.addresses` |
+| `platform` | The name of the element's `Platform`, `status.resolved.platformRef.name` |
+| `groups` | The site, role and failure domain, leaving out any that is unset |
+
+The platforms file of `comet-ssh` must define a platform under each exported
+name. No port, username, key or transport is written: `comet-ssh` takes those
+from its flags and your SSH configuration.
+
+Without `--output`/`-o` the inventory goes to standard output. With it, the
+file is written with mode 0600 through a temporary file and a rename, so an
+interrupted export leaves the earlier file as it was. When no element
+qualifies, the command fails and writes nothing, so the last exported file
+stays usable.
 
 ## comet-ssh
 
@@ -136,13 +171,14 @@ comet-ssh config get --host 192.0.2.2 --platform switch-os
 in the inventory.
 
 Limit a run to some inventory devices with `--limit`/`-l`. It takes glob
-patterns matched against device names, comma-separated or repeated. A device
-runs if it matches any pattern, and a pattern that matches no device is an
-error:
+patterns matched against device names and groups, comma-separated or repeated.
+A device runs if its name or one of its groups matches any pattern, and a
+pattern that matches no device is an error:
 
 ```sh
 comet-ssh config get -i inventory.yaml -o ./configs -l 'rtr*'
 comet-ssh exec -i inventory.yaml -l '*.lab1,tor1a.*' -c "show version"
+comet-ssh exec -i inventory.yaml -l site-a -c "show version"
 ```
 
 Run CLI commands on each device and print their output:
@@ -220,8 +256,11 @@ off host key checking or replace OpenSSH.
 See [`examples/inventory.example.yaml`](examples/inventory.example.yaml). `host` and `platform`
 are required, and `platform` must name an entry in the platforms file; `name`
 defaults to `host`. `port` (1-65535), `username`,
-`ssh_key` and `transport` override the matching flags for that device. Unknown
-keys are rejected. With `--output-dir`, every device name must be usable as a
+`ssh_key` and `transport` override the matching flags for that device.
+`groups` is an optional list of names, such as a site or a role, that
+`--limit` matches as well as the device's name. Unknown keys are rejected.
+`comet element export` writes this file from the cluster's network elements
+(see [comet CLI](#comet-cli)); a hand-written one works the same. With `--output-dir`, every device name must be usable as a
 file name and unique ignoring case, and the directory must be writable, or the
 run stops before any device is contacted.
 

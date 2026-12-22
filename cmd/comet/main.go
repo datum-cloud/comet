@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Command comet is the comet operator command line. It has no commands yet;
-// the SSH tool that used to live here is now comet-ssh.
+// Command comet is the comet operator command line. Its commands are in
+// internal/cli; the SSH tool that used to live here is now comet-ssh.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.datum.net/comet/internal/buildinfo"
+	"go.datum.net/comet/internal/cli"
 )
 
 // version is set at link time by release builds (-X main.version=...).
@@ -52,7 +53,7 @@ func newRootCommand(version string) *cobra.Command {
 		// cobra printing help and exiting 0.
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	cmd.AddCommand(movedCommand("exec"), movedCommand("config"))
+	cmd.AddCommand(cli.NewElementCommand(), movedCommand("exec"), movedCommand("config"))
 
 	return cmd
 }

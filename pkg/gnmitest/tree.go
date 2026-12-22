@@ -61,11 +61,27 @@ func keyMatches(e any, keys map[string]string) bool {
 	}
 	for k, want := range keys {
 		got, ok := m[k]
-		if !ok || leafString(got) != want {
+		if !ok || !keyEqual(got, want) {
 			return false
 		}
 	}
 	return true
+}
+
+// keyEqual reports whether a key leaf holds the key a path names. The tree has
+// no schema, so it cannot tell an identity from a string: it takes a key that
+// differs only in a module prefix, such as BGP for module:BGP, as the same
+// key, the way elements commonly accept identities in paths.
+func keyEqual(got any, want string) bool {
+	s := leafString(got)
+	unprefixed := func(v string) string {
+		_, name, found := strings.Cut(v, ":")
+		if !found {
+			return v
+		}
+		return name
+	}
+	return s == want || unprefixed(s) == unprefixed(want)
 }
 
 // leafString renders a leaf the way it appears in a path key.
@@ -215,7 +231,7 @@ func replaceAt(root map[string]any, elems []*gpb.PathElem, v any) (map[string]an
 func setKeys(entry map[string]any, keys map[string]string) error {
 	for k, want := range keys {
 		if got, ok := entry[k]; ok {
-			if leafString(got) != want {
+			if !keyEqual(got, want) {
 				return fmt.Errorf("key %s is %q in the path but %q in the value", k, want, leafString(got))
 			}
 			continue

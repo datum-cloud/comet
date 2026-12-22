@@ -182,6 +182,26 @@ func TestSetInvalidLastOperationLeavesTreeUnchanged(t *testing.T) {
 	}
 }
 
+// TestIdentityKeys checks that a key the path names without its module prefix
+// matches the prefixed identity in the value, and that another key does not.
+func TestIdentityKeys(t *testing.T) {
+	f := start(t, Config{})
+	protocol := "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]"
+	if _, err := f.client.Set(ctx(t), &gpb.SetRequest{Replace: []*gpb.Update{{
+		Path: MustParsePath(protocol),
+		Val:  jsonVal(`{"identifier": "openconfig-policy-types:BGP", "name": "BGP", "config": {"name": "BGP"}}`),
+	}}}); err != nil {
+		t.Fatalf("a prefixed identity key: %v", err)
+	}
+	if got := getString(t, f, protocol+"/config/name"); got != "BGP" {
+		t.Errorf("the entry's name = %q, want BGP: the unprefixed path finds the prefixed entry", got)
+	}
+	_, err := f.client.Set(ctx(t), &gpb.SetRequest{Replace: []*gpb.Update{{
+		Path: MustParsePath(protocol), Val: jsonVal(`{"identifier": "openconfig-policy-types:STATIC", "name": "BGP"}`),
+	}}})
+	wantCode(t, err, codes.InvalidArgument)
+}
+
 func TestCapabilitiesAndIdentity(t *testing.T) {
 	models := []*gpb.ModelData{
 		{Name: "openconfig-platform", Organization: "OpenConfig working group", Version: "0.24.0"},
@@ -509,6 +529,44 @@ func TestDroppedConnection(t *testing.T) {
 		}
 		if n := len(f.target.SetRequests()); n != 1 {
 			t.Fatalf("recorded %d SetRequests, want 1", n)
+		}
+	})
+}
+
+func TestHeldSet(t *testing.T) {
+	t.Run("the client gives up", func(t *testing.T) {
+		f := start(t, Config{})
+		f.target.HoldNextSet()
+		call, cancel := context.WithCancel(ctx(t))
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.client.Set(call, update(descPath, `"held"`))
+			done <- err
+		}()
+		waitFor(t, "the Set arrives", func() bool { return len(f.target.SetRequests()) == 1 })
+		cancel()
+		wantCode(t, <-done, codes.Canceled)
+		wantTree(t, f, initialConfig)
+		// Only the next Set is held.
+		if _, err := f.client.Set(ctx(t), update(descPath, `"next"`)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("released", func(t *testing.T) {
+		f := start(t, Config{})
+		release := f.target.HoldNextSet()
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.client.Set(ctx(t), update(descPath, `"released"`))
+			done <- err
+		}()
+		waitFor(t, "the Set arrives", func() bool { return len(f.target.SetRequests()) == 1 })
+		release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := getString(t, f, descPath); got != "released" {
+			t.Fatalf("description = %q, want released", got)
 		}
 	})
 }

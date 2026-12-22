@@ -102,6 +102,34 @@ const (
 	ChangeClassDisruptive ChangeClass = "Disruptive"
 )
 
+// changeClasses are the change classes from the least to the most
+// disruptive. Rank is the only place that order is kept.
+var changeClasses = []ChangeClass{
+	ChangeClassNoChange,
+	ChangeClassNonDisruptive,
+	ChangeClassSessionReset,
+	ChangeClassInterfaceFlap,
+	ChangeClassDisruptive,
+}
+
+// Rank orders change classes by disruption, from NoChange at 0 to
+// Disruptive. A class it does not know ranks above Disruptive, so it is
+// taken as the most disruptive.
+func (c ChangeClass) Rank() int {
+	for i, class := range changeClasses {
+		if class == c {
+			return i
+		}
+	}
+
+	return len(changeClasses)
+}
+
+// AtLeast reports whether c is as disruptive as other, or more.
+func (c ChangeClass) AtLeast(other ChangeClass) bool {
+	return c.Rank() >= other.Rank()
+}
+
 // ActivationStage is the last journaled stage of an epoch.
 //
 // +kubebuilder:validation:Enum=Accepted;Applied;ApplyFailed;Committed;Recovered;Degraded

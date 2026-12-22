@@ -592,6 +592,16 @@ func (r *releaseReconciler) splitDomain(release *cometv1alpha1.ReleaseAuthorizat
 // needs a person and decides the reason. cause names the member or target
 // that failed.
 func (r *releaseReconciler) stop(release *cometv1alpha1.ReleaseAuthorization, deployments map[string]*cometv1alpha1.ConfigDeployment, cause, reason, message string) {
+	// A repair returns nothing: it fails at once.
+	if repairs(release) {
+		stopOthers(release)
+		fail(release, r.clock.Now(), deployments, reason, message)
+		if split(release) {
+			release.Status.RecoveryVerified = false
+		}
+
+		return
+	}
 	if meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) == nil {
 		meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
 			Type: cometv1alpha1.ReleaseConditionFailing, Status: metav1.ConditionTrue, Reason: reason, Message: message, ObservedGeneration: release.Generation,

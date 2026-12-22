@@ -382,7 +382,7 @@ type ReleaseAuthorizationSpec struct {
 	// name covers the domain of that name at every site. A Release must name
 	// the domain of each target whose staged change is at or above its
 	// rollout policy's explicitFailureDomainsFrom, or is Disruptive on an
-	// element whose platform has no commit-confirmed.
+	// element whose platform has no commit-confirmed. A repair names none.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=64

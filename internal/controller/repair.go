@@ -379,12 +379,23 @@ func blockingWithdrawal(release *cometv1alpha1.ReleaseAuthorization, authorizati
 	return nil
 }
 
+// stopOthers stops a repair's domains in progress where they are. A repair
+// returns nothing, and a release never ends with a domain in progress.
+func stopOthers(release *cometv1alpha1.ReleaseAuthorization) {
+	for i := range release.Status.Domains {
+		if d := &release.Status.Domains[i]; d.Phase == cometv1alpha1.DomainPhaseInProgress {
+			d.Phase = cometv1alpha1.DomainPhaseStopped
+		}
+	}
+}
+
 // stopRepair ends a repair at the member of a domain that failed. A repair
 // returns nothing and is not retried.
 func stopRepair(release *cometv1alpha1.ReleaseAuthorization, domain *cometv1alpha1.DomainStatus, member, why string, now time.Time,
 	deployments map[string]*cometv1alpha1.ConfigDeployment) {
 	domain.FailedMember = member
 	domain.Phase = cometv1alpha1.DomainPhaseStopped
+	stopOthers(release)
 	fail(release, now, deployments, cometv1alpha1.ReleaseReasonRepairFailed,
 		fmt.Sprintf("failure domain %s: %s; the repair stops there, returns nothing and is not retried", keyOf(domain), why))
 }

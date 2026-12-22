@@ -304,7 +304,8 @@ func returns(domain *cometv1alpha1.DomainStatus) bool {
 func stopping(release *cometv1alpha1.ReleaseAuthorization) bool {
 	return meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) != nil ||
 		slices.ContainsFunc(release.Status.Domains, func(d cometv1alpha1.DomainStatus) bool {
-			return d.FailedMember != "" || d.Phase == cometv1alpha1.DomainPhaseRolledBack || d.Phase == cometv1alpha1.DomainPhaseSplit
+			return d.FailedMember != "" || d.Phase == cometv1alpha1.DomainPhaseRolledBack || d.Phase == cometv1alpha1.DomainPhaseSplit ||
+				d.Phase == cometv1alpha1.DomainPhaseStopped
 		})
 }
 
@@ -391,7 +392,8 @@ func mustNameDomain(class, from cometv1alpha1.ChangeClass, commitConfirmed bool)
 func unnamedDomain(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget, objects *targetObjects,
 	policy *cometv1alpha1.RolloutPolicy, platform *cometv1alpha1.Platform) error {
 	domain, d := failureDomain(objects.element), objects.deployment
-	if release.Spec.Type != cometv1alpha1.ReleaseTypeRelease || domain == (domainKey{}) || slices.Contains(release.Spec.FailureDomains, domain.name) ||
+	// A repair names nothing: it only takes members back to what they ran.
+	if release.Spec.Type != cometv1alpha1.ReleaseTypeRelease || repairs(release) || domain == (domainKey{}) || slices.Contains(release.Spec.FailureDomains, domain.name) ||
 		d == nil || awaitingStaging(d, target) != "" {
 		return nil
 	}

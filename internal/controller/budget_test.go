@@ -71,6 +71,7 @@ func TestUnnamedDomain(t *testing.T) {
 		from     cometv1alpha1.ChangeClass
 		named    []string
 		kind     cometv1alpha1.ReleaseType
+		repair   bool
 		platform *cometv1alpha1.Platform
 		unstaged bool
 		reason   string
@@ -88,12 +89,14 @@ func TestUnnamedDomain(t *testing.T) {
 		"interface flap, from session reset": {class: cometv1alpha1.ChangeClassInterfaceFlap, from: cometv1alpha1.ChangeClassSessionReset, platform: platform, reason: cometv1alpha1.ReleaseReasonFailureDomainNotNamed, message: "rollout policy default needs the domain of every change from SessionReset named"},
 		"disruptive, not staged yet":         {class: cometv1alpha1.ChangeClassDisruptive, platform: platform, unstaged: true},
 		"disruptive, emergency withdrawal":   {class: cometv1alpha1.ChangeClassDisruptive, platform: platform, kind: cometv1alpha1.ReleaseTypeEmergencyWithdrawal},
+		"disruptive, repair":                 {class: cometv1alpha1.ChangeClassDisruptive, platform: platform, repair: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := inDomainStaged("element-1", "rack-1", tc.class)
 			release := testRelease("release-1", 1, o)
 			release.Spec.Type = cmp.Or(tc.kind, cometv1alpha1.ReleaseTypeRelease)
 			release.Spec.FailureDomains = tc.named
+			release.Spec.Repair = tc.repair
 			if tc.unstaged {
 				o.deployment.Status.Staged.Revision = "another"
 			}
@@ -256,4 +259,58 @@ func TestRecordSites(t *testing.T) {
 	if want := []string{"site-b", unknownSite, "site-c"}; !slices.Equal(sites, want) {
 		t.Errorf("sites = %v, want %v", sites, want)
 	}
+}
+
+func TestStopRepair(t *testing.T) {
+	r := &releaseReconciler{clock: testingclock.NewFakeClock(time.Unix(1700000000, 0))}
+	repair := func() *cometv1alpha1.ReleaseAuthorization {
+		release := testRelease("repair-1", 2)
+		release.Spec.Repair = true
+		release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
+		release.Status.Domains = []cometv1alpha1.DomainStatus{
+			{Name: "rack-1", Site: "site-a", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-1", "element-2"}},
+			{Name: "rack-2", Site: "site-a", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-3", "element-4"}},
+			{Name: "rack-3", Site: "site-a", Phase: cometv1alpha1.DomainPhasePending, Members: []string{"element-5"}},
+		}
+
+		return release
+	}
+	want := func(t *testing.T, release *cometv1alpha1.ReleaseAuthorization, reason, failed string) {
+		t.Helper()
+		wantProgress(t, release, cometv1alpha1.ReleasePhaseFailed, reason, "")
+		got := release.Status.Domains
+		if got[0].Phase != cometv1alpha1.DomainPhaseStopped || got[0].FailedMember != failed {
+			t.Errorf("rack-1 = %s/%q, want Stopped/%q", got[0].Phase, got[0].FailedMember, failed)
+		}
+		// The other domain stops where it is: a repair returns nothing.
+		if got[1].Phase != cometv1alpha1.DomainPhaseStopped || got[1].FailedMember != "" {
+			t.Errorf("rack-2 = %s/%q, want Stopped with no failed member", got[1].Phase, got[1].FailedMember)
+		}
+		if got[2].Phase != cometv1alpha1.DomainPhasePending {
+			t.Errorf("rack-3 = %s, want Pending", got[2].Phase)
+		}
+		if !stopping(release) {
+			t.Error("a stopped repair is not stopping")
+		}
+	}
+
+	t.Run("a member fails", func(t *testing.T) {
+		release := repair()
+		stopRepair(release, &release.Status.Domains[0], "element-2", "epoch 3 of deployment element-2 failed", r.clock.Now(), nil)
+		want(t, release, cometv1alpha1.ReleaseReasonRepairFailed, "element-2")
+	})
+	t.Run("a domain cannot start", func(t *testing.T) {
+		release := repair()
+		release.Status.Domains[0].Phase = cometv1alpha1.DomainPhaseStopped
+		release.Status.Domains[0].FailedMember = "element-2"
+		r.stop(release, nil, "element-2", cometv1alpha1.ReleaseReasonSuperseded, "failure domain rack-1 at site site-a cannot start")
+		want(t, release, cometv1alpha1.ReleaseReasonSuperseded, "element-2")
+	})
+	t.Run("Stopped alone is a recorded failure", func(t *testing.T) {
+		release := repair()
+		release.Status.Domains[1].Phase = cometv1alpha1.DomainPhaseStopped
+		if !stopping(release) {
+			t.Error("a release with a Stopped domain is not stopping")
+		}
+	})
 }

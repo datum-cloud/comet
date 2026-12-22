@@ -103,6 +103,12 @@ func releaseEvents(before, after *cometv1alpha1.ReleaseAuthorization) []releaseE
 				}
 				add(corev1.EventTypeWarning, eventDomainSplit, "ReturnDomain", "failure domain %s is split%s", keyOf(domain), message)
 			case cometv1alpha1.DomainPhaseStopped:
+				if domain.FailedMember == "" {
+					add(corev1.EventTypeWarning, eventDomainStopped, "Repair",
+						"the repair stopped in failure domain %s because another domain failed; it returns nothing and is not retried", keyOf(domain))
+
+					break
+				}
 				add(corev1.EventTypeWarning, eventDomainStopped, "Repair",
 					"the repair stopped in failure domain %s at %s, which failed; it returns nothing and is not retried", keyOf(domain), domain.FailedMember)
 			}

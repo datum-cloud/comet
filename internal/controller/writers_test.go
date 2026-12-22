@@ -155,7 +155,7 @@ type review struct {
 
 func (r review) check(config *Config) error {
 	object := func(label string) *unstructured.Unstructured {
-		o := &unstructured.Unstructured{Object: map[string]any{}}
+		o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"site": testSite}}}
 		if label != "" {
 			o.SetLabels(map[string]string{cometv1alpha1.ManagedByLabel: label})
 		}
@@ -284,26 +284,34 @@ func TestConfigFlags(t *testing.T) {
 		identity(cometController, "system:serviceaccount:comet-system:comet-controller"),
 		identity(cometAgent, "system:serviceaccount:comet-system:comet-agent"),
 	}
+	site := "--site=site-a"
 	for name, tc := range map[string]struct {
 		args []string
 		want string
 	}{
 		"the required writers": {required, ""},
 		"a username with an equals sign": {
-			append(slices.Clone(required), identity(fleetSync, "CN=fleet-sync")), "",
+			append(slices.Clone(required), identity(fleetSync, "CN=fleet-sync"), site), "",
+		},
+		"the sync's identity and a site": {
+			append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:comet-system:fleet-sync"), site), "",
+		},
+		"a site without the sync": {append(slices.Clone(required), site), ""},
+		"the sync's identity and no site": {
+			append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:comet-system:fleet-sync")), "writer fleet-sync is set and --site is not",
 		},
 		"one user for both Kubernetes controllers": {
 			append(slices.Clone(required), "--namespace-controller-username=system:kube-controller-manager", "--garbage-collector-username=system:kube-controller-manager"), "",
 		},
 		"no writers":              {nil, "writer deployment-repo has no identity\nwriter comet-controller has no identity\nwriter comet-agent has no identity"},
 		"no username":             {append(slices.Clone(required), "--writer-identity=fleet-sync"), "want value=username"},
-		"an empty username":       {append(slices.Clone(required), identity(fleetSync, "")), `writer fleet-sync: username "" is empty`},
-		"a padded username":       {append(slices.Clone(required), identity(fleetSync, " sync")), "has space around it"},
+		"an empty username":       {append(slices.Clone(required), identity(fleetSync, ""), site), `writer fleet-sync: username "" is empty`},
+		"a padded username":       {append(slices.Clone(required), identity(fleetSync, " sync"), site), "has space around it"},
 		"an unknown writer":       {append(slices.Clone(required), identity("someone", "x")), `unknown writer "someone"`},
 		"a writer set twice":      {append(slices.Clone(required), identity(cometAgent, "x")), "writer comet-agent is set twice"},
-		"a malformed account":     {append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:sync")), "is not system:serviceaccount:<namespace>:<name>"},
-		"a username used twice":   {append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:comet-system:comet-agent")), "is also writer comet-agent"},
-		"a Kubernetes identity":   {append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:kube-system:generic-garbage-collector")), "is also the garbage collector"},
+		"a malformed account":     {append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:sync"), site), "is not system:serviceaccount:<namespace>:<name>"},
+		"a username used twice":   {append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:comet-system:comet-agent"), site), "is also writer comet-agent"},
+		"a Kubernetes identity":   {append(slices.Clone(required), identity(fleetSync, "system:serviceaccount:kube-system:generic-garbage-collector"), site), "is also the garbage collector"},
 		"no namespace":            {append(slices.Clone(required), "--installation-namespace="), "the installation namespace is empty"},
 		"no namespace controller": {append(slices.Clone(required), "--namespace-controller-username="), `the namespace controller: username "" is empty`},
 		"no stuck threshold":      {append(slices.Clone(required), "--stuck-target-after=0s"), "--stuck-target-after 0s is not positive"},

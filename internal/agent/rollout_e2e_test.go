@@ -168,14 +168,12 @@ func (r *rollout) waitWindow(t *testing.T, f *fixture) int64 {
 }
 
 // commitNext waits for the element's next window, steps the fake clock
-// through it and waits until the epoch is committed. It returns the epoch.
-func (r *rollout) commitNext(t *testing.T, f *fixture) int64 {
+// through it and waits until the epoch is committed.
+func (r *rollout) commitNext(t *testing.T, f *fixture) {
 	t.Helper()
 	epoch := r.waitWindow(t, f)
 	r.clock.Step(e2eStabilization)
 	r.waitStage(t, f, epoch, cometv1alpha1.ActivationStageCommitted)
-
-	return epoch
 }
 
 func (r *rollout) create(t *testing.T, obj client.Object) {
@@ -376,9 +374,8 @@ func (r *rollout) waitStaged(t *testing.T, f *fixture, class cometv1alpha1.Chang
 	})
 }
 
-// waitStage waits until the journal records the epoch at the stage, and
-// returns the entry.
-func (r *rollout) waitStage(t *testing.T, f *fixture, epoch int64, stage cometv1alpha1.ActivationStage) cometv1alpha1.JournalEpoch {
+// waitStage waits until the journal records the epoch at the stage.
+func (r *rollout) waitStage(t *testing.T, f *fixture, epoch int64, stage cometv1alpha1.ActivationStage) {
 	t.Helper()
 	var entry cometv1alpha1.JournalEpoch
 	deadline := time.Now().Add(waitTimeout)
@@ -388,7 +385,7 @@ func (r *rollout) waitStage(t *testing.T, f *fixture, epoch int64, stage cometv1
 			if i := slices.IndexFunc(j.Spec.Epochs, func(e cometv1alpha1.JournalEpoch) bool { return e.Epoch == epoch }); i >= 0 {
 				entry = j.Spec.Epochs[i]
 				if entry.Stage == stage {
-					return entry
+					return
 				}
 			}
 		}

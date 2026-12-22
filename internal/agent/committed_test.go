@@ -1,0 +1,211 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package agent
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	gpb "github.com/openconfig/gnmi/proto/gnmi"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/pkg/gnmitest"
+)
+
+const committedPeer = "192.0.2.1"
+
+// commitWithPeer commits the first epoch of the deployment with its required
+// neighbor Established in the window, and waits until the watch after the
+// commit reports it healthy.
+func commitWithPeer(t *testing.T, env *applyEnv, f *stagingFixture, name string) int64 {
+	t.Helper()
+	revision, rendered := managedWith(t, f, 1500, committedPeer)
+	epoch := f.releaseWith(t, name, revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	env.waitJudged(t, f, peerState(committedPeer), "ESTABLISHED")
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+
+	return epoch
+}
+
+// wantNotUnhealthy checks, for a while, that the deployment never reports
+// Unhealthy.
+func wantNotUnhealthy(t *testing.T, f *stagingFixture) {
+	t.Helper()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		d := f.deployment(t)
+		if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionReady); c != nil && c.Reason == cometv1alpha1.DeploymentReasonUnhealthy {
+			t.Fatalf("Ready = %+v, want no Unhealthy", c)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// removeOutOfBand deletes a leaf on the element as something other than the
+// agent would.
+func (f *stagingFixture) removeOutOfBand(t *testing.T, path string) {
+	t.Helper()
+	if err := f.target.ChangeOutOfBand(&gpb.SetRequest{Delete: []*gpb.Path{gnmitest.MustParsePath(path)}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// judgedCount is how many health leaves the element's judges have taken.
+func (e *applyEnv) judgedCount(f *stagingFixture) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return len(e.judged[f.key])
+}
+
+// TestCommittedHealth watches the health of committed epochs after their
+// stabilization window, on one fake clock.
+func TestCommittedHealth(t *testing.T) {
+	env := newApplyEnv(t)
+	env.start(t)
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *applyEnv, *stagingFixture)
+	}{
+		{"neighbor-drops-and-returns", testCommittedNeighborDrops},
+		{"subscription-and-session-lost", testCommittedLost},
+		{"owned-config-changes", testCommittedDrift},
+		{"rebind", testCommittedRebind},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run(t, env, activationElement(t, env.stagingEnv, "committed-"+tc.name))
+		})
+	}
+}
+
+func testCommittedNeighborDrops(t *testing.T, env *applyEnv, f *stagingFixture) {
+	epoch := commitWithPeer(t, env, f, f.key.Name)
+
+	// Past the window, the neighbor drops.
+	env.clock.Step(time.Hour)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionReady); !strings.Contains(c.Message, "required peer "+committedPeer+" is not Established") {
+		t.Errorf("Ready message = %q, want the neighbor that dropped", c.Message)
+	}
+	// The epoch stays committed, and nothing recovers it.
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	wantSets(t, f, 1)
+
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	wantSets(t, f, 1)
+
+	// A neighbor missing from operational state is not up either.
+	f.removeOutOfBand(t, peerState(committedPeer))
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	wantSets(t, f, 1)
+}
+
+func testCommittedLost(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeer(t, env, f, f.key.Name)
+
+	// The next session's subscriptions never sync.
+	f.target.StallSubscriptions()
+	f.target.DropConnections()
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	wantNotUnhealthy(t, f)
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	f.target.ReleaseSubscriptions()
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+
+	// The element goes away for good.
+	f.target.Close()
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoSession)
+	wantNotUnhealthy(t, f)
+	wantSets(t, f, 1)
+}
+
+func testCommittedDrift(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeer(t, env, f, f.key.Name)
+	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
+	wantNotUnhealthy(t, f)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	wantSets(t, f, 1)
+}
+
+// testCommittedRebind recreates the deployment after a commit and rebinds the
+// journal. The commit carried over is the old deployment's: nothing watches
+// it, and its neighbor dropping gives no Unhealthy.
+func testCommittedRebind(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeer(t, env, f, f.key.Name)
+	old := f.recreate(t)
+	f.change(t, rebindFrom(old))
+	d := f.waitRecoveryConflict(t, metav1.ConditionFalse, "")
+	if c := f.journal(t).Spec.Committed; c == nil || c.DeploymentUID != old || string(d.UID) == old {
+		t.Fatalf("committed = %+v, want the old deployment's commit carried over", c)
+	}
+
+	judged := env.judgedCount(f)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	wantNotUnhealthy(t, f)
+	if n := env.judgedCount(f); n != judged {
+		t.Errorf("the judge took %d leaves after the rebind, want none: nothing watches the old commit", n-judged)
+	}
+	wantSets(t, f, 1)
+}
+
+// TestCommittedHealthRestart restarts the agent after a commit, while a
+// neighbor that the journal records as Established is down.
+func TestCommittedHealthRestart(t *testing.T) {
+	env := newApplyEnv(t)
+	stop := env.start(t)
+	f := activationElement(t, env.stagingEnv, "committed-restart")
+	epoch := commitWithPeer(t, env, f, f.key.Name)
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0].Address != committedPeer {
+		t.Fatalf("established peers = %v, want %s", peers, committedPeer)
+	}
+	stop()
+
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.start(t)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	wantSets(t, f, 1)
+}
+
+func TestCommittedEpoch(t *testing.T) {
+	const uid, other = "uid-a", "uid-b"
+	journal := func(bound, committedUID string, epoch int64, stage cometv1alpha1.ActivationStage) *cometv1alpha1.ActivationJournal {
+		return &cometv1alpha1.ActivationJournal{Spec: cometv1alpha1.ActivationJournalSpec{
+			DeploymentUID: bound,
+			Epochs:        []cometv1alpha1.JournalEpoch{{Epoch: epoch, Stage: stage}},
+			Committed:     &cometv1alpha1.JournalCommit{DeploymentUID: committedUID, Epoch: epoch},
+		}}
+	}
+	d := &cometv1alpha1.ConfigDeployment{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: cometv1alpha1.ConfigDeploymentSpec{ActivationEpoch: 2}}
+	for _, tc := range []struct {
+		name    string
+		journal *cometv1alpha1.ActivationJournal
+		want    bool
+	}{
+		{"committed-active-epoch", journal(uid, uid, 2, cometv1alpha1.ActivationStageCommitted), true},
+		{"no-journal", nil, false},
+		{"bound-elsewhere", journal(other, uid, 2, cometv1alpha1.ActivationStageCommitted), false},
+		{"carried-over-by-a-rebind", journal(uid, other, 2, cometv1alpha1.ActivationStageCommitted), false},
+		{"earlier-epoch", journal(uid, uid, 1, cometv1alpha1.ActivationStageCommitted), false},
+		{"entry-not-committed", journal(uid, uid, 2, cometv1alpha1.ActivationStageApplied), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := committedEpoch(d, tc.journal) != nil; got != tc.want {
+				t.Errorf("committedEpoch = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

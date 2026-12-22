@@ -170,6 +170,12 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 			return fmt.Errorf("add the applier: %w", err)
 		}
 		activation.applier = a
+		// Only an agent that applies can commit, so only it watches what it
+		// committed.
+		activation.committed = newCommittedWatches(activation.apply.clock, activation.apply.observed)
+		if err := mgr.Add(activation.committed); err != nil {
+			return fmt.Errorf("add the committed watches: %w", err)
+		}
 	}
 
 	return setupActivation(mgr, newActivationReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock, activation),
@@ -181,7 +187,11 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.Source) error {
 	// A deployment and its journal have the element's name. The deployment's
 	// own status does not queue it.
-	err := ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.config.committed != nil {
+		b = b.WatchesRawSource(r.config.committed.source())
+	}
+	err := b.
 		Named("configdeployment-activation").
 		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&cometv1alpha1.ActivationJournal{}, &handler.EnqueueRequestForObject{}).

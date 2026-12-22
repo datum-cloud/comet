@@ -1,0 +1,382 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package agent
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/gnmi"
+)
+
+// committedWatches keeps judging the health of each deployment's committed
+// epoch after its stabilization window, with the same judge and the same
+// health table as the window. It reports what it sees to the activation
+// reconciler, which writes Ready: Unhealthy when a required peer or interface
+// fails on a live subscription, and another reason while it cannot see the
+// element. It never sends a Set and never recovers an epoch: returning a
+// member is the rollout manager's job.
+//
+// It does not watch the owned config, so drift never makes a deployment
+// Unhealthy. The manager runs it on the leader only.
+type committedWatches struct {
+	clock clock.Clock
+	// observed runs after the judge has taken a leaf, as for a window.
+	observed func(types.NamespacedName, gnmi.Leaf)
+
+	mu      sync.Mutex
+	queue   workqueue.TypedRateLimitingInterface[reconcile.Request]
+	watches map[types.NamespacedName]*committedWatch
+	stopped bool
+}
+
+// committedWatch is the watch of one deployment's committed epoch. Its
+// owner's mu guards health.
+type committedWatch struct {
+	spec    committedSpec
+	session *gnmi.Session
+	cancel  context.CancelFunc
+	done    chan struct{}
+	health  outcome
+}
+
+// committedSpec is what a watch judges: one epoch of one deployment, by a
+// judge built from the revision, the platform's health table and the journal.
+// A watch whose spec or session changes starts again.
+type committedSpec struct {
+	uid      types.UID
+	epoch    int64
+	element  string
+	revision string
+	judge    string
+}
+
+func newCommittedWatches(c clock.Clock, observed func(types.NamespacedName, gnmi.Leaf)) *committedWatches {
+	return &committedWatches{clock: c, observed: observed, watches: map[types.NamespacedName]*committedWatch{}}
+}
+
+// Start waits for ctx to end, then ends every watch.
+func (c *committedWatches) Start(ctx context.Context) error {
+	<-ctx.Done()
+
+	c.mu.Lock()
+	c.stopped = true
+	watches := c.watches
+	c.watches = nil
+	c.mu.Unlock()
+	for _, w := range watches {
+		w.cancel()
+	}
+	for _, w := range watches {
+		<-w.done
+	}
+
+	return nil
+}
+
+// NeedLeaderElection makes the manager run committedWatches on the leader
+// only.
+func (*committedWatches) NeedLeaderElection() bool { return true }
+
+// source queues a deployment each time what its watch sees changes.
+func (c *committedWatches) source() source.Source {
+	return source.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.queue = queue
+
+		return nil
+	})
+}
+
+// ensure keeps a watch of the committed epoch spec names, on session, judged
+// by judge. With no session, or a judge that cannot judge, it holds no
+// subscription and reports why. The activation reconciler never runs ensure
+// and stop for one deployment at once.
+func (c *committedWatches) ensure(key types.NamespacedName, spec committedSpec, session *gnmi.Session, judge *healthJudge) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return
+	}
+	old := c.watches[key]
+	if old != nil && old.spec == spec && old.session == session && (session == nil || session.Err() == nil) {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &committedWatch{spec: spec, session: session, cancel: cancel, done: make(chan struct{})}
+	switch {
+	case session == nil || session.Err() != nil:
+		w.health = noCommittedSession(spec)
+	case judge.broken != "":
+		w.health = outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonPlatformNotSupported,
+			fmt.Sprintf("the agent cannot judge the health of committed epoch %d of deployment %s: %s", spec.epoch, spec.element, judge.broken)}
+	default:
+		w.health = pendingCommitted(spec)
+	}
+	c.watches[key] = w
+	if old != nil {
+		old.cancel()
+	}
+	run := w.health.reason == cometv1alpha1.DeploymentReasonSubscriptionPending
+	go func() {
+		defer close(w.done)
+		if old != nil {
+			<-old.done
+		}
+		if run {
+			w.run(ctx, c, key, judge)
+		}
+	}()
+}
+
+// stop ends the watch of a deployment, if there is one, and waits for it.
+func (c *committedWatches) stop(key types.NamespacedName) {
+	c.mu.Lock()
+	w := c.watches[key]
+	if w != nil {
+		delete(c.watches, key)
+	}
+	c.mu.Unlock()
+	if w == nil {
+		return
+	}
+	w.cancel()
+	<-w.done
+}
+
+// health returns what the watch of the deployment's epoch sees, if there is
+// one for that epoch under that UID.
+func (c *committedWatches) health(key types.NamespacedName, uid types.UID, epoch int64) (outcome, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.watches[key]
+	if w == nil || w.spec.uid != uid || w.spec.epoch != epoch {
+		return outcome{}, false
+	}
+
+	return w.health, true
+}
+
+// report records what the watch sees, and queues the deployment if that
+// changed. A watch that was replaced reports nothing.
+func (c *committedWatches) report(key types.NamespacedName, w *committedWatch, o outcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.watches[key] != w || w.health == o {
+		return
+	}
+	w.health = o
+	if c.queue != nil {
+		c.queue.Add(reconcile.Request{NamespacedName: key})
+	}
+}
+
+// run subscribes to the health table, judges every event and subscribes
+// again with backoff after a subscription ends, until ctx or the session
+// ends.
+func (w *committedWatch) run(ctx context.Context, c *committedWatches, key types.NamespacedName, judge *healthJudge) {
+	logger := log.FromContext(ctx).WithValues("deployment", key, "epoch", w.spec.epoch)
+	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
+	judgeNow := func() {
+		c.report(key, w, committedHealth(w.spec, judge))
+	}
+	paths := judge.paths()
+	for ctx.Err() == nil && w.session.Err() == nil {
+		judge.restart()
+		c.report(key, w, pendingCommitted(w.spec))
+		if len(paths) == 0 {
+			// Nothing is required, so nothing can fail.
+			judge.sync()
+			judgeNow()
+			select {
+			case <-w.session.Done():
+			case <-ctx.Done():
+			}
+
+			break
+		}
+		err := w.session.WatchLeaves(ctx, paths, func() {
+			judge.sync()
+			backoff = wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
+			judgeNow()
+		}, func(l gnmi.Leaf) {
+			judge.observe(l)
+			if c.observed != nil {
+				c.observed(key, l)
+			}
+			judgeNow()
+		})
+		if ctx.Err() != nil || w.session.Err() != nil {
+			break
+		}
+		// The element's error text stays in the log: status gets none.
+		logger.V(1).Info("the health subscription of a committed epoch ended", "error", err)
+		c.report(key, w, outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionFailed,
+			fmt.Sprintf("the subscription to the health table of element %s ended, so the agent cannot judge the health of committed epoch %d: it subscribes again",
+				w.spec.element, w.spec.epoch)})
+		timer := c.clock.NewTimer(backoff.Step())
+		select {
+		case <-timer.C():
+		case <-w.session.Done():
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+	if ctx.Err() == nil {
+		// The session ended. Sessions queues the deployment, whose next
+		// reconcile watches on the next session.
+		c.report(key, w, noCommittedSession(w.spec))
+	}
+}
+
+// committedHealth is what the judge says about a committed epoch on a live
+// subscription.
+func committedHealth(spec committedSpec, judge *healthJudge) outcome {
+	pending, why := judge.verdict()
+	switch {
+	case pending:
+		return pendingCommitted(spec)
+	case why != "":
+		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy,
+			fmt.Sprintf("committed epoch %d, ConfigRevision %s, lost its health on element %s: %s. The agent does not recover a committed epoch: Ready turns True once health holds again",
+				spec.epoch, spec.revision, spec.element, why)}
+	}
+
+	return outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted,
+		fmt.Sprintf("element %s runs ConfigRevision %s, committed at epoch %d, and its health holds", spec.element, spec.revision, spec.epoch)}
+}
+
+func pendingCommitted(spec committedSpec) outcome {
+	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending,
+		fmt.Sprintf("the agent waits for element %s to confirm its subscription to the health table, to judge the health of committed epoch %d",
+			spec.element, spec.epoch)}
+}
+
+func noCommittedSession(spec committedSpec) outcome {
+	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoSession,
+		fmt.Sprintf("the agent holds no verified session to element %s, so it cannot judge the health of committed epoch %d: see the Reachable and IdentityVerified conditions of the NetworkElement",
+			spec.element, spec.epoch)}
+}
+
+// unwatch ends the watch of a deployment's committed epoch, if there is one.
+func (r *activationReconciler) unwatch(key types.NamespacedName) {
+	if r.config.committed != nil {
+		r.config.committed.stop(key)
+	}
+}
+
+// watchCommitted watches the health of the deployment's active epoch if the
+// journal records it as committed under the deployment's UID, and ends the
+// watch otherwise: a new epoch is the stabilization window's to judge.
+func (r *activationReconciler) watchCommitted(ctx context.Context, d *cometv1alpha1.ConfigDeployment, element *cometv1alpha1.NetworkElement, j *cometv1alpha1.ActivationJournal) error {
+	key := client.ObjectKeyFromObject(d)
+	c := committedEpoch(d, j)
+	if r.config.committed == nil || c == nil {
+		r.unwatch(key)
+
+		return nil
+	}
+	judge, err := r.committedJudge(ctx, d, element, j, c)
+	if err != nil {
+		return err
+	}
+	var session *gnmi.Session
+	if st, _, ok := r.elements.sessions.verified(key); ok {
+		session = st.session
+	}
+	r.config.committed.ensure(key, committedSpec{
+		uid: d.UID, epoch: c.Epoch, element: d.Name, revision: c.Revision, judge: judge.fingerprint(),
+	}, session, judge)
+
+	return nil
+}
+
+// committedJudge builds the judge of a committed epoch as its window did:
+// from the revision's peers, the platform's health table, the deployment's
+// activation settings and the journal's established peers.
+func (r *activationReconciler) committedJudge(ctx context.Context, d *cometv1alpha1.ConfigDeployment, element *cometv1alpha1.NetworkElement,
+	j *cometv1alpha1.ActivationJournal, c *cometv1alpha1.JournalCommit) (*healthJudge, error) {
+	// The agent may get a revision, not list or watch one.
+	var revision cometv1alpha1.ConfigRevision
+	err := r.live.Get(ctx, types.NamespacedName{Namespace: d.Namespace, Name: c.Revision}, &revision)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("get the committed revision: %w", err)
+	}
+	if err != nil {
+		return &healthJudge{broken: fmt.Sprintf("its ConfigRevision %s does not exist", c.Revision)}, nil
+	}
+	var platform cometv1alpha1.Platform
+	name := resolvedPlatform(element)
+	err = r.elements.client.Get(ctx, types.NamespacedName{Namespace: d.Namespace, Name: name}, &platform)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("get the platform: %w", err)
+	}
+	if name == "" || err != nil {
+		return &healthJudge{broken: fmt.Sprintf("element %s has no Platform that exists", element.Name)}, nil
+	}
+	configured, err := revisionPeers(&revision)
+	if err != nil {
+		return &healthJudge{broken: fmt.Sprintf("the BGP neighbors of ConfigRevision %s cannot be read", c.Revision)}, nil
+	}
+	details, err := declarationDetails(platform.Status.Declaration)
+	if err != nil {
+		return &healthJudge{broken: fmt.Sprintf("the health table of Platform %s cannot be read", platform.Name)}, nil
+	}
+	settings := ptr.Deref(d.Spec.Activation, cometv1alpha1.ActivationSettings{})
+
+	return newHealthJudge(details.GetHealth(), settings.RequiredInterfaces, requiredPeers(configured, settings.RequiredPeers),
+		j.Spec.EstablishedPeers), nil
+}
+
+// committedEpoch returns the journal's commit if it is the deployment's
+// active epoch, committed under the UID the journal is bound to, which is
+// the deployment's. A commit carried over by a rebind is not.
+func committedEpoch(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal) *cometv1alpha1.JournalCommit {
+	if j == nil || j.Spec.DeploymentUID != string(d.UID) {
+		return nil
+	}
+	c := j.Spec.Committed
+	if c == nil || c.DeploymentUID != string(d.UID) || c.Epoch != d.Spec.ActivationEpoch {
+		return nil
+	}
+	if entry := journalEpoch(j, c.Epoch); entry == nil || entry.Stage != cometv1alpha1.ActivationStageCommitted {
+		return nil
+	}
+
+	return c
+}
+
+// fingerprint identifies what a judge watches and requires, so that a watch
+// starts again when the health table, the revision's peers or the settings
+// change.
+func (j *healthJudge) fingerprint() string {
+	watches := make([]string, 0, len(j.watches))
+	for _, w := range j.watches {
+		watches = append(watches, fmt.Sprintf("%s=%q@%s", w.key, w.up, w.address))
+	}
+	established := make([]string, 0, len(j.established))
+	for _, p := range j.peers {
+		if j.established[p] {
+			established = append(established, p.String())
+		}
+	}
+
+	return fmt.Sprintf("%q|%q|%q|%q|%q", j.broken, j.interfaces, fmt.Sprint(j.peers), watches, established)
+}

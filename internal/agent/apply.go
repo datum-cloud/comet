@@ -330,7 +330,7 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	if why != "" {
 		if ctx.Err() == nil {
 			a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
-				return applyFailed(j, epoch, notSent(why, epoch), now)
+				return notSentJournal(j, epoch, notSent(why, epoch), now)
 			})
 		}
 

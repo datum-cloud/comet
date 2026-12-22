@@ -615,6 +615,7 @@ func journalRuleCases() []ruleCase {
 		msgForeign   = "one from an earlier deployment is only carried over unchanged"
 		msgDrop      = "a rebind drops the old deployment's epochs and refusal"
 		msgPending   = "a journal is not rebound while an epoch is pending"
+		msgNotSent   = "only an epoch that failed before its Set is not sent"
 		msgElement   = "networkElementRef changes only in a rebind, and keeps its name"
 		msgRefused   = "a refused epoch is not above the high-water mark"
 		msgRevoked   = "revoked prefixes are prefixes"
@@ -863,6 +864,34 @@ func journalRuleCases() []ruleCase {
 			rebind(j)
 
 			return c.Update(ctx, j)
+		}},
+		{name: "journal epoch ApplyFailed and not sent", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].Stage, j.Spec.Epochs[0].NotSent = v1alpha1.ActivationStageApplyFailed, true
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal epoch Recovered and not sent", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].Stage, j.Spec.Epochs[0].NotSent = v1alpha1.ActivationStageRecovered, true
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal epoch Applied and not sent", want: msgNotSent, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].Stage, j.Spec.Epochs[0].NotSent = v1alpha1.ActivationStageApplied, true
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal epoch Committed and not sent", want: msgNotSent, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].NotSent = true
+
+			return c.Create(ctx, j)
 		}},
 	}
 }

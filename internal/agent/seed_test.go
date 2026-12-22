@@ -6,6 +6,7 @@ package agent
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -390,7 +391,9 @@ func TestApplySeedRestart(t *testing.T) {
 
 // TestApplySeedRecovery fails epochs before their Set, with recovery on.
 // The element still runs the recovery target, so recovery reads it, finds it
-// unchanged and records Recovered without sending the target. The epoch with
+// unchanged and records Recovered without sending the target, or, with
+// commit-confirmed, a cancel. Without an eligible target it records Recovered
+// and reads nothing, rather than Degraded NoEligibleRecovery. The epoch with
 // too many peers fails on the same path, but needs more required peers than
 // the schema allows, so TestTooManyPeers covers its reason instead.
 func TestApplySeedRecovery(t *testing.T) {
@@ -409,6 +412,9 @@ func TestApplySeedRecovery(t *testing.T) {
 				f := recoverElement(t, env, "unsent-"+tc.name)
 				epoch := failUnsent(t, env, f, tc.fail)
 				entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+				if !entry.NotSent {
+					t.Errorf("epoch %d = %+v, want it journaled as not sent", epoch, entry)
+				}
 				for _, want := range []string{tc.why, "so the agent sent nothing to the element"} {
 					if !strings.Contains(entry.Detail, want) {
 						t.Errorf("detail = %q, want %q", entry.Detail, want)
@@ -425,19 +431,34 @@ func TestApplySeedRecovery(t *testing.T) {
 		env.start(t)
 		f := recoverElement(t, env, "unsent-commit-confirmed")
 		epoch := failUnsent(t, env, f, sessionEndsBeforeSet)
-		f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
-		// Before the rollback deadline the agent cancels the commit, which
-		// the element never got: it answers that it holds none, and the read
-		// decides. Only the cancel follows epoch 1, and no config.
-		sets := f.target.SetRequests()
-		if len(sets) != 2 {
-			t.Fatalf("the target received %d Sets, want 2: epoch 1 and the cancel", len(sets))
+		if entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered); !entry.NotSent {
+			t.Errorf("epoch %d = %+v, want it journaled as not sent", epoch, entry)
 		}
-		cancel := sets[1]
-		if ext := cancel.GetExtension(); len(ext) != 1 || ext[0].GetCommit().GetCancel() == nil ||
-			len(cancel.GetReplace())+len(cancel.GetDelete())+len(cancel.GetUpdate()) != 0 {
-			t.Fatalf("Set 2 = %v, want a cancel and nothing else", cancel)
+		// The epoch sent no commit, so recovery cancels none: the read finds
+		// the element on the target, and nothing follows epoch 1.
+		wantSets(t, f, 1)
+	})
+	t.Run("no-eligible-target", func(t *testing.T) {
+		env := newRecoverEnv(t, false)
+		env.start(t)
+		f := recoverElement(t, env, "unsent-no-target")
+		epoch := failUnsentWith(t, env, f, sessionEndsBeforeSet, nil)
+		entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+		if !entry.NotSent {
+			t.Errorf("epoch %d = %+v, want it journaled as not sent", epoch, entry)
 		}
+		for _, want := range []string{"so the agent sent nothing to the element", "names no recovery target", "the agent sent element unsent-no-target nothing for it"} {
+			if !strings.Contains(entry.Detail, want) {
+				t.Errorf("detail = %q, want %q", entry.Detail, want)
+			}
+		}
+		d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered)
+		if i := slices.IndexFunc(d.Status.Epochs, func(e cometv1alpha1.EpochStatus) bool { return e.Epoch == epoch }); i < 0 || !d.Status.Epochs[i].NotSent {
+			t.Errorf("status.epochs = %+v, want epoch %d reported as not sent", d.Status.Epochs, epoch)
+		}
+		f.wantNotDegraded(t)
+		// Only epoch 1's Set: neither epoch 2 nor anything from recovery.
+		wantSets(t, f, 1)
 	})
 }
 
@@ -446,7 +467,20 @@ func TestApplySeedRecovery(t *testing.T) {
 // fail promotes with the function it is given, and returns the epoch.
 func failUnsent(t *testing.T, env *applyEnv, f *stagingFixture, fail func(*testing.T, *applyEnv, *stagingFixture, func() int64) int64) int64 {
 	t.Helper()
+
+	return failUnsentWith(t, env, f, fail, func(revA string) *cometv1alpha1.Recovery { return recoveryTo(revA) })
+}
+
+// failUnsentWith is failUnsent with the recovery that recovery returns for
+// epoch 1's revision, or none if recovery is nil.
+func failUnsentWith(t *testing.T, env *applyEnv, f *stagingFixture, fail func(*testing.T, *applyEnv, *stagingFixture, func() int64) int64,
+	recovery func(string) *cometv1alpha1.Recovery) int64 {
+	t.Helper()
 	revA, _ := commitFirst(t, env, f)
+	var r *cometv1alpha1.Recovery
+	if recovery != nil {
+		r = recovery(revA)
+	}
 	revB := f.applyRevision(t, 1500, bgpIntent(seededPeer)...)
 	// No state is reported for the peer: on a neighbor the recovery target
 	// does not configure, the fake's overlay would read as config.
@@ -455,7 +489,7 @@ func failUnsent(t *testing.T, env *applyEnv, f *stagingFixture, fail func(*testi
 	return fail(t, env, f, func() int64 {
 		epoch := f.deployment(t).Spec.ActivationEpoch + 1
 		release := f.release(t, fmt.Sprintf("%s-%d", f.key.Name, epoch), f.releaseTarget(t, revB))
-		f.promoteWith(t, revB, rendered, identity(release), healthSettings, recoveryTo(revA))
+		f.promoteWith(t, revB, rendered, identity(release), healthSettings, r)
 
 		return epoch
 	})
@@ -508,7 +542,7 @@ func TestTooManyPeersReported(t *testing.T) {
 	r.accept(t, r.deployment(t, 1, "release-1"))
 	why := tooManyPeers(maxEstablishedPeers+1, "leaf1", 1)
 	r.write(t, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
-		return applyFailed(j, 1, notSent(why, 1), now)
+		return notSentJournal(j, 1, notSent(why, 1), now)
 	})
 	wantEvents(t, r.events(),
 		"Normal EpochAccepted authorization release-1, epoch 1: ",

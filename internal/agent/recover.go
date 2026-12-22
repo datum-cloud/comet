@@ -172,6 +172,11 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 		// The element holds the target already: a read decides, and the
 		// outcome says why it would no longer be sent.
 		target, r.ineligible = r.target, why
+	} else if why != "" && entry.NotSent {
+		// The element never held the epoch, so it runs what it ran before:
+		// there is nothing to restore, and nothing is sent.
+		return a.settle(ctx, r, cometv1alpha1.ActivationStageRecovered,
+			fmt.Sprintf("%s. It has no eligible recovery target (%s), and the agent sent element %s nothing for it", entry.Detail, why, r.key.Name)), false
 	} else if why != "" {
 		// Nothing is sent, not even a cancel: the element's own rollback
 		// would restore the target.
@@ -217,12 +222,13 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 	if d != nil && d.Spec.Activation != nil {
 		timeout = seconds(d.Spec.Activation.ApplyTimeoutSeconds)
 	}
-	if platform.Spec.CommitConfirmed && !r.sent && a.config.clock.Now().Before(rollbackDeadline(entry, d, r.uid)) {
+	if platform.Spec.CommitConfirmed && !r.sent && !entry.NotSent && a.config.clock.Now().Before(rollbackDeadline(entry, d, r.uid)) {
 		// A pending commit makes the element refuse any other Set. Cancelling
 		// it restores the config the element ran before. Only an answer that
 		// the element holds no such commit shows that none is pending: it was
 		// never sent, or the element rolled it back. After the deadline the
 		// element has rolled back any commit it still held, and a read decides.
+		// An epoch journaled notSent sent no commit, so it has none to cancel.
 		if !a.cancelCommit(ctx, st.session, r, timeout) {
 			// Try again with backoff, on this session or the next, before
 			// anything else is sent.

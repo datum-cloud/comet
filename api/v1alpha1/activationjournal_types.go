@@ -160,6 +160,8 @@ type JournalCommit struct {
 }
 
 // JournalEpoch is one epoch's journal entry.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.notSent) || !self.notSent || self.stage in ['ApplyFailed', 'Recovered', 'Degraded']",message="only an epoch that failed before its Set is not sent"
 type JournalEpoch struct {
 	// +kubebuilder:validation:Minimum=1
 	Epoch int64 `json:"epoch"`
@@ -212,6 +214,15 @@ type JournalEpoch struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
 	Detail string `json:"detail,omitempty"`
+
+	// NotSent is true for an epoch that ended ApplyFailed before the agent
+	// sent its Set, so the element never held it. The agent sets it in the
+	// write that records ApplyFailed, and never before a Set: an epoch that
+	// reached its Set, or that an agent left Accepted, does not have it.
+	// Absent means the Set may have been sent, which is how an epoch
+	// journaled before this field existed reads.
+	// +optional
+	NotSent bool `json:"notSent,omitempty"`
 }
 
 // JournalRefusal is an epoch the agent refused for good.

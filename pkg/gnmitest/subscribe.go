@@ -216,7 +216,7 @@ func (srv *server) Subscribe(stream gpb.GNMI_SubscribeServer) error {
 			t.mu.Unlock()
 			return status.Error(codes.Unavailable, "the target ended the subscription")
 		}
-		if t.stalled {
+		if t.stalledLocked(sub) {
 			t.mu.Unlock()
 			continue
 		}

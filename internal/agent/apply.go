@@ -792,11 +792,17 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	limit := a.config.clock.NewTimer(limitIn)
 	limited := limit.C()
 	pastLimit := false
+	// A health subscription gets one apply timeout more, so a window does
+	// not wait for it without end when no commit-confirmed deadline ends
+	// the epoch, and a window that starts later gets one of its own.
+	healthIn := max(judgeBy.Add(seconds(settings.ApplyTimeoutSeconds)).Sub(a.config.clock.Now()), seconds(settings.ApplyTimeoutSeconds))
+	healthLimit := a.config.clock.NewTimer(healthIn)
+	healthLimited := healthLimit.C()
 	if a.config.opened != nil {
 		a.config.opened(key, act.Deployment.Spec.ActivationEpoch)
 	}
 	defer func() {
-		for _, t := range []clock.Timer{timer, retry, limit} {
+		for _, t := range []clock.Timer{timer, retry, limit, healthLimit} {
 			if t != nil {
 				t.Stop()
 			}
@@ -831,6 +837,12 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 		case <-limited:
 			limited = nil
 			pastLimit = true
+		case <-healthLimited:
+			healthLimited = nil
+			if !healthSynced {
+				return windowUnhealthy, fmt.Sprintf("the health subscription to element %s did not sync within %s after the Set of epoch %d, so the agent could not judge its health",
+					act.Deployment.Name, a.config.clock.Since(judgeBy.Add(-rollbackDuration(settings))).Round(time.Second), act.Deployment.Spec.ActivationEpoch)
+			}
 		case <-expired:
 			expired = nil
 			if pending, why := judge.verdict(); !pending && why == "" && configJudged && len(judge.awaited()) == 0 {

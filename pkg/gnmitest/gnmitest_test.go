@@ -590,6 +590,30 @@ func TestStalledSubscriptionDeliversNothingUntilReleased(t *testing.T) {
 	}
 }
 
+// TestStalledAtHoldsOnlyItsPath stalls the subscriptions to one path. Another
+// subscription syncs, and the stalled one only once it is released.
+func TestStalledAtHoldsOnlyItsPath(t *testing.T) {
+	f := start(t, Config{})
+	f.target.StallSubscriptionsAt("/interfaces/interface[name=port1]")
+	held := subscribe(t, f, descPath)
+	other := subscribe(t, f, "/system/config/hostname")
+	if got := nextValue(t, other); got != "router1" {
+		t.Fatalf("hostname = %v, want router1", got)
+	}
+	wantSync(t, other)
+	select {
+	case r := <-held:
+		t.Fatalf("stalled subscription delivered %v", r)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	f.target.ReleaseSubscriptions()
+	if got := nextValue(t, held); got != "a" {
+		t.Fatalf("description = %v, want a", got)
+	}
+	wantSync(t, held)
+}
+
 func TestEndedSubscriptionKeepsConnection(t *testing.T) {
 	f := start(t, Config{})
 	ch := subscribe(t, f, descPath)

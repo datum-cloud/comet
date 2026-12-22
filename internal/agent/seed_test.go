@@ -55,6 +55,8 @@ func TestApplySeed(t *testing.T) {
 		{"health-never-syncs", testSeedNeverSyncs},
 		{"health-subscription-ends", testSeedResubscribes},
 		{"session-ends-before-the-set", testSeedSessionEnds},
+		{"health-never-syncs-after-the-set", testHealthNeverSyncsAfterSet},
+		{"health-syncs-late-after-the-set", testHealthSyncsLate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, "seed-"+tc.name))
@@ -251,6 +253,54 @@ func testSeedResubscribes(t *testing.T, env *applyEnv, f *stagingFixture) {
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
 	env.clock.Step(time.Duration(settings.ApplyTimeoutSeconds) * time.Second)
 	f.waitHealthCheckFailed(t, epoch, fmt.Sprintf("required peer %s was Established before the Set of epoch %d", seededPeer, epoch))
+	wantSets(t, f, 1)
+}
+
+// stallHealthAfterSet releases the revision, without commit-confirmed, and
+// stalls the health subscription of its window, but not the one the agent
+// reads the peers on before the Set. It returns once the window has opened.
+func stallHealthAfterSet(t *testing.T, env *applyEnv, f *stagingFixture) int64 {
+	t.Helper()
+	revision, rendered := managedWith(t, f, 1500, seededPeer)
+	opened := make(chan struct{})
+	epoch := releaseHeld(t, f, f.key.Name, revision, rendered, healthSettings, func() {
+		f.target.StallSubscriptionsAt(peerState(seededPeer))
+		env.once(env.onOpened, f, func() { close(opened) })
+	})
+	select {
+	case <-opened:
+	case <-time.After(waitTimeout):
+		t.Fatal("no window opened after the Set")
+	}
+	// The owned config's subscription syncs, and the window compares it.
+	env.waitCompared(t, f, 1)
+
+	return epoch
+}
+
+// testHealthNeverSyncsAfterSet stalls the window's health subscription for
+// good. Once the stabilization window and two apply timeouts have passed
+// since the Set, the window fails, so the epoch does not stay Applied.
+func testHealthNeverSyncsAfterSet(t *testing.T, env *applyEnv, f *stagingFixture) {
+	defer f.target.ReleaseSubscriptions()
+	epoch := stallHealthAfterSet(t, env, f)
+	env.clock.Step((stabilization + 2*time.Duration(healthSettings.ApplyTimeoutSeconds) - 1) * time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	env.clock.Step(time.Second)
+	f.waitHealthCheckFailed(t, epoch, fmt.Sprintf("the health subscription to element %s did not sync within 2m0s after the Set of epoch %d", f.key.Name, epoch))
+	wantSets(t, f, 1)
+}
+
+// testHealthSyncsLate releases the window's health subscription just before
+// its bound. The window then runs, and the epoch commits.
+func testHealthSyncsLate(t *testing.T, env *applyEnv, f *stagingFixture) {
+	epoch := stallHealthAfterSet(t, env, f)
+	env.clock.Step((stabilization + 2*time.Duration(healthSettings.ApplyTimeoutSeconds) - 1) * time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	f.target.ReleaseSubscriptions()
+	env.waitWindow(t, f, epoch)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	wantSets(t, f, 1)
 }
 

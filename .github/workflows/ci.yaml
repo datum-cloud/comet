@@ -211,6 +211,10 @@ jobs:
           SYFT_CMD: ${{ steps.syft.outputs.cmd }}
         run: dirname "$SYFT_CMD" >> "$GITHUB_PATH"
 
+      # Lets the runner execute an arm64 image, which a snapshot build can leave
+      # as the only platform in the local Docker.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -237,6 +241,8 @@ jobs:
 
       - name: Check the images
         run: |
+          docker image ls
+          jq -r '.[] | select(.type | test("Docker")) | "\(.type) \(.name) \(.goos // "") \(.goarch // "")"' dist/artifacts.json
           for name in comet-controller comet-agent comet-galactic comet-inventory-fleet comet-provider-reference; do
             ref="ghcr.io/datum-cloud/${name}"
             id="$(docker image ls --format '{{.Repository}}:{{.Tag}}' "$ref" | head -n1)"
@@ -245,7 +251,7 @@ jobs:
             case "$user" in
               ''|0|root|0:*|root:*) echo "::error::${name} runs as root (user '${user}')"; exit 1 ;;
             esac
-            docker run --rm "$id" --version
+            platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$id")"
+            echo "${name}: ${id} ${platform}"
+            docker run --rm --platform "$platform" "$id" --version
           done
-          echo "Image platforms:"
-          jq -r '.[] | select(.type == "Docker Manifest" or .type == "Docker Image V2") | "\(.name) \(.goos // "") \(.goarch // "")"' dist/artifacts.json

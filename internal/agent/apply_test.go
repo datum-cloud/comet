@@ -52,6 +52,42 @@ type applyEnv struct {
 	// unjudged counts each element's comparisons that could not judge the
 	// owned config.
 	unjudged map[types.NamespacedName]int
+	// cleanlyJudged counts each element's comparisons that judged the owned
+	// config.
+	cleanlyJudged map[types.NamespacedName]int
+	// onLost runs once, when the element's window next ends lost, and
+	// onOpened when one next opens.
+	onLost, onOpened map[types.NamespacedName]func()
+}
+
+// once sets a hook that runs once, on the element's next event.
+func (e *applyEnv) once(hooks map[types.NamespacedName]func(), f *stagingFixture, hook func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	hooks[f.key] = hook
+}
+
+// fire runs and clears the element's hook, if one is set.
+func (e *applyEnv) fire(hooks map[types.NamespacedName]func(), key types.NamespacedName) {
+	e.mu.Lock()
+	hook := hooks[key]
+	delete(hooks, key)
+	e.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+// waitCompared waits until a window has judged the owned config n times in
+// all.
+func (e *applyEnv) waitCompared(t *testing.T, f *stagingFixture, n int) {
+	t.Helper()
+	until(t, fmt.Sprintf("%d comparisons judged the owned config", n), func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+
+		return e.cleanlyJudged[f.key] >= n
+	})
 }
 
 // waitUnjudged waits until a window has failed to judge the owned config n
@@ -138,6 +174,10 @@ func newApplyEnvWith(t *testing.T, commitConfirmed bool) *applyEnv {
 		held:       map[types.NamespacedName]chan struct{}{},
 		finished:   map[types.NamespacedName]chan int64{},
 		unjudged:   map[types.NamespacedName]int{},
+
+		cleanlyJudged: map[types.NamespacedName]int{},
+		onLost:        map[types.NamespacedName]func(){},
+		onOpened:      map[types.NamespacedName]func(){},
 	}
 	e.targetConfig = func(c *gnmitest.Config) {
 		// Neighbors are keyed by address, so their state is reported per leaf.
@@ -179,12 +219,16 @@ func (e *applyEnv) start(t *testing.T) (stop func()) {
 			e.judged[key] = append(e.judged[key], judgedLeaf(watchKey(l.Path), value))
 		},
 		compared: func(key types.NamespacedName, judged bool) {
-			if !judged {
-				e.mu.Lock()
-				defer e.mu.Unlock()
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if judged {
+				e.cleanlyJudged[key]++
+			} else {
 				e.unjudged[key]++
 			}
 		},
+		lost:   func(key types.NamespacedName, _ int64) { e.fire(e.onLost, key) },
+		opened: func(key types.NamespacedName, _ int64) { e.fire(e.onOpened, key) },
 		finished: func(key types.NamespacedName, epoch int64) {
 			e.mu.Lock()
 			ch := e.held[key]
@@ -410,6 +454,8 @@ func TestApply(t *testing.T) {
 		{"connection-dropped-after-set", testApplyDropped},
 		{"next-epoch-while-finishing", testApplyNextWhileFinishing},
 		{"drift-not-judged", testApplyDriftNotJudged},
+		{"drift-judged-late", testApplyDriftJudgedLate},
+		{"window-after-bound", testApplyWindowAfterBound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, tc.name))
@@ -504,6 +550,87 @@ func testApplyOwnedChange(t *testing.T, env *applyEnv, f *stagingFixture) {
 	wantSets(t, f, 1)
 }
 
+// providerDown makes the provider refuse every Compile and Normalize until
+// the returned function or the end of the test.
+func (e *applyEnv) providerDown(t *testing.T) (up func()) {
+	t.Helper()
+	unavailable := status.Error(codes.Unavailable, "the provider is down")
+	e.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+		return nil, unavailable
+	})
+	e.provider.onNormalize(func(context.Context, *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
+		return nil, unavailable
+	})
+	up = func() {
+		e.provider.onCompile(nil)
+		e.provider.onNormalize(nil)
+	}
+	t.Cleanup(up)
+
+	return up
+}
+
+// testApplyDriftJudgedLate changes the owned config and back while the
+// provider does not answer. The provider answers again inside the bound, the
+// comparison finds no change, and the epoch commits.
+func testApplyDriftJudgedLate(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500)
+	epoch := f.releaseWith(t, "drift-judged-late", revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	up := env.providerDown(t)
+	mtu := "/interfaces/interface[name=eth1]/config/mtu"
+	f.changeOutOfBand(t, mtu, "9000")
+	env.waitUnjudged(t, f, 1)
+	f.changeOutOfBand(t, mtu, "1500")
+	env.waitUnjudged(t, f, 2)
+
+	up()
+	judged := 0
+	env.mu.Lock()
+	judged = env.cleanlyJudged[f.key]
+	env.mu.Unlock()
+	// The retry, at most a few seconds on, now judges the config.
+	env.clock.Step(30 * time.Second)
+	env.waitCompared(t, f, judged+1)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	env.clock.Step(30 * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	wantSets(t, f, 1)
+}
+
+// testApplyWindowAfterBound ends the window on a dropped connection, and
+// moves the clock past the bound before the next window starts. The new
+// window has not synced when the clock moves again, and gets its own time to
+// sync and compare: it finds no change, and the epoch commits.
+func testApplyWindowAfterBound(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500)
+	epoch := f.releaseWith(t, "window-after-bound", revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	opened := make(chan struct{})
+	env.once(env.onLost, f, func() {
+		// The lost window's timers have stopped, so the step ends none. The
+		// next window does not sync until the test lets it.
+		f.target.StallSubscriptions()
+		env.clock.Step(95 * time.Second)
+		env.once(env.onOpened, f, func() { close(opened) })
+	})
+
+	f.target.DropConnections()
+	select {
+	case <-opened:
+	case <-time.After(waitTimeout):
+		t.Fatal("no window opened after the dropped connection")
+	}
+	// The window has not synced: its time to do so has not passed.
+	env.clock.Step(time.Second)
+	f.target.ReleaseSubscriptions()
+	env.waitWindow(t, f, epoch)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	wantSets(t, f, 1)
+}
+
 // testApplyDriftNotJudged changes the owned config while the provider does
 // not answer. The window cannot end healthy, and once the stabilization
 // window and one apply timeout have passed since the Set it fails.
@@ -511,17 +638,7 @@ func testApplyDriftNotJudged(t *testing.T, env *applyEnv, f *stagingFixture) {
 	revision, rendered := managedWith(t, f, 1500)
 	epoch := f.releaseWith(t, "drift-not-judged", revision, rendered, healthSettings)
 	env.waitWindow(t, f, epoch)
-	unavailable := status.Error(codes.Unavailable, "the provider is down")
-	env.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
-		return nil, unavailable
-	})
-	env.provider.onNormalize(func(context.Context, *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
-		return nil, unavailable
-	})
-	t.Cleanup(func() {
-		env.provider.onCompile(nil)
-		env.provider.onNormalize(nil)
-	})
+	env.providerDown(t)
 	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
 	env.waitUnjudged(t, f, 1)
 

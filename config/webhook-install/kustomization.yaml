@@ -1,0 +1,20 @@
+# The ValidatingWebhookConfiguration, in a directory of its own. Apply it once
+# a comet-controller replica is ready: until then it refuses every write to a
+# comet object. Delete it before the controller and the namespace on uninstall.
+# cert-manager injects the CA of the serving certificate in ../base.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: comet-system
+resources:
+- ../webhook/manifests.yaml
+patches:
+- target:
+    kind: ValidatingWebhookConfiguration
+    name: comet
+  patch: |-
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingWebhookConfiguration
+    metadata:
+      name: comet
+      annotations:
+        cert-manager.io/inject-ca-from: comet-system/webhook-server-cert

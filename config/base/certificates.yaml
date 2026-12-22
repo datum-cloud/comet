@@ -1,0 +1,70 @@
+# One issuer in the installation namespace signs every certificate comet
+# uses between its own components: the webhook's serving certificate, the
+# agent's client certificate for providers and each provider's serving
+# certificate. cert-manager must be installed in the cluster.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: comet-selfsigned
+  namespace: comet-system
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: comet-ca
+  namespace: comet-system
+spec:
+  isCA: true
+  commonName: comet-ca
+  secretName: comet-ca
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: comet-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: comet-ca
+  namespace: comet-system
+spec:
+  ca:
+    secretName: comet-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: webhook-server-cert
+  namespace: comet-system
+spec:
+  secretName: webhook-server-cert
+  dnsNames:
+  - webhook-service.comet-system.svc
+  - webhook-service.comet-system.svc.cluster.local
+  usages:
+  - server auth
+  - digital signature
+  - key encipherment
+  issuerRef:
+    name: comet-ca
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: comet-agent-provider-client
+  namespace: comet-system
+spec:
+  secretName: comet-agent-provider-client
+  commonName: comet-agent
+  usages:
+  - client auth
+  - digital signature
+  - key encipherment
+  issuerRef:
+    name: comet-ca
+    kind: Issuer

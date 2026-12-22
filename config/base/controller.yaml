@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: comet-controller
+  namespace: comet-system
+  labels: &labels
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: comet
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: comet-controller
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: *labels
+      containers:
+      - name: controller
+        image: ghcr.io/datum-cloud/comet-controller
+        args:
+        - --leader-elect
+        - --metrics-bind-address=:8080
+        - --health-probe-bind-address=:8081
+        - --installation-namespace=comet-system
+        # The username behind each managed-by label value. deployment-repo is
+        # Flux's kustomize-controller by default; an installer whose deployment
+        # repo applies as another identity replaces it.
+        - --writer-identity=deployment-repo=system:serviceaccount:flux-system:kustomize-controller
+        - --writer-identity=comet-controller=system:serviceaccount:comet-system:comet-controller
+        - --writer-identity=comet-agent=system:serviceaccount:comet-system:comet-agent
+        ports:
+        - {name: webhook, containerPort: 9443}
+        - {name: metrics, containerPort: 8080}
+        - {name: health, containerPort: 8081}
+        livenessProbe:
+          httpGet: {path: /healthz, port: health}
+        readinessProbe:
+          httpGet: {path: /readyz, port: health}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: webhook-cert
+          mountPath: /tmp/k8s-webhook-server/serving-certs
+          readOnly: true
+      volumes:
+      - name: webhook-cert
+        secret:
+          secretName: webhook-server-cert
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: comet-controller
+  namespace: comet-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: comet
+      app.kubernetes.io/component: controller
+      app.kubernetes.io/part-of: comet
+---
+# Every write to a comet object needs a controller replica, because the
+# webhooks fail closed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook-service
+  namespace: comet-system
+spec:
+  selector:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: comet
+  ports:
+  - name: webhook
+    port: 443
+    targetPort: webhook

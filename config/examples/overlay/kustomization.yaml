@@ -1,0 +1,32 @@
+# An example installation: one site, one management prefix and one provider.
+# The documentation prefix 192.0.2.0/24 stands for the installer's own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+- ../../provider
+configMapGenerator:
+- name: comet-install
+  namespace: comet-system
+  behavior: merge
+  literals:
+  - site=example-site
+- name: comet-provider-values
+  namespace: comet-system
+  behavior: merge
+  literals:
+  - name=reference
+patches:
+- target:
+    kind: NetworkPolicy
+    name: comet-agent-elements-egress
+  patch: |-
+    - op: add
+      path: /spec/egress
+      value:
+      - to:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+        ports:
+        - protocol: TCP
+          port: 9339

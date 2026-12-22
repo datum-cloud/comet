@@ -74,3 +74,21 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+
+  # The Kustomize bundle, with its image references set to this tag. It runs
+  # after the release job, which checks that the tag is on main.
+  bundle:
+    name: Kustomize bundle
+    needs: release
+    permissions:
+      contents: read
+      packages: write # push the OCI artifact to ghcr.io
+      id-token: write
+    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
+    with:
+      bundle-name: ghcr.io/datum-cloud/comet-kustomize
+      bundle-path: config
+      images: |
+        - { path: config/base, name: ghcr.io/datum-cloud/comet-controller }
+        - { path: config/base, name: ghcr.io/datum-cloud/comet-agent }
+        - { path: config/provider, name: ghcr.io/datum-cloud/comet-provider-reference }

@@ -1,0 +1,56 @@
+# Each component is bound to its generated roles. The agent's Role, which is
+# the only grant on Secrets, is bound by a RoleBinding in the installation
+# namespace, so it reads Secrets there and nowhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: comet-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: comet-controller
+subjects:
+- kind: ServiceAccount
+  name: comet-controller
+  namespace: comet-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: comet-controller
+  namespace: comet-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: comet-controller
+subjects:
+- kind: ServiceAccount
+  name: comet-controller
+  namespace: comet-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: comet-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: comet-agent
+subjects:
+- kind: ServiceAccount
+  name: comet-agent
+  namespace: comet-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: comet-agent
+  namespace: comet-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: comet-agent
+subjects:
+- kind: ServiceAccount
+  name: comet-agent
+  namespace: comet-system

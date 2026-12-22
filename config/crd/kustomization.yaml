@@ -1,0 +1,23 @@
+# The generated CRDs, listed by hand because kustomize does not glob. internal/bundle checks that every file in bases is listed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- bases/comet.datumapis.com_activationjournals.yaml
+- bases/comet.datumapis.com_bgpinstances.yaml
+- bases/comet.datumapis.com_bgpneighbors.yaml
+- bases/comet.datumapis.com_bgpnetworks.yaml
+- bases/comet.datumapis.com_bgppeergroups.yaml
+- bases/comet.datumapis.com_communitysets.yaml
+- bases/comet.datumapis.com_configdeployments.yaml
+- bases/comet.datumapis.com_configrevisions.yaml
+- bases/comet.datumapis.com_enrollments.yaml
+- bases/comet.datumapis.com_interfaces.yaml
+- bases/comet.datumapis.com_networkelementbindings.yaml
+- bases/comet.datumapis.com_networkelements.yaml
+- bases/comet.datumapis.com_platforms.yaml
+- bases/comet.datumapis.com_policydefinitions.yaml
+- bases/comet.datumapis.com_prefixsets.yaml
+- bases/comet.datumapis.com_releaseauthorizations.yaml
+- bases/comet.datumapis.com_rolloutpolicies.yaml
+- bases/comet.datumapis.com_staticroutes.yaml
+- bases/comet.datumapis.com_vlans.yaml

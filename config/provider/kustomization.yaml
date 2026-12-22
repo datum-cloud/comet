@@ -1,0 +1,58 @@
+# The template for one platform provider. Replace the name in
+# comet-provider-values with the provider's name, which is the DNS label the
+# agent connects to, and set the image. See ../examples/overlay.
+# PROVIDER below stands for that name.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- deployment.yaml
+- service.yaml
+- certificate.yaml
+- networkpolicy.yaml
+configMapGenerator:
+- name: comet-provider-values
+  namespace: comet-system
+  literals:
+  - name=PROVIDER
+  options:
+    disableNameSuffixHash: true
+images:
+- name: ghcr.io/datum-cloud/comet-provider-reference
+  newName: ghcr.io/datum-cloud/comet-provider-reference
+  newTag: latest
+replacements:
+- source: {kind: ConfigMap, name: comet-provider-values, fieldPath: data.name}
+  targets:
+  - select: {kind: Service}
+    fieldPaths:
+    - metadata.name
+    - metadata.labels.[comet.datumapis.com/provider]
+  - select: {kind: Deployment}
+    fieldPaths:
+    - metadata.labels.[comet.datumapis.com/provider]
+    - spec.selector.matchLabels.[comet.datumapis.com/provider]
+    - spec.template.metadata.labels.[comet.datumapis.com/provider]
+  - select: {kind: Deployment}
+    fieldPaths:
+    - metadata.name
+    - spec.template.spec.volumes.[name=tls].secret.secretName
+    options: {delimiter: "-", index: 2}
+  - select: {kind: Certificate}
+    fieldPaths:
+    - metadata.name
+    - spec.secretName
+    options: {delimiter: "-", index: 2}
+  - select: {kind: Certificate}
+    fieldPaths:
+    - spec.dnsNames.0
+    options: {delimiter: ".", index: 0}
+  - select: {kind: NetworkPolicy}
+    fieldPaths:
+    - metadata.name
+    options: {delimiter: "-", index: 2}
+  - select: {kind: NetworkPolicy}
+    fieldPaths:
+    - spec.podSelector.matchLabels.[comet.datumapis.com/provider]
+  - select: {kind: Service}
+    fieldPaths:
+    - spec.selector.[comet.datumapis.com/provider]

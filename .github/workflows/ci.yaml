@@ -156,6 +156,37 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} go build ./cmd/...
           done
 
+  bundle:
+    name: Kustomize bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fluxcd/flux2/action@efb8df68d7ecc2ad693d86f8472d27f6b65236ac # v2.10.2
+
+      # Flux builds with no load restriction, so a directory may name files in
+      # its siblings. The runner image ships kustomize.
+      - name: Build every directory of the bundle
+        run: |
+          kustomize version
+          status=0
+          while IFS= read -r file; do
+            dir=$(dirname "$file")
+            echo "Building ${dir}"
+            kustomize build --load-restrictor LoadRestrictionsNone "$dir" > /dev/null || status=1
+          done < <(find config -name kustomization.yaml | sort)
+          exit "$status"
+
+      # The same packaging the release publishes, written to a file instead
+      # of pushed.
+      - name: Package the bundle without publishing it
+        run: |
+          flux build artifact --path config --output "${RUNNER_TEMP}/comet-kustomize.tgz"
+          tar -tzf "${RUNNER_TEMP}/comet-kustomize.tgz" | sort
+
   notice:
     name: NOTICE
     runs-on: ubuntu-latest

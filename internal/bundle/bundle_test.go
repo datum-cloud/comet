@@ -15,6 +15,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
@@ -328,25 +329,12 @@ func TestCertificatesUseTheInstallationIssuer(t *testing.T) {
 			issuers[u.GetNamespace()+"/"+u.GetName()] = true
 		}
 		for _, u := range b.of("Certificate") {
-			name, _, _ := nestedString(u.Object, "spec", "issuerRef", "name")
+			name, _, _ := unstructured.NestedString(u.Object, "spec", "issuerRef", "name")
 			if !issuers[u.GetNamespace()+"/"+name] {
 				t.Errorf("%s: certificate %s names issuer %q, which the bundle does not install", dir, u.GetName(), name)
 			}
 		}
 	}
-}
-
-func nestedString(obj map[string]any, fields ...string) (string, bool, error) {
-	var cur any = obj
-	for _, f := range fields {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return "", false, nil
-		}
-		cur = m[f]
-	}
-	s, ok := cur.(string)
-	return s, ok, nil
 }
 
 // The five component images the release builds.

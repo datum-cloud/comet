@@ -173,7 +173,11 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		activation.applier = a
 		// Only an agent that applies can commit, so only it watches what it
 		// committed.
-		activation.committed = newCommittedWatches(activation.apply.clock, activation.apply.observed)
+		committed, err := newCommittedWatches(*activation.apply)
+		if err != nil {
+			return err
+		}
+		activation.committed = committed
 		if err := mgr.Add(activation.committed); err != nil {
 			return fmt.Errorf("add the committed watches: %w", err)
 		}

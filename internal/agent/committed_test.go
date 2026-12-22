@@ -69,6 +69,68 @@ func waitUnhealthy(t *testing.T, f *stagingFixture, text string) {
 	}
 }
 
+// wantReadyFor checks, for a while, that the deployment's Ready condition
+// keeps status and reason.
+func wantReadyFor(t *testing.T, f *stagingFixture, status metav1.ConditionStatus, reason string) {
+	t.Helper()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+		if c == nil || c.Status != status || c.Reason != reason {
+			t.Fatalf("Ready = %+v, want %s %s", c, status, reason)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// waitHoldDown waits until a hold-down of the element's committed epoch
+// starts that the test has not waited for yet.
+func (e *applyEnv) waitHoldDown(t *testing.T, f *stagingFixture) {
+	t.Helper()
+	until(t, "a hold-down starts", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.holdDowns[f.key] <= e.seenHoldDowns[f.key] {
+			return false
+		}
+		e.seenHoldDowns[f.key] = e.holdDowns[f.key]
+
+		return true
+	})
+}
+
+// waitJudging waits until the deployment reports SubscriptionPending with a
+// message that names the element, the failure in why, and the time the
+// hold-down that has just started ends: one hold-down from now on the fake
+// clock.
+func (e *applyEnv) waitJudging(t *testing.T, f *stagingFixture, why string) {
+	t.Helper()
+	end := e.clock.Now().Add(defaultHoldDown).UTC().Format(time.RFC3339)
+	want := "the agent is judging the health of committed epoch 1 on element " + f.key.Name + ": " + why +
+		"; it reports Unhealthy at " + end + " unless health holds again"
+	until(t, "Ready says the agent is judging", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == cometv1alpha1.DeploymentReasonSubscriptionPending && c.Message == want
+	})
+}
+
+// waitHeldUnhealthy waits until a hold-down starts, steps the fake clock
+// through it and waits until the deployment reports Unhealthy with text.
+func (e *applyEnv) waitHeldUnhealthy(t *testing.T, f *stagingFixture, text string) {
+	t.Helper()
+	e.waitHoldDown(t, f)
+	e.clock.Step(defaultHoldDown)
+	waitUnhealthy(t, f, text)
+}
+
+// waitJudgedMore waits until the element's judges have taken more than n
+// health leaves, and so have judged the next one.
+func (e *applyEnv) waitJudgedMore(t *testing.T, f *stagingFixture, n int) {
+	t.Helper()
+	until(t, "the judge takes the next leaf", func() bool { return e.judgedCount(f) > n })
+}
+
 // removeOutOfBand deletes a leaf on the element as something other than the
 // agent would.
 func (f *stagingFixture) removeOutOfBand(t *testing.T, path string) {
@@ -96,6 +158,9 @@ func TestCommittedHealth(t *testing.T) {
 		run  func(*testing.T, *applyEnv, *stagingFixture)
 	}{
 		{"neighbor-drops-and-returns", testCommittedNeighborDrops},
+		{"hold-down", testCommittedHoldDown},
+		{"failure-changes-during-hold-down", testCommittedHoldDownChanges},
+		{"session-lost-during-hold-down", testCommittedHoldDownLost},
 		{"neighbor-entry-deleted", testCommittedEntryDeleted},
 		{"subscription-and-session-lost", testCommittedLost},
 		{"subscription-ends", testCommittedSubscriptionEnds},
@@ -115,7 +180,7 @@ func testCommittedNeighborDrops(t *testing.T, env *applyEnv, f *stagingFixture) 
 	// Past the window, the neighbor drops.
 	env.clock.Step(time.Hour)
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
-	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	env.waitHeldUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	// The epoch stays committed, and nothing recovers it.
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
@@ -127,6 +192,105 @@ func testCommittedNeighborDrops(t *testing.T, env *applyEnv, f *stagingFixture) 
 
 	// A neighbor missing from operational state is not up either.
 	f.removeOutOfBand(t, peerState(committedPeer))
+	env.waitHeldUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	wantSets(t, f, 1)
+}
+
+// testCommittedHoldDown drops the neighbor twice after the commit. A flap
+// shorter than the hold-down reports nothing, and Ready keeps saying
+// Committed. A failure that lasts is Unhealthy once the hold-down ends, and
+// not before.
+func testCommittedHoldDown(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	env.clock.Step(defaultHoldDown - time.Second)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	judged := env.judgedCount(f)
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	env.waitJudgedMore(t, f, judged)
+	// Past where the hold-down would have ended, nothing is reported.
+	env.clock.Step(defaultHoldDown)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+
+	// The neighbor drops again and stays down.
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	env.clock.Step(defaultHoldDown - time.Second)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	env.clock.Step(time.Second)
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	wantSets(t, f, 1)
+}
+
+// testCommittedHoldDownChanges commits with two required peers, both
+// Established in the window. A second peer going down during a hold-down
+// keeps its end. Once Unhealthy is written, a change in what fails is written
+// at once.
+func testCommittedHoldDownChanges(t *testing.T, env *applyEnv, f *stagingFixture) {
+	peers := []string{committedPeer, laterPeer}
+	revision, rendered := managedWith(t, f, 1500, peers...)
+	settings := healthSettings
+	settings.RequiredPeers = peers
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, settings)
+	env.waitWindow(t, f, epoch)
+	for _, p := range peers {
+		f.setLeaf(t, peerState(p), "ESTABLISHED")
+		env.waitJudged(t, f, peerState(p), "ESTABLISHED")
+	}
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	env.clock.Step(defaultHoldDown - 10*time.Second)
+	judged := env.judgedCount(f)
+	f.setLeaf(t, peerState(laterPeer), "ACTIVE")
+	env.waitJudgedMore(t, f, judged)
+	env.clock.Step(10*time.Second - time.Second)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	env.clock.Step(time.Second)
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+
+	// The first peer returns and the second is still down: no clock step.
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	until(t, "Unhealthy names the second peer", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Reason == cometv1alpha1.DeploymentReasonUnhealthy && strings.Contains(c.Message, "required peer "+laterPeer+" is not Established")
+	})
+	env.mu.Lock()
+	started, seen := env.holdDowns[f.key], env.seenHoldDowns[f.key]
+	env.mu.Unlock()
+	if started != seen {
+		t.Errorf("%d hold-downs started after Unhealthy, want none", started-seen)
+	}
+	wantSets(t, f, 1)
+}
+
+// testCommittedHoldDownLost loses the session during a hold-down. The
+// hold-down ends with it, and the next session's subscription, which has not
+// synced, says SubscriptionPending however long the neighbor stays down.
+// Once it syncs, a full hold-down of its own runs before Unhealthy.
+func testCommittedHoldDownLost(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	f.target.StallSubscriptions()
+	f.target.DropConnections()
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending)
+	env.clock.Step(2 * defaultHoldDown)
+	wantReadyFor(t, f, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending)
+
+	f.target.ReleaseSubscriptions()
+	env.waitHoldDown(t, f)
+	env.waitJudging(t, f, "required peer "+committedPeer+" is not Established")
+	env.clock.Step(defaultHoldDown - time.Second)
+	wantNotUnhealthy(t, f)
+	env.clock.Step(time.Second)
 	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	wantSets(t, f, 1)
 }
@@ -144,7 +308,7 @@ func testCommittedEntryDeleted(t *testing.T, env *applyEnv, f *stagingFixture) {
 	if err := f.target.DeleteSubtreeOutOfBand(gnmitest.MustParsePath(neighborEntry(committedPeer))); err != nil {
 		t.Fatal(err)
 	}
-	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	env.waitHeldUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	wantSets(t, f, 1)
@@ -178,7 +342,7 @@ func testCommittedSubscriptionEnds(t *testing.T, env *applyEnv, f *stagingFixtur
 	connections := f.target.Connections()
 
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
-	waitUnhealthy(t, f, committedPeer)
+	env.waitHeldUnhealthy(t, f, committedPeer)
 	f.target.EndSubscriptions()
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionFailed)
 	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
@@ -227,7 +391,7 @@ func testCommittedDrift(t *testing.T, env *applyEnv, f *stagingFixture) {
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	// The watch still judges the neighbor.
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
-	waitUnhealthy(t, f, committedPeer)
+	env.waitHeldUnhealthy(t, f, committedPeer)
 	wantSets(t, f, 1)
 }
 
@@ -272,7 +436,7 @@ func TestCommittedHealthRestart(t *testing.T) {
 	wantNotUnhealthy(t, f)
 	// The journal's peer is required.
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
-	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	env.waitHeldUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	stop()
@@ -287,13 +451,67 @@ func TestCommittedHealthRestart(t *testing.T) {
 	// next restart.
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
 	env.start(t)
-	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	env.waitHeldUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	d := f.deployment(t)
 	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionReady); strings.Contains(c.Message, laterPeer) {
 		t.Errorf("Ready message = %q, want only %s required", c.Message, committedPeer)
 	}
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	wantSets(t, f, 1)
+}
+
+// TestCommittedHoldDownRestart restarts the agent halfway through a
+// hold-down. The new agent neither loses the failure nor reports it early:
+// it starts a full hold-down from the first verdict it judges.
+func TestCommittedHoldDownRestart(t *testing.T) {
+	env := newApplyEnv(t)
+	stop := env.start(t)
+	f := activationElement(t, env.stagingEnv, "committed-hold-down-restart")
+	commitWithPeers(t, env, f, committedPeer)
+
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	env.clock.Step(defaultHoldDown / 2)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	stop()
+
+	env.start(t)
+	env.waitHoldDown(t, f)
+	env.waitJudging(t, f, "required peer "+committedPeer+" is not Established")
+	// The first agent's hold-down would have ended here.
+	env.clock.Step(defaultHoldDown / 2)
+	wantNotUnhealthy(t, f)
+	env.clock.Step(defaultHoldDown/2 - time.Second)
+	wantNotUnhealthy(t, f)
+	env.clock.Step(time.Second)
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	wantSets(t, f, 1)
+}
+
+// TestCommittedHoldDownSetting checks the applier's hold-down setting: zero
+// is the default, a positive value is kept, and a negative one is refused.
+func TestCommittedHoldDownSetting(t *testing.T) {
+	for _, tc := range []struct {
+		set, want time.Duration
+		refused   bool
+	}{
+		{set: 0, want: defaultHoldDown},
+		{set: 5 * time.Second, want: 5 * time.Second},
+		{set: -time.Second, refused: true},
+	} {
+		c, err := newCommittedWatches(applyConfig{holdDown: tc.set})
+		switch {
+		case tc.refused && err == nil:
+			t.Errorf("hold-down %s: no error, want it refused", tc.set)
+		case !tc.refused && err != nil:
+			t.Errorf("hold-down %s: %v", tc.set, err)
+		case !tc.refused && c.holdDown != tc.want:
+			t.Errorf("hold-down %s: got %s, want %s", tc.set, c.holdDown, tc.want)
+		}
+	}
+	if defaultHoldDown != 30*time.Second {
+		t.Errorf("default hold-down = %s, want the documented 30s", defaultHoldDown)
+	}
 }
 
 func TestCommittedEpoch(t *testing.T) {

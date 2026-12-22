@@ -97,6 +97,25 @@ func TestReleaseEvents(t *testing.T) {
 			release(failed, both(domain(cometv1alpha1.DomainPhaseStopped, "element-2"), ended(cometv1alpha1.ReleaseReasonRepairFailed, false))),
 			[]string{eventDomainStopped, eventReleaseFailed},
 		},
+		"repair stopped by another domain": {
+			release(started, domain(cometv1alpha1.DomainPhaseInProgress, "")),
+			release(failed, both(domain(cometv1alpha1.DomainPhaseStopped, ""), ended(cometv1alpha1.ReleaseReasonRepairFailed, false))),
+			[]string{eventDomainStopped, eventReleaseFailed},
+		},
+		"site backfilled": {
+			release(started, domain(cometv1alpha1.DomainPhaseInProgress, "element-2")),
+			release(started, both(domain(cometv1alpha1.DomainPhaseInProgress, "element-2"), func(s *cometv1alpha1.ReleaseAuthorizationStatus) { s.Domains[0].Site = "site-a" })),
+			nil,
+		},
+		"same name at another site": {
+			release(started, both(domain(cometv1alpha1.DomainPhaseInProgress, ""), func(s *cometv1alpha1.ReleaseAuthorizationStatus) { s.Domains[0].Site = "site-a" })),
+			release(started, func(s *cometv1alpha1.ReleaseAuthorizationStatus) {
+				s.Domains[0].Site = "site-a"
+				s.Domains[0].Phase = cometv1alpha1.DomainPhaseInProgress
+				s.Domains = append(s.Domains, cometv1alpha1.DomainStatus{Name: "rack-1", Site: "site-b", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-3"}})
+			}),
+			nil,
+		},
 		"split repaired": {
 			release(failed, splitCondition(metav1.ConditionTrue, cometv1alpha1.ReleaseReasonDomainSplit)),
 			release(failed, both(splitCondition(metav1.ConditionFalse, cometv1alpha1.ReleaseReasonRepaired), ended(cometv1alpha1.ReleaseReasonDomainSplit, true))),
@@ -115,7 +134,10 @@ func TestReleaseEvents(t *testing.T) {
 				if !strings.HasPrefix(e.note, "Release release-1 (sequence 4): ") {
 					t.Errorf("note %q does not name the authorization", e.note)
 				}
-				if e.reason == eventDomainStopped && !strings.Contains(e.note, " at element-2,") {
+				if e.reason == eventDomainStopped && name == "repair stopped" && !strings.Contains(e.note, " at element-2,") {
+					t.Errorf("note %q does not name the member", e.note)
+				}
+				if e.reason == eventDomainStopped && name != "repair stopped" && !strings.Contains(e.note, "another domain failed") {
 					t.Errorf("note %q does not name the member", e.note)
 				}
 				if name == "split repaired" && !strings.Contains(e.note, "split left behind") {

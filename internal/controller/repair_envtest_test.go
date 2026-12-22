@@ -31,6 +31,7 @@ func TestRepairs(t *testing.T) {
 		"refused":                       testRepairRefused,
 		"one of two left behind":        testRepairOneOfTwo,
 		"degraded reactivates":          testRepairDegraded,
+		"disruptive, no domain named":   testRepairDisruptive,
 		"after a failed withdrawal":     testRepairAfterWithdrawal,
 		"committed at managedFromEpoch": testRepairManagedFrom,
 		"target not ready, unreachable": func(t *testing.T, f *fixture) {
@@ -162,8 +163,14 @@ func (f *fixture) journalFrom(t *testing.T, element string, mutate func(*cometv1
 // candidate, and has the agent stage it.
 func (f *fixture) stageRepair(t *testing.T, element, revision string) {
 	t.Helper()
+	f.stageRepairAs(t, element, revision, cometv1alpha1.ChangeClassNonDisruptive)
+}
+
+// stageRepairAs stages the repair's revision with a change of the class.
+func (f *fixture) stageRepairAs(t *testing.T, element, revision string, class cometv1alpha1.ChangeClass) {
+	t.Helper()
 	f.waitDeploymentOf(t, element, "candidate "+revision, func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) == revision })
-	f.stageOn(t, element, revision, cometv1alpha1.ChangeClassNonDisruptive)
+	f.stageOn(t, element, revision, class)
 }
 
 // waitVerified waits until the failed release has recoveryVerified.
@@ -426,6 +433,21 @@ func testRepairDegraded(t *testing.T, f *fixture) {
 		t.Errorf("spec = %+v, want %s again under the repair", d.Spec, previous["element-2"])
 	}
 	f.wantEpoch(t, "element-1", 3)
+	f.report(t, "element-2", applied)
+	f.waitRelease(t, repair, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	f.waitVerified(t, r)
+}
+
+// testRepairDisruptive repairs a Degraded member with a Disruptive change and
+// no failure domain named: a repair names none.
+func testRepairDisruptive(t *testing.T, f *fixture) {
+	previous, r := f.degradedPair(t)
+	f.reachable(t, "element-1", "element-2")
+	f.journalFrom(t, "element-2", nil)
+	repair := f.authorize(t, f.repairOf(t, "repair-1", 3, mend{element: "element-1", revision: previous["element-1"]},
+		mend{element: "element-2", revision: previous["element-2"], reactivate: true}))
+	f.stageRepairAs(t, "element-2", previous["element-2"], cometv1alpha1.ChangeClassDisruptive)
+	f.waitEpoch(t, "element-2", 3)
 	f.report(t, "element-2", applied)
 	f.waitRelease(t, repair, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
 	f.waitVerified(t, r)

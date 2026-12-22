@@ -338,7 +338,7 @@ func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKey
 		d.Paths = append(d.Paths, cometv1alpha1.StagedPath{Path: path, Class: class})
 	}
 	slices.SortFunc(d.Paths, func(a, b cometv1alpha1.StagedPath) int {
-		return cmp.Or(cmp.Compare(rank(b.Class), rank(a.Class)), cmp.Compare(a.Path, b.Path))
+		return cmp.Or(cmp.Compare(b.Class.Rank(), a.Class.Rank()), cmp.Compare(a.Path, b.Path))
 	})
 	size := 0
 	for i, p := range d.Paths {
@@ -543,26 +543,9 @@ func classify(p *gpb.Path, rules []changeRule) cometv1alpha1.ChangeClass {
 	return worst(class, cometv1alpha1.ChangeClassNonDisruptive)
 }
 
-// classes are in order of disruption.
-var classes = []cometv1alpha1.ChangeClass{
-	cometv1alpha1.ChangeClassNoChange,
-	cometv1alpha1.ChangeClassNonDisruptive,
-	cometv1alpha1.ChangeClassSessionReset,
-	cometv1alpha1.ChangeClassInterfaceFlap,
-	cometv1alpha1.ChangeClassDisruptive,
-}
-
-// rank orders classes. One it does not know is the most disruptive.
-func rank(c cometv1alpha1.ChangeClass) int {
-	if i := slices.Index(classes, c); i >= 0 {
-		return i
-	}
-
-	return len(classes)
-}
-
+// worst returns the more disruptive of two classes, by ChangeClass.Rank.
 func worst(a, b cometv1alpha1.ChangeClass) cometv1alpha1.ChangeClass {
-	if rank(b) > rank(a) {
+	if b.Rank() > a.Rank() {
 		return b
 	}
 

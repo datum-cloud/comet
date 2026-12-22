@@ -596,7 +596,7 @@ func testReadyAfterRecovery(t *testing.T, env *applyEnv, f *stagingFixture) {
 	revA := f.deployment(t).Status.AppliedRevision
 	env.clock.Step(time.Hour)
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
-	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	env.waitHeldUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 
 	revB := f.applyRevision(t, 9000, bgpIntent()...)

@@ -32,6 +32,21 @@ const (
 
 // meshFabric creates two member routers and one element, each on the fabric
 // transport, selected by fabricLabels.
+// policies creates the named BGPPolicies, which Galactic needs to exist before
+// it generates anything for a topology that names them.
+func (h *harness) policies(names ...string) {
+	h.t.Helper()
+	for _, name := range names {
+		h.create(&galacticv1alpha1.BGPPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fabricNS},
+			Spec: galacticv1alpha1.BGPPolicySpec{Terms: []galacticv1alpha1.BGPPolicyTerm{{
+				Sequence: 1, Action: galacticv1alpha1.BGPPolicyActionPermit,
+				Match: galacticv1alpha1.BGPPolicyMatch{Any: true},
+			}}},
+		})
+	}
+}
+
 func meshFabric(h *harness) {
 	h.t.Helper()
 	h.router("m1", member1, "", fabricLabels)
@@ -69,6 +84,7 @@ func TestMesh(t *testing.T) {
 		ExportPolicyRef: &galacticv1alpha1.LocalObjectRef{Name: "fabric-out"},
 		NextHopMode:     ptr.To(galacticv1alpha1.BGPNextHopSelf),
 	}
+	h.policies("fabric-in", "fabric-out")
 	meshTopology(h, galacticv1alpha1.FabricSessionSettings{
 		Transport: &galacticv1alpha1.BGPPeerTransport{
 			EBGPMultihopTTL: ptr.To[int32](3), AdvertisementIntervalSeconds: ptr.To[int32](10),
@@ -158,6 +174,7 @@ func TestReflection(t *testing.T) {
 		h.router("m1", member1, "", map[string]string{"role": "reflector"})
 		h.router("m2", member2, "", map[string]string{"role": "reflector"})
 		h.element("", map[string]string{"role": "client"})
+		h.policies("from-client")
 		h.topology(reflection(nil))
 
 		for address, n := range h.waitNeighbors(member1, member2) {
@@ -175,6 +192,7 @@ func TestReflection(t *testing.T) {
 		h.router("m1", member1, "", map[string]string{"role": "client"})
 		h.router("m2", member2, "", map[string]string{"role": "client"})
 		h.element("", map[string]string{"role": "reflector"})
+		h.policies("from-client")
 		h.topology(reflection(nil))
 
 		for address, n := range h.waitNeighbors(member1, member2) {
@@ -201,6 +219,7 @@ func TestReflection(t *testing.T) {
 				{AFI: galacticv1alpha1.AFIIPv6, SAFI: galacticv1alpha1.SAFIUnicast},
 			}},
 		})
+		h.policies("from-client")
 		h.topology(reflection(func(r *galacticv1alpha1.FabricReflectionRelationship) {
 			r.Reflector = galacticv1alpha1.FabricSessionSettings{PeerProfileRef: &galacticv1alpha1.LocalObjectRef{Name: "fabric"}}
 		}))

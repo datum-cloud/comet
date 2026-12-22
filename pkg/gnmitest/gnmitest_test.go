@@ -553,6 +553,33 @@ func TestStalledSubscriptionDeliversNothingUntilReleased(t *testing.T) {
 	}
 }
 
+func TestEndedSubscriptionKeepsConnection(t *testing.T) {
+	f := start(t, Config{})
+	ch := subscribe(t, f, descPath)
+	nextValue(t, ch)
+	wantSync(t, ch)
+	connections := f.target.Connections()
+
+	f.target.EndSubscriptions()
+	select {
+	case r, ok := <-ch:
+		if ok {
+			t.Fatalf("ended subscription delivered %v", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the subscription did not end")
+	}
+	waitFor(t, "the target forgets the subscription", func() bool { return f.target.Subscriptions() == 0 })
+	if n := f.target.Connections(); n != connections {
+		t.Fatalf("connections = %d, want %d", n, connections)
+	}
+
+	// A new subscription on the same connection is served as usual.
+	again := subscribe(t, f, descPath)
+	nextValue(t, again)
+	wantSync(t, again)
+}
+
 func TestDroppedConnection(t *testing.T) {
 	t.Run("before Set", func(t *testing.T) {
 		f := start(t, Config{})

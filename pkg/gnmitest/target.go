@@ -336,6 +336,18 @@ func (t *Target) ReleaseSubscriptions() {
 	}
 }
 
+// EndSubscriptions ends every open subscription with Unavailable and keeps
+// the connections open, so a client sees a subscription end on a live
+// session. New subscriptions are served as usual.
+func (t *Target) EndSubscriptions() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for s := range t.subs {
+		s.ended = true
+		s.signal()
+	}
+}
+
 // ReportSerial makes the target report serial instead of Config.Serial. An
 // empty serial restores Config.Serial. Subscribers to the serial see the
 // change.

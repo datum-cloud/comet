@@ -24,6 +24,8 @@ type subscriber struct {
 	once     bool
 	queue    []*gpb.SubscribeResponse
 	wake     chan struct{}
+	// ended makes the stream end with Unavailable when it next wakes.
+	ended bool
 }
 
 func (s *subscriber) signal() {
@@ -180,6 +182,10 @@ func (srv *server) Subscribe(stream gpb.GNMI_SubscribeServer) error {
 		case <-sub.wake:
 		}
 		t.mu.Lock()
+		if sub.ended {
+			t.mu.Unlock()
+			return status.Error(codes.Unavailable, "the target ended the subscription")
+		}
 		if t.stalled {
 			t.mu.Unlock()
 			continue

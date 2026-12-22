@@ -12,8 +12,9 @@
 // commit-confirmed extension driven by a clock the test supplies.
 //
 // Tests drive failures through the Target: refuse the last operation of a Set,
-// drop the connection before or after a Set, stall subscriptions, change
-// config out of band, report a different serial and drop every connection.
+// drop the connection before or after a Set, stall subscriptions, end them on
+// a live connection, change config out of band, report a different serial and
+// drop every connection.
 // SetRequests and GetRequests record the requests received, so a test can
 // assert that none was sent, and Connections counts the open connections.
 //

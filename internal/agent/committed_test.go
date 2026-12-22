@@ -12,23 +12,31 @@ import (
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/pkg/gnmitest"
 )
 
-const committedPeer = "192.0.2.1"
+const (
+	committedPeer = "192.0.2.1"
+	// laterPeer is required by the activation and first Established after
+	// the commit.
+	laterPeer = "192.0.2.2"
+)
 
-// commitWithPeer commits the first epoch of the deployment with its required
-// neighbor Established in the window, and waits until the watch after the
-// commit reports it healthy.
-func commitWithPeer(t *testing.T, env *applyEnv, f *stagingFixture, name string) int64 {
+// commitWithPeers commits the first epoch of the deployment, which requires
+// every peer, with only the first one Established in the window. It waits
+// until the watch after the commit reports it healthy.
+func commitWithPeers(t *testing.T, env *applyEnv, f *stagingFixture, peers ...string) int64 {
 	t.Helper()
-	revision, rendered := managedWith(t, f, 1500, committedPeer)
-	epoch := f.releaseWith(t, name, revision, rendered, healthSettings)
+	revision, rendered := managedWith(t, f, 1500, peers...)
+	settings := healthSettings
+	settings.RequiredPeers = peers
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, settings)
 	env.waitWindow(t, f, epoch)
-	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
-	env.waitJudged(t, f, peerState(committedPeer), "ESTABLISHED")
+	f.setLeaf(t, peerState(peers[0]), "ESTABLISHED")
+	env.waitJudged(t, f, peerState(peers[0]), "ESTABLISHED")
 	env.clock.Step(stabilization * time.Second)
 	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
@@ -47,6 +55,16 @@ func wantNotUnhealthy(t *testing.T, f *stagingFixture) {
 			t.Fatalf("Ready = %+v, want no Unhealthy", c)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// waitUnhealthy waits until the deployment reports Unhealthy for its
+// generation, with a message that holds text.
+func waitUnhealthy(t *testing.T, f *stagingFixture, text string) {
+	t.Helper()
+	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionReady); !strings.Contains(c.Message, text) {
+		t.Errorf("Ready message = %q, want %q", c.Message, text)
 	}
 }
 
@@ -78,6 +96,8 @@ func TestCommittedHealth(t *testing.T) {
 	}{
 		{"neighbor-drops-and-returns", testCommittedNeighborDrops},
 		{"subscription-and-session-lost", testCommittedLost},
+		{"subscription-ends", testCommittedSubscriptionEnds},
+		{"health-unjudgeable", testCommittedUnjudgeable},
 		{"owned-config-changes", testCommittedDrift},
 		{"rebind", testCommittedRebind},
 	} {
@@ -88,15 +108,12 @@ func TestCommittedHealth(t *testing.T) {
 }
 
 func testCommittedNeighborDrops(t *testing.T, env *applyEnv, f *stagingFixture) {
-	epoch := commitWithPeer(t, env, f, f.key.Name)
+	epoch := commitWithPeers(t, env, f, committedPeer)
 
 	// Past the window, the neighbor drops.
 	env.clock.Step(time.Hour)
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
-	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
-	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionReady); !strings.Contains(c.Message, "required peer "+committedPeer+" is not Established") {
-		t.Errorf("Ready message = %q, want the neighbor that dropped", c.Message)
-	}
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	// The epoch stays committed, and nothing recovers it.
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
@@ -108,12 +125,12 @@ func testCommittedNeighborDrops(t *testing.T, env *applyEnv, f *stagingFixture) 
 
 	// A neighbor missing from operational state is not up either.
 	f.removeOutOfBand(t, peerState(committedPeer))
-	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	wantSets(t, f, 1)
 }
 
 func testCommittedLost(t *testing.T, env *applyEnv, f *stagingFixture) {
-	commitWithPeer(t, env, f, f.key.Name)
+	commitWithPeers(t, env, f, committedPeer)
 
 	// The next session's subscriptions never sync.
 	f.target.StallSubscriptions()
@@ -132,11 +149,64 @@ func testCommittedLost(t *testing.T, env *applyEnv, f *stagingFixture) {
 	wantSets(t, f, 1)
 }
 
+// testCommittedSubscriptionEnds ends the subscriptions on a live session. The
+// agent reports SubscriptionFailed, not Unhealthy, and subscribes again once
+// its backoff on the fake clock has passed.
+func testCommittedSubscriptionEnds(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	connections := f.target.Connections()
+
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	waitUnhealthy(t, f, committedPeer)
+	f.target.EndSubscriptions()
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionFailed)
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	wantNotUnhealthy(t, f)
+	if n := f.target.Connections(); n != connections {
+		t.Fatalf("the target has %d connections, want %d: the session must stay up", n, connections)
+	}
+
+	// The wait before the next subscription runs on the fake clock only.
+	until(t, "the agent subscribes again and health holds", func() bool {
+		env.clock.Step(resubscribeMin)
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Reason == cometv1alpha1.DeploymentReasonCommitted && c.Status == metav1.ConditionTrue
+	})
+	wantSets(t, f, 1)
+}
+
+// testCommittedUnjudgeable deletes the committed revision, so the agent cannot
+// build the health table's watches. It reports PlatformNotSupported, a reason
+// to wait, and never Unhealthy.
+func testCommittedUnjudgeable(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	revision := f.deployment(t).Spec.ActiveRevisionRef.Name
+	if err := f.Delete(t.Context(), &cometv1alpha1.ConfigRevision{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: revision}}); err != nil {
+		t.Fatal(err)
+	}
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	// The next session queues the deployment, which reads the revision again.
+	f.target.DropConnections()
+	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonPlatformNotSupported)
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionReady); !strings.Contains(c.Message, "ConfigRevision "+revision+" does not exist") {
+		t.Errorf("Ready message = %q, want the missing revision", c.Message)
+	}
+	wantNotUnhealthy(t, f)
+	wantSets(t, f, 1)
+}
+
+// testCommittedDrift changes a rendered owned leaf after the commit. Drift is
+// #62's to act on: it gives no Unhealthy, and the watch goes on judging the
+// neighbor.
 func testCommittedDrift(t *testing.T, env *applyEnv, f *stagingFixture) {
-	commitWithPeer(t, env, f, f.key.Name)
-	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
+	commitWithPeers(t, env, f, committedPeer)
+	f.changeOutOfBand(t, "/interfaces/interface[name=eth1]/config/mtu", "9000")
 	wantNotUnhealthy(t, f)
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	// The watch still judges the neighbor.
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	waitUnhealthy(t, f, committedPeer)
 	wantSets(t, f, 1)
 }
 
@@ -144,7 +214,7 @@ func testCommittedDrift(t *testing.T, env *applyEnv, f *stagingFixture) {
 // journal. The commit carried over is the old deployment's: nothing watches
 // it, and its neighbor dropping gives no Unhealthy.
 func testCommittedRebind(t *testing.T, env *applyEnv, f *stagingFixture) {
-	commitWithPeer(t, env, f, f.key.Name)
+	commitWithPeers(t, env, f, committedPeer)
 	old := f.recreate(t)
 	f.change(t, rebindFrom(old))
 	d := f.waitRecoveryConflict(t, metav1.ConditionFalse, "")
@@ -161,21 +231,46 @@ func testCommittedRebind(t *testing.T, env *applyEnv, f *stagingFixture) {
 	wantSets(t, f, 1)
 }
 
-// TestCommittedHealthRestart restarts the agent after a commit, while a
-// neighbor that the journal records as Established is down.
+// TestCommittedHealthRestart restarts the agent after a commit. A peer the
+// journal records as Established is required before and after the restart. A
+// peer first Established after the commit is required by neither.
 func TestCommittedHealthRestart(t *testing.T) {
 	env := newApplyEnv(t)
 	stop := env.start(t)
 	f := activationElement(t, env.stagingEnv, "committed-restart")
-	epoch := commitWithPeer(t, env, f, f.key.Name)
+	epoch := commitWithPeers(t, env, f, committedPeer, laterPeer)
 	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0].Address != committedPeer {
-		t.Fatalf("established peers = %v, want %s", peers, committedPeer)
+		t.Fatalf("established peers = %v, want %s only", peers, committedPeer)
 	}
+
+	// The later peer comes up after the commit and drops again.
+	f.setLeaf(t, peerState(laterPeer), "ESTABLISHED")
+	env.waitJudged(t, f, peerState(laterPeer), "ESTABLISHED")
+	f.setLeaf(t, peerState(laterPeer), "ACTIVE")
+	env.waitJudged(t, f, peerState(laterPeer), "ACTIVE")
+	wantNotUnhealthy(t, f)
+	// The journal's peer is required.
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	stop()
 
+	// After the restart the later peer, still down, is not required.
+	stop = env.start(t)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	wantNotUnhealthy(t, f)
+	stop()
+
+	// The journal's peer drops while no agent runs, and is required after the
+	// next restart.
 	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
 	env.start(t)
-	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	d := f.deployment(t)
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionReady); strings.Contains(c.Message, laterPeer) {
+		t.Errorf("Ready message = %q, want only %s required", c.Message, committedPeer)
+	}
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	wantSets(t, f, 1)
 }
@@ -189,7 +284,7 @@ func TestCommittedEpoch(t *testing.T) {
 			Committed:     &cometv1alpha1.JournalCommit{DeploymentUID: committedUID, Epoch: epoch},
 		}}
 	}
-	d := &cometv1alpha1.ConfigDeployment{ObjectMeta: metav1.ObjectMeta{UID: uid}, Spec: cometv1alpha1.ConfigDeploymentSpec{ActivationEpoch: 2}}
+	d := &cometv1alpha1.ConfigDeployment{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)}, Spec: cometv1alpha1.ConfigDeploymentSpec{ActivationEpoch: 2}}
 	for _, tc := range []struct {
 		name    string
 		journal *cometv1alpha1.ActivationJournal
@@ -207,5 +302,24 @@ func TestCommittedEpoch(t *testing.T) {
 				t.Errorf("committedEpoch = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestCommittedJudgeFixed checks that a judge after the commit requires only
+// the journal's peers, and the window's judge every peer it sees up.
+func TestCommittedJudgeFixed(t *testing.T) {
+	peers := []peer{{address: committedPeer}, {address: laterPeer}}
+	table := referenceHealth(t)
+	for _, fixed := range []bool{false, true} {
+		j := newHealthJudge(table, nil, peers, []cometv1alpha1.EstablishedPeer{{Address: committedPeer}})
+		j.fixed = fixed
+		j.sync()
+		j.observe(leafAt(t, peerState(committedPeer), "ESTABLISHED"))
+		j.observe(leafAt(t, peerState(laterPeer), "ESTABLISHED"))
+		j.observe(leafAt(t, peerState(laterPeer), "ACTIVE"))
+		_, why := j.verdict()
+		if want := !fixed; (why != "") != want {
+			t.Errorf("fixed=%v: verdict %q, want unhealthy %v", fixed, why, want)
+		}
 	}
 }

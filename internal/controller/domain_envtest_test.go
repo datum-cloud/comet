@@ -40,6 +40,11 @@ func TestFailureDomains(t *testing.T) {
 		"silent agent in another domain":       testSilentAgentOtherDomain,
 		"policy conflict":                      testPolicyConflict,
 		"controller restarted between members": testRestartBetweenMembers,
+		"split, failed member gone":            testDomainSplitFailedMemberGone,
+		"target elsewhere fails":               testTargetElsewhereFails,
+		"member left to a withdrawal":          testMemberLeftToWithdrawal,
+		"decommissioning element":              testDecommissioningElement,
+		"withdrawal after the domain returns":  testWithdrawalAfterDomainReturns,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, env)
@@ -574,4 +579,185 @@ func testRestartBetweenMembers(t *testing.T, f *fixture, env *controllerEnv) {
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
 	f.wantEpoch(t, "element-1", 1)
 	f.wantEpoch(t, "element-2", 1)
+}
+
+// networkElement reads the element as it is now.
+func (f *fixture) networkElement(t *testing.T, name string) *cometv1alpha1.NetworkElement {
+	t.Helper()
+	var e cometv1alpha1.NetworkElement
+	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: name}, &e); err != nil {
+		t.Fatal(err)
+	}
+
+	return &e
+}
+
+// testDomainSplitFailedMemberGone deletes the deployment of element-1 after it
+// committed: nothing tells which revision element-1 runs.
+func testDomainSplitFailedMemberGone(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedPair(t)
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2"))
+	f.waitEpoch(t, "element-1", 2)
+	f.report(t, "element-1", applied)
+	f.waitEpoch(t, "element-2", 2)
+
+	f.remove(t, f.deploymentOf(t, "element-1"))
+	eventually(t, func() error {
+		if got := f.waitDomain(t, r, cometv1alpha1.DomainPhaseInProgress); got.FailedMember != "element-1" {
+			return fmt.Errorf("failed member = %q, want element-1", got.FailedMember)
+		}
+
+		return nil
+	})
+	f.report(t, "element-2", applied)
+	f.waitReturn(t, r, "element-2", previous["element-2"])
+	f.report(t, "element-2", applied)
+	got := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainSplit)
+	wantSplit(t, got, pairDomain)
+	if domain := domainByName(got, pairDomain); domain.FailedMember != "element-1" {
+		t.Errorf("domain = %+v, want element-1 as the failed member", domain)
+	}
+}
+
+// testTargetElsewhereFails deletes the deployment of element-3, which is in no
+// failure domain, while rack-1 is half done. rack-1 returns before the release
+// fails.
+func testTargetElsewhereFails(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedPair(t)
+	f.member(t, "element-3")
+	e := f.networkElement(t, "element-3")
+	f.patch(t, e, func() { e.Spec.FailureDomain = "" })
+	eventually(t, func() error {
+		if domain := failureDomain(f.networkElement(t, "element-3")); domain != "" {
+			return fmt.Errorf("element-3 is in failure domain %s", domain)
+		}
+
+		return nil
+	})
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2", "element-3"))
+	f.waitEpoch(t, "element-1", 2)
+	f.report(t, "element-1", applied)
+	f.waitEpoch(t, "element-2", 2)
+
+	f.remove(t, f.deploymentOf(t, "element-3"))
+	eventually(t, func() error {
+		if got := f.waitDomain(t, r, cometv1alpha1.DomainPhaseInProgress); got.FailedMember != "element-3" {
+			return fmt.Errorf("failed member = %q, want element-3", got.FailedMember)
+		}
+
+		return nil
+	})
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonPromoting)
+	f.report(t, "element-2", applied)
+	f.waitReturn(t, r, "element-2", previous["element-2"])
+	f.report(t, "element-2", applied)
+	f.waitReturn(t, r, "element-1", previous["element-1"])
+	f.report(t, "element-1", applied)
+	got := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonTargetFailed)
+	if domain := domainByName(got, pairDomain); domain.Phase != cometv1alpha1.DomainPhaseRolledBack {
+		t.Errorf("domain = %+v, want RolledBack", domain)
+	}
+	if meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionDomainSplit) != nil {
+		t.Error("the domain is split, though every member returned")
+	}
+}
+
+// testMemberLeftToWithdrawal has a withdrawal take element-2 over while the
+// release is in element-4's domain, before rack-1 starts.
+func testMemberLeftToWithdrawal(t *testing.T, f *fixture, _ *controllerEnv) {
+	n := f.network(t, "element-2")
+	f.pair(t)
+	f.member(t, "element-4")
+	base := f.authorize(t, f.releaseOf(t, "release-0", 1, "element-1", "element-2", "element-4"))
+	for _, element := range []string{"element-4", "element-1", "element-2"} {
+		f.waitEpoch(t, element, 1)
+		f.report(t, element, applied)
+	}
+	f.waitRelease(t, base, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	f.newCandidate(t, "element-4", func() { f.vlan(t, "element-4") })
+
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2", "element-4"))
+	f.waitEpoch(t, "element-4", 2)
+	w := f.authorize(t, f.withdrawPrefix(t, n, "withdrawal-1", 3))
+	f.waitRelease(t, w, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForActivation)
+	f.report(t, "element-4", applied)
+	f.waitEpoch(t, "element-2", 2)
+	f.report(t, "element-2", applied)
+	f.waitRelease(t, w, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	got := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonSuperseded)
+	message := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing).Message
+	if want := "element-2 committed the revision of emergency withdrawal withdrawal-1"; !strings.Contains(message, want) {
+		t.Errorf("message = %q, want it to contain %q", message, want)
+	}
+	if domain := domainByName(got, pairDomain); domain.Phase == cometv1alpha1.DomainPhaseComplete {
+		t.Errorf("domain = %+v, want it not Complete", domain)
+	}
+	f.wantEpoch(t, "element-1", 1)
+}
+
+// testDecommissioningElement takes element-2 out of rack-1: it no longer
+// holds up a release of element-1, and a release that targets it fails.
+func testDecommissioningElement(t *testing.T, f *fixture, _ *controllerEnv) {
+	f.pair(t)
+	e := f.networkElement(t, "element-2")
+	f.patch(t, e, func() { e.Spec.Lifecycle = cometv1alpha1.LifecycleDecommissioning })
+	r := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1"))
+	if got := f.waitDomain(t, r, cometv1alpha1.DomainPhaseInProgress); !slices.Equal(got.Members, []string{"element-1"}) {
+		t.Errorf("members = %v, want element-1 alone", got.Members)
+	}
+	f.waitEpoch(t, "element-1", 1)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	f.waitRelease(t, f.authorize(t, f.releaseOf(t, "release-2", 2, "element-2")), cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonElementNotActive)
+	f.wantEpoch(t, "element-2", 0)
+}
+
+// testWithdrawalAfterDomainReturns starts a withdrawal at element-1 and
+// element-4 while element-1 has committed under a release, whose domain then
+// returns element-1. The withdrawal leaves element-1 alone and withdraws the
+// prefix at element-4.
+func testWithdrawalAfterDomainReturns(t *testing.T, f *fixture, _ *controllerEnv) {
+	networks := map[string]*cometv1alpha1.BGPNetwork{}
+	for _, element := range []string{"element-1", "element-4"} {
+		networks[element] = f.network(t, element)
+	}
+	previous := f.committedPair(t)
+	f.member(t, "element-4")
+	base := f.authorize(t, f.releaseOf(t, "release-0b", 2, "element-4"))
+	f.waitEpoch(t, "element-4", 1)
+	f.report(t, "element-4", applied)
+	f.waitRelease(t, base, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	r := f.authorize(t, f.releaseOf(t, "release-1", 3, "element-1", "element-2"))
+	f.waitEpoch(t, "element-1", 2)
+	f.report(t, "element-1", applied)
+	f.waitEpoch(t, "element-2", 2)
+
+	for _, n := range networks {
+		element := n.Spec.NetworkElementRef.Name
+		f.newCandidate(t, element, func() { f.patch(t, n, func() { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{keptPrefix} }) })
+	}
+	w := f.authorize(t, f.withdrawalOf(t, "withdrawal-1", 4, "element-1", "element-4"))
+	f.waitRelease(t, w, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForActivation)
+
+	f.report(t, "element-2", func(d *cometv1alpha1.ConfigDeployment) {
+		reportRefusal(d, cometv1alpha1.DeploymentReasonPromotionRefused)
+	})
+	f.waitReturn(t, r, "element-1", previous["element-1"])
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+
+	f.waitEpoch(t, "element-4", 2)
+	f.report(t, "element-4", applied)
+	got := f.waitRelease(t, w, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonNotOnlyWithdrawal)
+	f.wantEpoch(t, "element-1", 3)
+	if !got.Status.RecoveryVerified {
+		t.Error("recovery is not verified, though the withdrawal touched only element-4")
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionOvertaken)
+	if cond == nil || cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "element-1") || !strings.Contains(cond.Message, "cut a new withdrawal") {
+		t.Errorf("Overtaken = %+v, want True naming element-1", cond)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -116,10 +117,18 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 		if err != nil {
 			return err
 		}
-		// A member that has the release's revision, or that an emergency
-		// withdrawal took over, is not promoted. It still has to be Ready and
-		// healthy.
-		if memberPhaseOf(objects.deployment, release, target, authorizations) != memberCommitted {
+		// A member that has the release's revision is not promoted. It still
+		// has to be Ready and healthy. One that an emergency withdrawal took
+		// over is left to it in a domain of one, and in a larger domain keeps
+		// the domain from changing all or nothing.
+		switch phase := memberPhaseOf(objects.deployment, release, target, authorizations); {
+		case phase == memberSuperseded && len(domain.Members) > 1:
+			fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonSuperseded, fmt.Sprintf(
+				"failure domain %s cannot start: %s committed the revision of emergency withdrawal %s, so the domain cannot change all or nothing; cut a new release from its members' committed revisions",
+				domain.Name, member, objects.deployment.Spec.AuthorizationRef.Name))
+
+			return nil
+		case phase != memberCommitted && phase != memberSuperseded:
 			if err := checkTarget(release, target, objects); err != nil {
 				if !errors.As(err, &refused) {
 					return err
@@ -180,6 +189,11 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 			if unhealthy(d) {
 				return failed(member, member+" is not healthy after it committed")
 			}
+		case memberSuperseded:
+			// A domain of one leaves its member to the withdrawal.
+			if len(domain.Members) > 1 {
+				return failed(member, fmt.Sprintf("%s committed the revision of emergency withdrawal %s", member, d.Spec.AuthorizationRef.Name))
+			}
 		case memberWaiting, memberActivating:
 		default:
 			return failed(member, describeFailure(d, targets[member]))
@@ -211,7 +225,9 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 }
 
 // returnDomain returns, in reverse order and one at a time, every member that
-// committed under the release, once no epoch of the domain is in flight.
+// committed under the release, once no epoch of the domain is in flight. The
+// failure that started it may be a member's or, if no member failed, that of
+// a target in no domain; the release fails once the domain is over.
 func (r *releaseReconciler) returnDomain(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, domain *cometv1alpha1.DomainStatus,
 	phases []memberPhase, deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization, progress string) (reconcile.Result, error) {
 	progress = fmt.Sprintf("%s; failure domain %s returns after %s failed", progress, domain.Name, domain.FailedMember)
@@ -230,7 +246,7 @@ func (r *releaseReconciler) returnDomain(ctx context.Context, release *cometv1al
 			r.splitDomain(release, domain, deployments, fmt.Sprintf("the return of %s to its previous revision did not commit", member))
 
 			return reconcile.Result{}, nil
-		case phases[i] == memberCommitted && promotedUnder(d, release):
+		case phases[i] == memberCommitted && promotedUnder(d, release) && returns(domain):
 			back := returnTarget(d, targets[member])
 			if back == nil {
 				r.splitDomain(release, domain, deployments, fmt.Sprintf("%s has no previous revision to return to, because its epoch under the release had no recovery target", member))
@@ -241,28 +257,42 @@ func (r *releaseReconciler) returnDomain(ctx context.Context, release *cometv1al
 			return r.nextReturn(ctx, release, domain, back, deployments, authorizations, progress)
 		}
 	}
+	// A member left on no confirmed revision, or whose revision cannot be
+	// read, splits a domain of more than one. The failed member may be
+	// Degraded, which a repair deals with, but not gone, recreated or handed
+	// back: it may have committed the new revision.
 	for i, member := range domain.Members {
-		// Only the failed member may be left on no confirmed revision, which
-		// a repair deals with.
-		if phases[i] == memberLost && member != domain.FailedMember {
-			r.splitDomain(release, domain, deployments, describeFailure(deployments[member], targets[member])+", so it is on no confirmed revision")
-
-			return reconcile.Result{}, nil
+		if phases[i] != memberLost || len(domain.Members) == 1 {
+			continue
 		}
+		d := deployments[member]
+		if member == domain.FailedMember && d != nil && string(d.UID) == targets[member].DeploymentUID && activeOutcome(d) == epochDegraded {
+			continue
+		}
+		r.splitDomain(release, domain, deployments, describeFailure(d, targets[member])+", so the revision its element runs is not known")
+
+		return reconcile.Result{}, nil
 	}
 
 	// Every member that committed is back. The one that failed is on its
 	// recovery target, untouched, or Degraded for a repair. A domain of one
 	// fails as a single target does.
-	domain.Phase = cometv1alpha1.DomainPhaseRolledBack
-	failed := deployments[domain.FailedMember]
-	if len(domain.Members) == 1 {
-		fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(failed, targets[domain.FailedMember]))
-
-		return reconcile.Result{}, nil
+	failed, target := deployments[domain.FailedMember], targets[domain.FailedMember]
+	switch {
+	case !slices.Contains(domain.Members, domain.FailedMember):
+		domain.Phase = cometv1alpha1.DomainPhaseRolledBack
+		if len(domain.Members) == 1 && (phases[0] == memberCommitted || phases[0] == memberSuperseded) {
+			domain.Phase = cometv1alpha1.DomainPhaseComplete
+		}
+		fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(failed, target))
+	case len(domain.Members) == 1:
+		domain.Phase = cometv1alpha1.DomainPhaseRolledBack
+		fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(failed, target))
+	default:
+		domain.Phase = cometv1alpha1.DomainPhaseRolledBack
+		fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonDomainRolledBack,
+			fmt.Sprintf("failure domain %s rolled back after %s failed", domain.Name, domain.FailedMember))
 	}
-	fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonDomainRolledBack,
-		fmt.Sprintf("failure domain %s rolled back after %s failed", domain.Name, domain.FailedMember))
 
 	return reconcile.Result{}, nil
 }

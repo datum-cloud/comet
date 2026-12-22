@@ -323,6 +323,7 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		return reconcile.Result{}, err
 	}
 	var waiting, inProgress *cometv1alpha1.ReleaseTarget
+	var waitings []*cometv1alpha1.ReleaseTarget
 	var superseded []string
 	done := 0
 	for _, target := range sortedTargets(release) {
@@ -336,6 +337,13 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		// A member of a failure domain goes with its domain.
 		case inDomain(release, target.Deployment):
 		case state == targetFailed:
+			// A release never ends with a domain in progress: the domain
+			// returns first, and the release fails once it is over.
+			if domain := inProgressDomain(release); domain != nil {
+				domain.FailedMember = cmp.Or(domain.FailedMember, target.Deployment)
+
+				continue
+			}
 			fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(d, target))
 
 			return reconcile.Result{}, nil
@@ -343,6 +351,30 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 			inProgress = cmp.Or(inProgress, target)
 		case state == targetWaiting:
 			waiting = cmp.Or(waiting, target)
+			waitings = append(waitings, target)
+		}
+	}
+	var overtaken []string
+	if withdraws(release) {
+		waiting = nil
+		for _, target := range waitings {
+			left, err := r.overtaken(ctx, release, target, deployments, authorizations)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if !left {
+				// The targets after it are looked at once it is done.
+				waiting = target
+
+				break
+			}
+			overtaken = append(overtaken, target.Deployment)
+		}
+		if len(overtaken) > 0 {
+			meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
+				Type: cometv1alpha1.ReleaseConditionOvertaken, Status: metav1.ConditionTrue, Reason: cometv1alpha1.ReleaseReasonNotOnlyWithdrawal,
+				Message: overtakenMessage(overtaken), ObservedGeneration: release.Generation,
+			})
 		}
 	}
 	progress := committedOf(done, release)
@@ -387,6 +419,11 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		}
 
 		return result, err
+	case len(overtaken) > 0:
+		// The withdrawal is over at every other target.
+		fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, progress+"; "+overtakenMessage(overtaken))
+
+		return reconcile.Result{}, nil
 	default:
 		now := metav1.NewTime(r.clock.Now())
 		release.Status.Phase = cometv1alpha1.ReleasePhaseCompleted
@@ -395,6 +432,38 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 
 		return reconcile.Result{}, nil
 	}
+}
+
+// overtaken reports whether a Release changed the revision at a withdrawal's
+// target after the withdrawal started, forward or in a return, so that the
+// withdrawal would now change more than the withdrawn prefixes. Its checks
+// passed when it started, and no revision changes, so a NotOnlyWithdrawal
+// refusal at a target that a Release promoted last means exactly that.
+func (r *releaseReconciler) overtaken(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
+	deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) (bool, error) {
+	d := deployments[target.Deployment]
+	if d == nil || string(d.UID) != target.DeploymentUID || d.Spec.AuthorizationRef == nil || release.Status.StartedAt == nil {
+		return false, nil
+	}
+	i := slices.IndexFunc(authorizations, func(a cometv1alpha1.ReleaseAuthorization) bool { return string(a.UID) == d.Spec.AuthorizationRef.UID })
+	if i < 0 {
+		return false, nil
+	}
+	if authorizations[i].Spec.Type != cometv1alpha1.ReleaseTypeRelease {
+		return false, nil
+	}
+	objects, err := r.targetObjects(ctx, release.Namespace, target)
+	if err != nil {
+		return false, err
+	}
+	var refused *targetError
+
+	return errors.As(checkTarget(release, target, objects), &refused) && refused.reason == cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, nil
+}
+
+func overtakenMessage(targets []string) string {
+	return fmt.Sprintf("a release changed the revision at %s after the withdrawal started, so the withdrawal leaves it untouched; "+
+		"cut a new withdrawal from the revision committed there now", joinCapped(targets))
 }
 
 // watchAgent handles a release whose target is activating: the release is

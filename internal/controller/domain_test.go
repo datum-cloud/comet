@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,21 +41,29 @@ func wantReason(t *testing.T, err error, reason string) {
 }
 
 func TestDomainMembers(t *testing.T) {
-	retired := inFailureDomain("element-3", "rack-1")
-	retired.Spec.Lifecycle = cometv1alpha1.LifecycleRetired
+	in := func(name, domain string, lifecycle cometv1alpha1.Lifecycle) cometv1alpha1.NetworkElement {
+		e := inFailureDomain(name, domain)
+		e.Spec.Lifecycle = lifecycle
+
+		return e
+	}
 	elements := []cometv1alpha1.NetworkElement{
 		inFailureDomain("element-2", "rack-1"),
 		inFailureDomain("element-1", "rack-1"),
-		retired,
+		in("element-3", "rack-1", cometv1alpha1.LifecycleRetired),
+		in("element-8", "rack-1", cometv1alpha1.LifecycleDecommissioning),
+		in("element-9", "rack-1", cometv1alpha1.LifecycleActive),
+		// A target that is no member is in no domain.
+		in("element-10", "rack-4", cometv1alpha1.LifecycleDecommissioning),
 		// Not enrolled, and still a member.
 		inFailureDomain("element-4", "rack-1"),
 		inFailureDomain("element-5", "rack-2"),
 		inFailureDomain("element-6", ""),
 		inFailureDomain("element-7", "rack-3"),
 	}
-	release := testRelease("release-1", 1, member("element-1"), member("element-5"), member("element-6"))
+	release := testRelease("release-1", 1, member("element-1"), member("element-5"), member("element-6"), member("element-10"))
 	got := domainMembers(release, elements)
-	want := map[string][]string{"rack-1": {"element-1", "element-2", "element-4"}, "rack-2": {"element-5"}}
+	want := map[string][]string{"rack-1": {"element-1", "element-2", "element-4", "element-9"}, "rack-2": {"element-5"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("members = %v, want %v", got, want)
 	}
@@ -154,6 +164,10 @@ func TestMemberPhaseOf(t *testing.T) {
 			d.Spec.ActiveRevisionRef.Name = r.Spec.Deployments[0].Revision
 			applied(d)
 		}, memberCommitted},
+		"left to a later withdrawal": {func(_ rel, d dep) {
+			activate(d, oldRevision(d.Namespace, "w"), 2, "withdrawal-1-uid")
+			applied(d)
+		}, memberSuperseded},
 		"recreated":  {func(_ rel, d dep) { d.UID = "new-uid" }, memberLost},
 		"activating": {forward, memberActivating},
 		"recovering": {func(r rel, d dep) { forward(r, d); reportStage(d, cometv1alpha1.ActivationStageApplyFailed) }, memberActivating},
@@ -177,9 +191,12 @@ func TestMemberPhaseOf(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := member("element-1")
-			release := testRelease("release-1", 1, m)
+			release := inPhase(testRelease("release-1", 1, m), cometv1alpha1.ReleasePhaseStarted)
+			withdrawal := inPhase(withdrawalOf("withdrawal-1", 2, m), cometv1alpha1.ReleasePhaseCompleted)
+			withdrawal.Status.StartedAt = &metav1.Time{Time: release.Status.StartedAt.Add(time.Second)}
 			tc.change(release, m.deployment)
-			if got := memberPhaseOf(m.deployment, release, &release.Spec.Deployments[0], nil); got != tc.want {
+			authorizations := []cometv1alpha1.ReleaseAuthorization{*release, *withdrawal}
+			if got := memberPhaseOf(m.deployment, release, &release.Spec.Deployments[0], authorizations); got != tc.want {
 				t.Errorf("phase = %d, want %d", got, tc.want)
 			}
 		})
@@ -190,24 +207,30 @@ func TestMemberPhaseOf(t *testing.T) {
 // of a member that its domain returns.
 func TestReturnRevision(t *testing.T) {
 	previous := oldRevision(elementKey.Namespace, "b")
+	pair := []string{"element-1", "element-2"}
 	for name, tc := range map[string]struct {
 		failed, phase string
 		recovery      bool
 		returning     bool
+		members       []string
 		want          string
 	}{
-		"domain runs":        {"", "InProgress", true, false, ""},
-		"domain returns":     {"element-2", "InProgress", true, false, previous.Name},
-		"in flight":          {"element-2", "InProgress", true, true, previous.Name},
-		"no recovery target": {"element-2", "InProgress", false, false, ""},
-		"domain rolled back": {"element-2", "RolledBack", true, false, ""},
+		"domain runs":        {"", "InProgress", true, false, pair, ""},
+		"domain returns":     {"element-2", "InProgress", true, false, pair, previous.Name},
+		"in flight":          {"element-2", "InProgress", true, true, pair, previous.Name},
+		"no recovery target": {"element-2", "InProgress", false, false, pair, ""},
+		"domain rolled back": {"element-2", "RolledBack", true, false, pair, ""},
+		// Another target's failure returns a larger domain, and leaves a
+		// domain of one as it is.
+		"target elsewhere failed":              {"element-9", "InProgress", true, false, pair, previous.Name},
+		"target elsewhere failed, domain of 1": {"element-9", "InProgress", true, false, []string{"element-1"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := member("element-1")
 			release := testRelease("release-1", 1, m)
 			release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 			release.Status.Domains = []cometv1alpha1.DomainStatus{{
-				Name: "rack-1", Phase: cometv1alpha1.DomainPhase(tc.phase), Members: []string{"element-1", "element-2"}, FailedMember: tc.failed,
+				Name: "rack-1", Phase: cometv1alpha1.DomainPhase(tc.phase), Members: tc.members, FailedMember: tc.failed,
 			}}
 			d := m.deployment
 			activate(d, m.revision, 2, string(release.UID))
@@ -300,5 +323,36 @@ func TestDomainInProgress(t *testing.T) {
 	release.Status.Domains[1].Phase = cometv1alpha1.DomainPhaseSplit
 	if !split(release) || slices.ContainsFunc(release.Status.Domains[:1], func(d cometv1alpha1.DomainStatus) bool { return d.Phase == cometv1alpha1.DomainPhaseSplit }) {
 		t.Error("split does not see the Split domain")
+	}
+}
+
+// TestReturnToRevokedPrefix has element-1's previous revision originate a
+// prefix that is revoked at its deployment. The agent does not check a return
+// against revoked prefixes, so the controller must not promote it, and the
+// domain is split.
+func TestReturnToRevokedPrefix(t *testing.T) {
+	one, two := originating(t, "element-1"), member("element-2")
+	release := inPhase(testRelease("release-1", 2, one, two), cometv1alpha1.ReleasePhaseStarted)
+	release.Status.Domains = []cometv1alpha1.DomainStatus{{
+		Name: "rack-1", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-1", "element-2"}, FailedMember: "element-2",
+	}}
+	d := one.deployment
+	activate(d, one.revision, 2, string(release.UID))
+	d.Spec.Recovery = &cometv1alpha1.Recovery{
+		TargetRevisionRef: revisionRef(one.previous), TargetDependencyDigest: one.previous.Spec.ActivationDependencyDigest,
+		RevokedPrefixes: []string{withdrawnPrefix},
+	}
+	applied(d)
+	stageRevision(d, one.previous, cometv1alpha1.ChangeClassNonDisruptive)
+	w := newRollout(append(members(one, two), one.previous, release)...)
+	w.step(t, release)
+	got := w.want(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainSplit)
+	w.epoch(t, "element-1", 2)
+	if got.Status.RecoveryVerified {
+		t.Error("recovery is verified on a Split domain")
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionDomainSplit)
+	if cond == nil || cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "failure domain rack-1") || !strings.Contains(cond.Message, withdrawnPrefix) {
+		t.Errorf("DomainSplit = %+v, want True naming rack-1 and the revoked prefix", cond)
 	}
 }

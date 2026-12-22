@@ -35,16 +35,18 @@ func failureDomain(element *cometv1alpha1.NetworkElement) string {
 }
 
 // domainMembers returns, for each named failure domain that a target's element
-// is in, the names of its elements that are not Retired, in name order. An
-// element counts whether it is enrolled or not.
+// is a member of, the names of its members in name order. The members are the
+// domain's Active elements, enrolled or not. A Decommissioning or Retired
+// element takes no new activation, so it is no member, and a release that
+// targets it fails that target's checks.
 func domainMembers(release *cometv1alpha1.ReleaseAuthorization, elements []cometv1alpha1.NetworkElement) map[string][]string {
 	byDomain := map[string][]string{}
 	byName := map[string]string{}
 	for i := range elements {
 		e := &elements[i]
 		domain := failureDomain(e)
-		byName[e.Name] = domain
-		if domain != "" && e.Spec.Lifecycle != cometv1alpha1.LifecycleRetired {
+		if domain != "" && cmp.Or(e.Spec.Lifecycle, cometv1alpha1.LifecycleActive) == cometv1alpha1.LifecycleActive {
+			byName[e.Name] = domain
 			byDomain[domain] = append(byDomain[domain], e.Name)
 		}
 	}
@@ -165,9 +167,12 @@ const (
 	// memberActivating has its forward epoch in flight, recovery included.
 	memberActivating
 
-	// memberCommitted has the release's revision committed, or was left to an
-	// emergency withdrawal.
+	// memberCommitted has the release's revision committed.
 	memberCommitted
+
+	// memberSuperseded committed the revision of an emergency withdrawal that
+	// started after the release, so it is not on the release's revision.
+	memberSuperseded
 
 	// memberFailed ended its forward epoch without a commit, and its element
 	// is on its recovery target or untouched.
@@ -197,8 +202,10 @@ func memberPhaseOf(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 	}
 	if !promotedUnder(d, release) {
 		switch stateOf(d, release, target, authorizations) {
-		case targetCommitted, targetSuperseded:
+		case targetCommitted:
 			return memberCommitted
+		case targetSuperseded:
+			return memberSuperseded
 		default:
 			return memberWaiting
 		}
@@ -246,7 +253,7 @@ func returnTarget(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.Relea
 // failure domain that it is returning, or "".
 func returnRevision(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization) string {
 	domain := domainOf(release, d.Name)
-	if withdraws(release) || domain == nil || domain.Phase != cometv1alpha1.DomainPhaseInProgress || domain.FailedMember == "" || !promotedUnder(d, release) {
+	if withdraws(release) || domain == nil || domain.Phase != cometv1alpha1.DomainPhaseInProgress || !returns(domain) || !promotedUnder(d, release) {
 		return ""
 	}
 	target := targetsByName(release)[d.Name]
@@ -261,6 +268,25 @@ func returnRevision(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Re
 	}
 
 	return ""
+}
+
+// returns reports whether a domain returns the members that committed. A
+// domain does once a failure is recorded, except a domain of one that another
+// target's failure stopped: its member is all of it, so it keeps what it
+// committed.
+func returns(domain *cometv1alpha1.DomainStatus) bool {
+	return domain.FailedMember != "" && (len(domain.Members) > 1 || slices.Contains(domain.Members, domain.FailedMember))
+}
+
+// inProgressDomain returns the release's domain in progress, or nil.
+func inProgressDomain(release *cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.DomainStatus {
+	for i := range release.Status.Domains {
+		if release.Status.Domains[i].Phase == cometv1alpha1.DomainPhaseInProgress {
+			return &release.Status.Domains[i]
+		}
+	}
+
+	return nil
 }
 
 // unhealthy reports whether the agent reports that a committed revision lost

@@ -87,7 +87,9 @@ const (
 	ReleaseReasonStartDeadlinePassed = "StartDeadlinePassed"
 
 	// ReleaseReasonSuperseded means an authorization with the same or a higher
-	// sequence started before this Release did, or promoted one of its targets.
+	// sequence started before this Release did, or promoted one of its targets,
+	// or that an emergency withdrawal took over a member of a failure domain
+	// that has not started.
 	ReleaseReasonSuperseded = "Superseded"
 
 	ReleaseReasonPromoting    = "Promoting"
@@ -133,6 +135,12 @@ const (
 // Split. Its message names the domain. It is the condition to alert on: a
 // person decides how to repair the domain.
 const ReleaseConditionDomainSplit = "DomainSplit"
+
+// ReleaseConditionOvertaken is True on an EmergencyWithdrawal once a Release
+// has changed the revision at one of its targets after the withdrawal
+// started. The withdrawal leaves those targets untouched, goes on with the
+// others and then fails. Its message names the targets.
+const ReleaseConditionOvertaken = "Overtaken"
 
 // Progressing condition reasons for a target that cannot be promoted. It
 // cancels a release that has not started, and fails one that has.
@@ -375,11 +383,12 @@ type DomainStatus struct {
 	Name string `json:"name"`
 
 	// Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
-	// is Complete only when every member has committed the new revision.
+	// is Complete only when every member has committed the new revision, or,
+	// in a domain of one, was left to an emergency withdrawal.
 	Phase DomainPhase `json:"phase"`
 
-	// Members are the domain's NetworkElements that are not Retired, enrolled
-	// or not, as the controller first saw them. A domain whose members have
+	// Members are the domain's Active NetworkElements, enrolled or not, as
+	// the controller first saw them. A domain whose members have
 	// changed since does not start.
 	// +optional
 	// +listType=set
@@ -388,8 +397,10 @@ type DomainStatus struct {
 	Members []string `json:"members,omitempty"`
 
 	// FailedMember is the member whose failure, or loss of health after it
-	// committed, stopped the domain. Once it is set, the domain promotes
-	// nothing new and returns the members that committed.
+	// committed, stopped the domain, or the target in no domain whose failure
+	// did. Once it is set, the domain promotes nothing new and returns the
+	// members that committed; a domain of one that another target stopped
+	// keeps what its member committed.
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	FailedMember string `json:"failedMember,omitempty"`

@@ -60,6 +60,9 @@ type applyConfig struct {
 	// observed runs after the judge has taken a leaf of the health table, so
 	// a test steps the clock only once the leaf it changed is judged.
 	observed func(types.NamespacedName, gnmi.Leaf)
+	// compared runs after the window has compared the owned config, with
+	// whether it could judge it, so a test steps the clock only after.
+	compared func(types.NamespacedName, bool)
 	// finished runs once a worker has written its last journal update, before
 	// it stops. A test holds a worker there to accept the next epoch while it
 	// still runs.
@@ -235,6 +238,9 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 		deadline, cancel = a.withTimeout(ctx, rollbackDuration(settings))
 		defer cancel()
 	}
+	// Drift must be judged by the time the element would roll back, with or
+	// without commit-confirmed.
+	judgeBy := a.config.clock.Now().Add(rollbackDuration(settings))
 	failure := a.set(ctx, act.Session, applyRequest(act.Rendered, commit), seconds(settings.ApplyTimeoutSeconds))
 	if ctx.Err() != nil {
 		// The agent stops. The next one finds the epoch Accepted and records it
@@ -271,22 +277,16 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 		// but still drops the peers that left the config.
 		return judge.establishedPeers(configured, act.Journal.Spec.EstablishedPeers)
 	}
-	session, why := a.stabilize(deadline, key, w, act, judge)
+	session, why := a.stabilize(deadline, key, w, act, judge, judgeBy)
 	if ctx.Err() != nil {
 		return
 	}
 	if why == "" && deadline.Err() != nil {
 		why = rolledBack(commit)
 	}
-	peers := peersOf()
-	if len(peers) > maxEstablishedPeers {
-		// The journal cannot record them all, so the commit could never be
-		// written: the epoch is not committed, and recovery takes it over.
-		if why == "" {
-			why = fmt.Sprintf("element %s has %d established BGP peers, more than the %d the journal records, so the agent cannot commit epoch %d",
-				d.Name, len(peers), maxEstablishedPeers, epoch)
-		}
-		peers = peers[:maxEstablishedPeers]
+	peers, tooMany := capPeers(peersOf(), d.Name, epoch)
+	if why == "" {
+		why = tooMany
 	}
 	if why == "" && commit != nil {
 		why = a.confirm(deadline, key, w, session, commit, seconds(settings.ApplyTimeoutSeconds))
@@ -310,6 +310,18 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 }
 
 func seconds(n int32) time.Duration { return time.Duration(n) * time.Second }
+
+// capPeers returns the established peers the journal can record, and why the
+// epoch fails its health check if there are more. Then the commit could never
+// be written: the epoch is not committed, and recovery takes it over.
+func capPeers(peers []cometv1alpha1.EstablishedPeer, element string, epoch int64) ([]cometv1alpha1.EstablishedPeer, string) {
+	if len(peers) <= maxEstablishedPeers {
+		return peers, ""
+	}
+
+	return peers[:maxEstablishedPeers], fmt.Sprintf("element %s has %d established BGP peers, more than the %d the journal records, so the agent cannot commit epoch %d",
+		element, len(peers), maxEstablishedPeers, epoch)
+}
 
 // commitID names the commit of a deployment's epoch, so that a later leader
 // can confirm or cancel it.
@@ -500,7 +512,10 @@ const (
 // and returns the session it ended on and "", or why health failed. A lost
 // subscription starts the window again, and a lost session waits for the
 // next one, which gets the out-of-band check first.
-func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *applyWorker, act *Activation, judge *healthJudge) (*gnmi.Session, string) {
+//
+// judgeBy is when, on the agent's clock, a config change still not judged
+// fails health: the stabilization window and one apply timeout after the Set.
+func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *applyWorker, act *Activation, judge *healthJudge, judgeBy time.Time) (*gnmi.Session, string) {
 	session := act.Session
 	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
 	gap := false
@@ -527,7 +542,7 @@ func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *ap
 				return session, fmt.Sprintf("element %s is no longer managed out of band: %s", act.Deployment.Name, result.message)
 			}
 		}
-		end, why := a.window(ctx, key, session, act, judge)
+		end, why := a.window(ctx, key, session, act, judge, judgeBy)
 		switch end {
 		case windowHealthy:
 			return session, ""
@@ -600,7 +615,11 @@ type healthEvent struct {
 // health table's leaves and one to the owned config, then the timer. Every
 // event is judged, so health fails at once, and the window succeeds only when
 // the timer ends with health intact.
-func (a *applier) window(ctx context.Context, key types.NamespacedName, session *gnmi.Session, act *Activation, judge *healthJudge) (windowEnd, string) {
+//
+// A config change the agent cannot judge, because the read fails or the
+// provider does not answer, is compared again with backoff until judgeBy.
+// Still not judged then, it fails health, as an unknown subject does.
+func (a *applier) window(ctx context.Context, key types.NamespacedName, session *gnmi.Session, act *Activation, judge *healthJudge, judgeBy time.Time) (windowEnd, string) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	owned, never, err := ownedPaths(act.Platform)
@@ -641,8 +660,11 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	configJudged := false
 	var timer, retry clock.Timer
 	var expired, again <-chan time.Time
+	limit := a.config.clock.NewTimer(max(judgeBy.Sub(a.config.clock.Now()), 0))
+	limited := limit.C()
+	pastLimit := false
 	defer func() {
-		for _, t := range []clock.Timer{timer, retry} {
+		for _, t := range []clock.Timer{timer, retry, limit} {
 			if t != nil {
 				t.Stop()
 			}
@@ -652,6 +674,9 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	compare := func() {
 		why, judged := a.drift(ctx, session, act)
 		configJudged = judged
+		if a.config.compared != nil {
+			a.config.compared(key, judged)
+		}
 		switch {
 		case why != "":
 			judge.configChanged(why)
@@ -670,6 +695,9 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 		case <-again:
 			again = nil
 			compare()
+		case <-limited:
+			limited = nil
+			pastLimit = true
 		case <-expired:
 			expired = nil
 			if pending, why := judge.verdict(); !pending && why == "" && configJudged {
@@ -705,6 +733,10 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 		}
 		if pending, why := judge.verdict(); !pending && why != "" {
 			return windowUnhealthy, why
+		}
+		if pastLimit && !configJudged {
+			return windowUnhealthy, fmt.Sprintf("the agent could not judge whether the owned config of element %s changed within %s of applying epoch %d, because the read or the provider did not answer",
+				act.Deployment.Name, rollbackDuration(*act.Deployment.Spec.Activation), act.Deployment.Spec.ActivationEpoch)
 		}
 		if timer == nil && healthSynced && configSynced {
 			timer = a.config.clock.NewTimer(seconds(act.Deployment.Spec.Activation.StabilizationSeconds))

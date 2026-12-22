@@ -72,6 +72,9 @@ func journalEvents(before, after *cometv1alpha1.ActivationJournal, refusedBy str
 				fmt.Sprintf("the agent committed ConfigRevision %s after its health held", e.Revision)
 		case from == cometv1alpha1.ActivationStageApplied && e.Stage == cometv1alpha1.ActivationStageApplied && prev.Detail == "" && e.Detail != "":
 			ev.step, ev.outcome, ev.reason, ev.eventType, ev.note = stepCommit, outcomeHealthCheckFailed, eventHealthCheckFailed, corev1.EventTypeWarning, e.Detail
+		case pendingFailed(from) && e.Stage == cometv1alpha1.ActivationStageRecovered && e.NotSent:
+			ev.step, ev.outcome, ev.reason, ev.note = stepRecover, outcomeRecovered, eventEpochRecovered,
+				fmt.Sprintf("the agent never sent ConfigRevision %s, so the element still runs what it ran before, and recovery sent it nothing", e.Revision)
 		case pendingFailed(from) && e.Stage == cometv1alpha1.ActivationStageRecovered:
 			ev.step, ev.outcome, ev.reason, ev.note = stepRecover, outcomeRecovered, eventEpochRecovered,
 				fmt.Sprintf("a read confirmed that the element is back on ConfigRevision %s, its recovery target", e.RecoveryTarget)

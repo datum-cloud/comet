@@ -559,3 +559,30 @@ func TestCheckSequence(t *testing.T) {
 		})
 	}
 }
+
+// TestDescribeFailure checks that a refused epoch and one the agent never sent
+// are told apart in the release's message.
+func TestDescribeFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		report func(*cometv1alpha1.ConfigDeployment)
+		want   string
+	}{
+		"refused": {func(d *cometv1alpha1.ConfigDeployment) {
+			reportRefusal(d, cometv1alpha1.DeploymentReasonPromotionRefused)
+		}, "epoch 2 of deployment element-1 was refused by the agent"},
+		"never sent": {reportNotSent, "epoch 2 of deployment element-1 ended before the agent sent it, so the element did not change"},
+		"degraded":   {func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageDegraded) }, "epoch 2 of deployment element-1 failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := member("element-1")
+			m.commit(m.revision)
+			d := m.deployment
+			activate(d, revisionOf(m.element, "b"), 2, "release-1-uid")
+			tc.report(d)
+			target := &cometv1alpha1.ReleaseTarget{Deployment: d.Name, DeploymentUID: string(d.UID)}
+			if got := describeFailure(d, target); got != tc.want {
+				t.Errorf("describeFailure = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

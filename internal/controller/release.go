@@ -811,6 +811,9 @@ func describeFailure(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.Re
 	switch activeOutcome(d) {
 	case epochRefused:
 		how = "was refused by the agent"
+		if notSent(d) {
+			how = "ended before the agent sent it, so the element did not change"
+		}
 	case epochAbandoned:
 		how = "had not committed when the element left Managed"
 	}

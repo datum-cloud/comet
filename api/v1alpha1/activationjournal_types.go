@@ -161,7 +161,8 @@ type JournalCommit struct {
 
 // JournalEpoch is one epoch's journal entry.
 //
-// +kubebuilder:validation:XValidation:rule="!has(self.notSent) || !self.notSent || self.stage in ['ApplyFailed', 'Recovered', 'Degraded']",message="only an epoch that failed before its Set is not sent"
+// +kubebuilder:validation:XValidation:rule="!has(self.notSent) || !self.notSent || self.stage in ['ApplyFailed', 'Recovered']",message="only an epoch that failed before its Set is not sent"
+// +kubebuilder:validation:XValidation:rule="(has(self.notSent) && self.notSent) == (has(oldSelf.notSent) && oldSelf.notSent) || oldSelf.stage == 'Accepted'",message="notSent is set only as an Accepted epoch moves on, and never changes after"
 type JournalEpoch struct {
 	// +kubebuilder:validation:Minimum=1
 	Epoch int64 `json:"epoch"`
@@ -220,7 +221,8 @@ type JournalEpoch struct {
 	// write that records ApplyFailed, and never before a Set: an epoch that
 	// reached its Set, or that an agent left Accepted, does not have it.
 	// Absent means the Set may have been sent, which is how an epoch
-	// journaled before this field existed reads.
+	// journaled before this field existed reads. Recovery of an epoch with
+	// it sends the element nothing and records Recovered.
 	// +optional
 	NotSent bool `json:"notSent,omitempty"`
 }

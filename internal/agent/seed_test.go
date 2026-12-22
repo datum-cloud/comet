@@ -390,10 +390,10 @@ func TestApplySeedRestart(t *testing.T) {
 }
 
 // TestApplySeedRecovery fails epochs before their Set, with recovery on.
-// The element still runs the recovery target, so recovery reads it, finds it
-// unchanged and records Recovered without sending the target, or, with
-// commit-confirmed, a cancel. Without an eligible target it records Recovered
-// and reads nothing, rather than Degraded NoEligibleRecovery. The epoch with
+// Each is journaled notSent, so recovery records Recovered at once, and sends
+// the element nothing: not the target, nor, with commit-confirmed, a cancel.
+// Without an eligible target it still records Recovered, rather than Degraded
+// NoEligibleRecovery. The epoch with
 // too many peers fails on the same path, but needs more required peers than
 // the schema allows, so TestTooManyPeers covers its reason instead.
 func TestApplySeedRecovery(t *testing.T) {
@@ -447,7 +447,7 @@ func TestApplySeedRecovery(t *testing.T) {
 		if !entry.NotSent {
 			t.Errorf("epoch %d = %+v, want it journaled as not sent", epoch, entry)
 		}
-		for _, want := range []string{"so the agent sent nothing to the element", "names no recovery target", "the agent sent element unsent-no-target nothing for it"} {
+		for _, want := range []string{"so the agent sent nothing to the element", "Recovery sent element unsent-no-target nothing for it"} {
 			if !strings.Contains(entry.Detail, want) {
 				t.Errorf("detail = %q, want %q", entry.Detail, want)
 			}
@@ -550,5 +550,28 @@ func TestTooManyPeersReported(t *testing.T) {
 	)
 	if got := r.count(stepApply, outcomeApplyFailed); got != 1 {
 		t.Errorf("apply step counted %v ApplyFailed, want 1", got)
+	}
+}
+
+// TestNotSentRecoveredReported recovers an epoch that was never sent, the way
+// recovery does, and wants the event to say that the agent sent nothing,
+// rather than that a read found the element on a recovery target.
+func TestNotSentRecoveredReported(t *testing.T) {
+	r := newEpochRig(t)
+	r.accept(t, r.deployment(t, 1, "release-1"))
+	why := notSent("the session to element leaf1 that epoch 1 was checked on ended before its Set", 1)
+	r.write(t, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+		return notSentJournal(j, 1, why, now)
+	})
+	r.write(t, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+		return settled(j, 1, cometv1alpha1.ActivationStageRecovered, "", now)
+	})
+	wantEvents(t, r.events(),
+		"Normal EpochAccepted authorization release-1, epoch 1: ",
+		"Warning ApplyFailed authorization release-1, epoch 1: "+why,
+		"Normal EpochRecovered authorization release-1, epoch 1: the agent never sent ConfigRevision",
+	)
+	if got := r.count(stepRecover, outcomeRecovered); got != 1 {
+		t.Errorf("recover step counted %v Recovered, want 1", got)
 	}
 }

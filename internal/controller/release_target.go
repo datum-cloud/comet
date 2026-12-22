@@ -97,8 +97,8 @@ func activeOutcome(d *cometv1alpha1.ConfigDeployment) epochOutcome {
 		return epochRecovering
 	case cometv1alpha1.ActivationStageRecovered:
 		if status.Epochs[i].NotSent {
-			// The agent never sent the epoch, so it changed nothing on the
-			// element, as a refused one does.
+			// The agent never sent the epoch, and recovery sent nothing for
+			// it, so it changed nothing on the element, as a refused one does.
 			return epochRefused
 		}
 		if r := spec.Recovery; r != nil && r.TargetRevisionRef != nil && r.TargetRevisionRef.Name == status.AppliedRevision {
@@ -111,6 +111,14 @@ func activeOutcome(d *cometv1alpha1.ConfigDeployment) epochOutcome {
 	default:
 		return epochActivating
 	}
+}
+
+// notSent reports whether the agent recovered the active epoch without ever
+// sending it.
+func notSent(d *cometv1alpha1.ConfigDeployment) bool {
+	i := slices.IndexFunc(d.Status.Epochs, func(e cometv1alpha1.EpochStatus) bool { return e.Epoch == d.Spec.ActivationEpoch })
+
+	return i >= 0 && d.Status.Epochs[i].NotSent && d.Status.Epochs[i].Stage == cometv1alpha1.ActivationStageRecovered
 }
 
 func activeRevision(d *cometv1alpha1.ConfigDeployment) string {

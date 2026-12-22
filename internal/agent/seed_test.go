@@ -323,7 +323,7 @@ func TestApplySeedRestart(t *testing.T) {
 	}
 
 	f.target.ReportState(peerState(seededPeer), "ACTIVE")
-	waitUnhealthy(t, f, "required peer "+seededPeer+" is not Established")
+	env.waitHeldUnhealthy(t, f, "required peer "+seededPeer+" is not Established")
 	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	stop()
@@ -331,7 +331,7 @@ func TestApplySeedRestart(t *testing.T) {
 	// The peer drops while no agent runs.
 	f.target.ReportState(peerState(seededPeer), "ACTIVE")
 	env.start(t)
-	waitUnhealthy(t, f, "required peer "+seededPeer+" is not Established")
+	env.waitHeldUnhealthy(t, f, "required peer "+seededPeer+" is not Established")
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	wantSets(t, f, 1)
 }

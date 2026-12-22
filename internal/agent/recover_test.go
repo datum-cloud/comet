@@ -544,6 +544,24 @@ func testDegradedFlips(t *testing.T, env *applyEnv, f *stagingFixture) {
 		newSession(t, f, mtuPath, mtu)
 	}
 	f.wantNotDegraded(t)
+
+	// A patch of the agent's that reaches the cache only after a reconcile
+	// that read the deployment without it, and so wrote nothing, leaves a
+	// value on the API server that nothing else queues the deployment for.
+	// The agent's watch of its own status puts it right.
+	d := f.deployment(t)
+	meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
+		Type: cometv1alpha1.DeploymentConditionDegraded, Status: metav1.ConditionTrue, ObservedGeneration: d.Generation,
+		Reason: cometv1alpha1.DeploymentReasonCommittedMismatch, Message: "a patch that arrived late",
+	})
+	d.Status.EffectiveSource = cometv1alpha1.ConfigSourceBaseline
+	if err := f.Status().Update(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	f.wantNotDegraded(t)
+	until(t, "the effective source is Managed again", func() bool {
+		return f.deployment(t).Status.EffectiveSource == cometv1alpha1.ConfigSourceManaged
+	})
 }
 
 // TestRecoverCommitConfirmed recovers epochs sent with the commit-confirmed

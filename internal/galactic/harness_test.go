@@ -285,7 +285,7 @@ func (h *harness) router(name, v4, v6 string, labels map[string]string) {
 }
 
 // endpoint creates a FabricEndpoint record on the fabric transport.
-func (h *harness) endpoint(name, endpointCell, router, v4, v6 string, asn int64, labels, annotations map[string]string) *galacticv1alpha1.FabricEndpoint {
+func (h *harness) endpoint(name, endpointCell, router, v4, v6 string, asn int64, labels, annotations map[string]string) {
 	h.t.Helper()
 	ep := &galacticv1alpha1.FabricEndpoint{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fabricNS, Labels: labels, Annotations: annotations},
@@ -301,15 +301,13 @@ func (h *harness) endpoint(name, endpointCell, router, v4, v6 string, asn int64,
 		ep.Spec.Addresses.IPv6 = ptr.To(v6)
 	}
 	h.create(ep)
-
-	return ep
 }
 
 // element creates the endpoint record of the network element tor-1, annotated
 // with its name. No Galactic topology generates for its cell.
-func (h *harness) element(v4, v6 string, labels map[string]string) {
+func (h *harness) element(v6 string, labels map[string]string) {
 	h.t.Helper()
-	h.endpoint(elementName+"-ep", elementCell, elementName+"-router", v4, v6, elementASN, labels,
+	h.endpoint(elementName+"-ep", elementCell, elementName+"-router", tor, v6, elementASN, labels,
 		map[string]string{ElementAnnotation: elementName})
 }
 

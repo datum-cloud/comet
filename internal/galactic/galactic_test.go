@@ -36,7 +36,7 @@ func meshFabric(h *harness) {
 	h.t.Helper()
 	h.router("m1", member1, "", fabricLabels)
 	h.router("m2", member2, "", fabricLabels)
-	h.element(tor, "", fabricLabels)
+	h.element("", fabricLabels)
 }
 
 func meshTopology(h *harness, settings galacticv1alpha1.FabricSessionSettings, update galacticv1alpha1.FabricUpdateSource) {
@@ -157,7 +157,7 @@ func TestReflection(t *testing.T) {
 		h := start(t)
 		h.router("m1", member1, "", map[string]string{"role": "reflector"})
 		h.router("m2", member2, "", map[string]string{"role": "reflector"})
-		h.element(tor, "", map[string]string{"role": "client"})
+		h.element("", map[string]string{"role": "client"})
 		h.topology(reflection(nil))
 
 		for address, n := range h.waitNeighbors(member1, member2) {
@@ -174,7 +174,7 @@ func TestReflection(t *testing.T) {
 		h := start(t)
 		h.router("m1", member1, "", map[string]string{"role": "client"})
 		h.router("m2", member2, "", map[string]string{"role": "client"})
-		h.element(tor, "", map[string]string{"role": "reflector"})
+		h.element("", map[string]string{"role": "reflector"})
 		h.topology(reflection(nil))
 
 		for address, n := range h.waitNeighbors(member1, member2) {
@@ -193,7 +193,7 @@ func TestReflection(t *testing.T) {
 	t.Run("reflector with a profile", func(t *testing.T) {
 		h := start(t)
 		h.router("m1", member1, "2001:db8::1", map[string]string{"role": "client"})
-		h.element(tor, "2001:db8::10", map[string]string{"role": "reflector"})
+		h.element("2001:db8::10", map[string]string{"role": "reflector"})
 		h.create(&galacticv1alpha1.BGPPeerProfile{
 			ObjectMeta: metav1.ObjectMeta{Name: "fabric", Namespace: fabricNS},
 			Spec: galacticv1alpha1.BGPPeerProfileSpec{AddressFamilies: []galacticv1alpha1.BGPPeerFamilySettings{
@@ -289,7 +289,7 @@ func TestNoSession(t *testing.T) {
 	h := start(t)
 	h.router("m1", member1, "", fabricLabels)
 	h.router("m2", member2, "", fabricLabels)
-	h.element(tor, "", fabricLabels)
+	h.element("", fabricLabels)
 
 	// An element's record that names an interface is not usable: Galactic
 	// generates no session over one. The field cannot be added after

@@ -602,7 +602,7 @@ sequenceDiagram
     A->>N: Confirm commit (if commit-confirmed)
     A->>A: Journal Committed
     A->>D: status.appliedEpoch, revision and digest, Programmed=True
-  else Unhealthy, apply failed or timed out
+  else Health check failed, apply failed or timed out
     opt Commit-confirmed and the commit is pending
       A->>N: Cancel commit
     end
@@ -666,12 +666,21 @@ The `Applier` in `comet-agent` runs each accepted epoch in a goroutine of its ow
 1. **Commit-confirmed or not.** The agent adds the commit-confirmed extension only where `Platform.commitConfirmed` is true and the recovery target is eligible: named, not retired, present with the digest named, made for the bound element UID, and originating no prefix the promotion revokes. The commit ID is `comet-<deployment UID>-<epoch>`, and the rollback duration is `stabilizationSeconds` plus `applyTimeoutSeconds`, so the element rolls back if the agent has not confirmed by the end of the window and one apply timeout. `RequiresAgentRecovery` is `False` with reason `CommitConfirmed` when the extension is sent, and otherwise `True` with reason `CommitConfirmedUnsupported` or `NoEligibleRecovery`. The extension is not part of the rendered digest.
 2. **One `Set`, bounded by `applyTimeoutSeconds`.** A refusal, no answer within the timeout, or a connection lost before the answer records `ApplyFailed`, and the agent never sends the epoch again. The element may hold it, so recovery compares the element with the revision rather than assuming either. The detail says which of the three it was, never what the element said. A success records `Applied`.
 3. **An agent that stops mid-`Set`.** An epoch still `Accepted` when no worker of this agent runs it was sent by an agent that stopped before it recorded the answer. It is recorded `ApplyFailed` without a second `Set`, for the same reason.
-4. **Health.** The agent subscribes `ON_CHANGE` to the platform's health table, one path per required peer and interface, because the agent never asks an element for a wildcard path, and to the owned config. The window starts once both subscriptions have sent their first full update. A required interface is one the revision configures. A required peer is one in `activation.requiredPeers`, or one `establishedPeers` records, or one seen `ESTABLISHED` in this window. Any change on an owned path ends the window as unhealthy if the config no longer renders as `NoChange` against the revision. A change to operational state does not. A lost subscription is opened again with backoff; the window restarts, and the out-of-band check runs again first.
-5. **Commit.** Healthy through the window, the agent confirms the commit where it sent the extension, then records `Committed` with `committed` under the bound deployment UID. `Programmed` and `Ready` turn `True` with reason `Committed`. An unhealthy window leaves the epoch `Applied` with the reason in its detail, and `Ready` `False` with reason `Unhealthy`; recovery picks it up from there.
+4. **Health.** The agent subscribes `ON_CHANGE` to the platform's health table, one path per required peer and interface, because the agent never asks an element for a wildcard path, and to the owned config. The window starts once both subscriptions have sent their first full update. A required interface is one the revision configures. The peers the agent watches are the revision's neighbors whose address `activation.requiredPeers` names, and each is required once it has been `ESTABLISHED`, in this window or in an earlier epoch as `establishedPeers` records. Any change on an owned path ends the window as unhealthy if the config no longer renders as `NoChange` against the revision. A change to operational state does not. A lost subscription is opened again with backoff; the window restarts, and the out-of-band check runs again first.
+5. **Commit.** Healthy through the window, the agent confirms the commit where it sent the extension, then records `Committed` with `committed` under the bound deployment UID. `Programmed` and `Ready` turn `True` with reason `Committed`. A health check that fails inside the window leaves the epoch `Applied`, uncommitted, with the reason in its detail, and recovery picks it up from there.
 
-**`establishedPeers`** in the journal records each peer seen `ESTABLISHED`, by address and, for an unnumbered or link-local session, interface. A later epoch requires them, so a peer that worked before and is down after a change fails the change even across an agent restart. The agent drops a peer once it leaves the config, and a rebind keeps the list. The health table and `activation.requiredPeers` key peers by address only, so two sessions to one link-local address on different interfaces are stored apart but share one observed state: if either is `ESTABLISHED`, both count as up, and naming the address in `requiredPeers` requires both.
+**`establishedPeers`** in the journal records each peer seen `ESTABLISHED`, by address and, for an unnumbered or link-local session, interface. A later epoch that watches such a peer requires it from the start, so a peer that worked before and is down after a change fails the change even across an agent restart. The agent drops a peer once it leaves the config, and a rebind keeps the list. The health table and `activation.requiredPeers` key peers by address only, so two sessions to one link-local address on different interfaces are stored apart but share one observed state: if either is `ESTABLISHED`, both count as up, and naming the address in `requiredPeers` requires both.
 
-**`Programmed` and `Ready`** follow the active epoch's journal stage: `Applying` while it is `Accepted`, or `Applied` and still in its window; `Unhealthy` when the window failed; `FailedEpoch` for `ApplyFailed`; `Committed` once committed.
+**`Programmed` and `Ready`** follow the active epoch's journal stage:
+
+| Reason | Status | Journal stage |
+|---|---|---|
+| `Applying` | `False` | `Accepted`, or `Applied` and still in its window |
+| `HealthCheckFailed` | `False` | `Applied` with a detail: the health check failed inside the stabilization window, so the epoch was not committed and goes to recovery |
+| `FailedEpoch` | `False` | `ApplyFailed` |
+| `Committed` | `True` | `Committed` |
+
+`HealthCheckFailed` is only for an epoch that never committed. A committed revision that loses its health after the window reports `Unhealthy`, from the check that keeps running after it (#129).
 
 ### Running a release
 

@@ -653,8 +653,8 @@ func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJo
 		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch,
 			fmt.Sprintf("epoch %d failed to apply: %s", entry.Epoch, entry.Detail)}, true
 	case entry.Stage == cometv1alpha1.ActivationStageApplied && entry.Detail != "":
-		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy,
-			fmt.Sprintf("epoch %d was applied and its health failed before the commit: %s. Recovery takes it over", entry.Epoch, entry.Detail)}, true
+		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonHealthCheckFailed,
+			fmt.Sprintf("epoch %d was applied and its health check failed in the stabilization window: %s. The agent did not commit it, and recovery takes it over", entry.Epoch, entry.Detail)}, true
 	case entry.Stage == cometv1alpha1.ActivationStageAccepted || entry.Stage == cometv1alpha1.ActivationStageApplied:
 		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonApplying,
 			fmt.Sprintf("the agent is applying epoch %d, ConfigRevision %s, and commits it once its health holds", entry.Epoch, entry.Revision)}, true

@@ -226,12 +226,12 @@ func (f *stagingFixture) waitStage(t *testing.T, epoch int64, stage cometv1alpha
 	return entry
 }
 
-// waitUnhealthy waits until the epoch is Applied with a detail that holds
-// text, and the deployment reports it.
-func (f *stagingFixture) waitUnhealthy(t *testing.T, epoch int64, text string) {
+// waitHealthCheckFailed waits until the epoch is Applied with a detail that
+// holds text, and the deployment reports that its health check failed.
+func (f *stagingFixture) waitHealthCheckFailed(t *testing.T, epoch int64, text string) {
 	t.Helper()
 	var entry *cometv1alpha1.JournalEpoch
-	until(t, fmt.Sprintf("epoch %d is unhealthy", epoch), func() bool {
+	until(t, fmt.Sprintf("epoch %d fails its health check", epoch), func() bool {
 		var j cometv1alpha1.ActivationJournal
 		if f.Get(t.Context(), f.key, &j) != nil {
 			return false
@@ -243,7 +243,8 @@ func (f *stagingFixture) waitUnhealthy(t *testing.T, epoch int64, text string) {
 	if !strings.Contains(entry.Detail, text) {
 		t.Errorf("detail = %q, want %q", entry.Detail, text)
 	}
-	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonHealthCheckFailed)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonHealthCheckFailed)
 }
 
 // waitDeployment waits until the deployment's condition has the status and
@@ -325,7 +326,7 @@ func TestApply(t *testing.T) {
 // intent staged, and returns the revision and its rendered digest.
 func managedWith(t *testing.T, f *stagingFixture, mtu int, peers ...string) (string, string) {
 	t.Helper()
-	revision :=f.applyRevision(t, mtu, bgpIntent(peers...)...)
+	revision := f.applyRevision(t, mtu, bgpIntent(peers...)...)
 	defer func() {
 		if t.Failed() {
 			t.Logf("deployment status: %+v", f.deployment(t).Status)
@@ -384,7 +385,7 @@ func testApplyPeerDrops(t *testing.T, env *applyEnv, f *stagingFixture) {
 	env.clock.Step(time.Second)
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
 	f.setLeaf(t, peerState("192.0.2.1"), "ACTIVE")
-	f.waitUnhealthy(t, epoch, "required peer 192.0.2.1 is not Established")
+	f.waitHealthCheckFailed(t, epoch, "required peer 192.0.2.1 is not Established")
 
 	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: "192.0.2.1"}) {
 		t.Errorf("established peers = %v, want the peer that came up", peers)
@@ -404,7 +405,7 @@ func testApplyOwnedChange(t *testing.T, env *applyEnv, f *stagingFixture) {
 	epoch := f.releaseWith(t, "owned-config-changes", revision, rendered, healthSettings)
 	env.waitWindow(t, f, epoch)
 	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
-	f.waitUnhealthy(t, epoch, "the owned config of element owned-config-changes changed")
+	f.waitHealthCheckFailed(t, epoch, "the owned config of element owned-config-changes changed")
 	wantSets(t, f, 1)
 }
 
@@ -556,7 +557,7 @@ func TestApplyRestart(t *testing.T) {
 		next := f.applyRevision(t, 9000, bgpIntent("192.0.2.1")...)
 		rendered = f.stage(t, next)
 		epoch = f.releaseWith(t, "earlier-epoch-2", next, rendered, healthSettings)
-		f.waitUnhealthy(t, epoch, "required peer 192.0.2.1 is not Established")
+		f.waitHealthCheckFailed(t, epoch, "required peer 192.0.2.1 is not Established")
 		wantSets(t, f, 2)
 	})
 	t.Run("accepted-never-applied", func(t *testing.T) {

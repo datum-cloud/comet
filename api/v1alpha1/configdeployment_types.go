@@ -83,9 +83,11 @@ const (
 	// and is sending it, or is judging its health before it commits it.
 	DeploymentReasonApplying = "Applying"
 
-	// DeploymentReasonUnhealthy means the active epoch was applied and its
-	// health failed before the agent committed it. Recovery takes it over.
-	DeploymentReasonUnhealthy = "Unhealthy"
+	// DeploymentReasonHealthCheckFailed means the active epoch was applied
+	// and its health check failed inside the stabilization window, so the
+	// agent did not commit it. The epoch stays Applied and recovery takes it
+	// over. A committed revision that loses health later is not this reason.
+	DeploymentReasonHealthCheckFailed = "HealthCheckFailed"
 )
 
 // Reasons of the RequiresAgentRecovery condition, with NoEligibleRecovery

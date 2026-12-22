@@ -191,12 +191,13 @@ Deployment
 | Candidate, active and recovery revision | `spec.candidateRevisionRef`, `spec.activeRevisionRef` and `spec.recovery.targetRevisionRef` |
 | Applied revision and epoch | `status.appliedRevision` and `status.appliedEpoch` |
 | Staged revision and class | `status.staged.revision` and `status.staged.class` |
-| Drift detected and paths | `status.drift.detectedAt` and `status.drift.paths`, shown only while the agent reports drift |
+| Drift detected and paths | `status.drift.detectedAt` and `status.drift.paths`. The paths are listed only while the agent reports drift |
 
 A value that is not set is shown as `-`. An element with no `ConfigDeployment`
 is shown as not enrolled. An element that does not exist is an error that
 names it. The drift paths are the agent's report, which is cut to fit the
-status: run `comet element diff` for every leaf.
+status. When it was cut, a line under the paths says so: run
+`comet element diff` for every leaf.
 
 ### Config file
 

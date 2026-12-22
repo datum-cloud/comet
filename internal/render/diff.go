@@ -378,7 +378,7 @@ func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKey
 			line, cut = diffLine(keys.hide(path), before, had, after, wanted, set[id], lim)
 		}
 		d.Truncated = d.Truncated || cut
-		if full = full || lim.diffBytes > 0 && text.Len()+len(line) > lim.diffBytes; !full {
+		if full = full || (lim.diffBytes > 0 && text.Len()+len(line) > lim.diffBytes); !full {
 			text.WriteString(line)
 		}
 	}
@@ -446,7 +446,7 @@ func diffLine(path *gpb.Path, before leaf, had bool, after leaf, wanted bool, se
 		if set.path == nil {
 			return withheld
 		}
-		cut = cut || lim.valueBytes > 0 && len(printable(v, 0)) > lim.valueBytes
+		cut = cut || (lim.valueBytes > 0 && len(printable(v, 0)) > lim.valueBytes)
 
 		return printable(v, lim.valueBytes)
 	}

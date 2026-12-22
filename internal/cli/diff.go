@@ -30,6 +30,9 @@ const (
 // elementReadTimeout bounds each read from the element.
 const elementReadTimeout = 30 * time.Second
 
+// compareTimeout bounds the provider's calls of one comparison.
+const compareTimeout = time.Minute
+
 // elementCommand is what the commands that work on one named element share.
 type elementCommand struct {
 	cluster *clusterOptions
@@ -54,7 +57,8 @@ func newElementDiffCommand(o *elementCommand) *cobra.Command {
 			return nil
 		}
 
-		return &exitError{code: exitFailed, err: err}
+		// The element and the provider can put any text in an error.
+		return &exitError{code: exitFailed, err: errors.New(printable(err.Error()))}
 	}
 
 	cmd := &cobra.Command{
@@ -157,7 +161,7 @@ func committedRevision(ctx context.Context, reader client.Reader, namespace, nam
 	if committed == nil {
 		return nil, fmt.Errorf("nothing is committed for element %s/%s: its ActivationJournal records no commit, so there is no revision to compare it with", namespace, name)
 	}
-	if want := journal.Spec.NetworkElementRef.UID; want != string(element.UID) {
+	if want := journal.Spec.NetworkElementRef.UID; want != "" && want != string(element.UID) {
 		return nil, fmt.Errorf("element %s/%s was replaced: its ActivationJournal was made for UID %s, and the element now has UID %s", namespace, name, want, element.UID)
 	}
 
@@ -215,7 +219,9 @@ func compareCommitted(ctx context.Context, conn *Connection, revision *cometv1al
 		return nil, fmt.Errorf("read the owned config: %w", err)
 	}
 
-	_, difference, err := render.Compare(ctx, conn.Provider, render.Input{
+	compareCtx, cancel := context.WithTimeout(ctx, compareTimeout)
+	defer cancel()
+	_, difference, err := render.Compare(compareCtx, conn.Provider, render.Input{
 		Revision:   revision,
 		Platform:   platform,
 		UnusedPort: conn.Declaration.GetUnusedPort(),

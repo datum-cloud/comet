@@ -75,14 +75,19 @@ func (r *enrollmentReconciler) namespaceEnrollments(ctx context.Context, obj cli
 	return requests
 }
 
-// ready returns the enrollment's Ready condition: False with PolicyConflict if
-// the enrolled elements of its element's failure domain name different rollout
-// policies.
+// ready returns the enrollment's Ready condition: False with ElementNotFound if
+// the element does not exist or is being deleted, and False with
+// PolicyConflict if the enrolled elements of its failure domain name different
+// rollout policies.
 func (r *enrollmentReconciler) ready(ctx context.Context, enrollment *cometv1alpha1.Enrollment) (metav1.Condition, error) {
 	agreed := metav1.Condition{Status: metav1.ConditionTrue, Reason: cometv1alpha1.EnrollmentReasonReady, Message: "the element can take part in a rollout"}
 	element, err := find[cometv1alpha1.NetworkElement](ctx, r.client, client.ObjectKeyFromObject(enrollment))
 	if err != nil {
 		return metav1.Condition{}, err
+	}
+	if element == nil || !element.DeletionTimestamp.IsZero() {
+		return notAccepted(cometv1alpha1.EnrollmentReasonElementNotFound,
+			fmt.Sprintf("network element %s does not exist or is being deleted, so it cannot take part in a rollout", enrollment.Name)), nil
 	}
 	domain := failureDomain(element)
 	if domain == "" {

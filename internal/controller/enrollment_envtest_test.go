@@ -425,13 +425,16 @@ func testNoElement(t *testing.T, f *fixture) {
 	if d := f.waitAccepted(t, e, cometv1alpha1.EnrollmentReasonElementNotFound); d != nil {
 		t.Fatalf("deployment = %+v, want none", d)
 	}
+	f.waitEnrollmentReady(t, e, metav1.ConditionFalse, cometv1alpha1.EnrollmentReasonElementNotFound)
 
 	element := f.ready(t, unchanged)
 	before := f.waitDeployment(t, "a candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != "" })
+	f.waitEnrollmentReady(t, e, metav1.ConditionTrue, cometv1alpha1.EnrollmentReasonReady)
 	if err := f.Delete(t.Context(), element); err != nil {
 		t.Fatal(err)
 	}
 	onlyPaused(t, before, f.waitAccepted(t, e, cometv1alpha1.EnrollmentReasonElementNotFound))
+	f.waitEnrollmentReady(t, e, metav1.ConditionFalse, cometv1alpha1.EnrollmentReasonElementNotFound)
 }
 
 func testElementRecreated(t *testing.T, f *fixture) {

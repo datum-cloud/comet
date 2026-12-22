@@ -17,10 +17,14 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
-// syncElement creates an element as the Fleet sync does: labeled as its own,
+// syncedElement is the name of the element that syncElement creates.
+const syncedElement = "switch-1"
+
+// syncElement creates the element as the Fleet sync does: labeled as its own,
 // with no reach, and no ports until setPorts.
-func (f *fixture) syncElement(t *testing.T, name string) *cometv1alpha1.NetworkElement {
+func (f *fixture) syncElement(t *testing.T) {
 	t.Helper()
+	name := syncedElement
 	e := &cometv1alpha1.NetworkElement{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: f.ns, Name: name,
@@ -36,13 +40,12 @@ func (f *fixture) syncElement(t *testing.T, name string) *cometv1alpha1.NetworkE
 	if err := f.clients[fleetSync].Create(t.Context(), e); err != nil {
 		t.Fatal(err)
 	}
-
-	return e
 }
 
 // setPorts writes the element's network ports as the Fleet sync does.
-func (f *fixture) setPorts(t *testing.T, name string, ports []string) {
+func (f *fixture) setPorts(t *testing.T, ports []string) {
 	t.Helper()
+	name := syncedElement
 	live := &cometv1alpha1.NetworkElement{}
 	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: name}, live); err != nil {
 		t.Fatal(err)
@@ -53,7 +56,7 @@ func (f *fixture) setPorts(t *testing.T, name string, ports []string) {
 	}
 }
 
-func (f *fixture) interfaceOf(t *testing.T, name, element, port string, ifaceType cometv1alpha1.InterfaceType) *cometv1alpha1.Interface {
+func (f *fixture) interfaceOf(t *testing.T, name, element, port string, ifaceType cometv1alpha1.InterfaceType) {
 	t.Helper()
 	i := &cometv1alpha1.Interface{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: name},
@@ -66,8 +69,6 @@ func (f *fixture) interfaceOf(t *testing.T, name, element, port string, ifaceTyp
 	if err := f.Create(t.Context(), i); err != nil {
 		t.Fatal(err)
 	}
-
-	return i
 }
 
 // waitFleetPort waits for the interface's FleetPort condition, for its current
@@ -131,8 +132,8 @@ func TestInterfaceFleetPort(t *testing.T) {
 
 	t.Run("a physical interface is checked against the recorded ports", func(t *testing.T) {
 		f := newFixture(t, env)
-		f.syncElement(t, "switch-1")
-		f.setPorts(t, "switch-1", []string{"Ethernet1", "Ethernet2"})
+		f.syncElement(t)
+		f.setPorts(t, []string{"Ethernet1", "Ethernet2"})
 		f.interfaceOf(t, "match", "switch-1", "Ethernet1", cometv1alpha1.InterfaceTypeEthernet)
 		f.interfaceOf(t, "missing", "switch-1", "Ethernet9", cometv1alpha1.InterfaceTypeEthernet)
 
@@ -144,8 +145,8 @@ func TestInterfaceFleetPort(t *testing.T) {
 
 	t.Run("a loopback interface gets no condition", func(t *testing.T) {
 		f := newFixture(t, env)
-		f.syncElement(t, "switch-1")
-		f.setPorts(t, "switch-1", []string{"Ethernet1"})
+		f.syncElement(t)
+		f.setPorts(t, []string{"Ethernet1"})
 		f.interfaceOf(t, "loopback", "switch-1", "lo0", cometv1alpha1.InterfaceTypeLoopback)
 		f.interfaceOf(t, "physical", "switch-1", "Ethernet1", cometv1alpha1.InterfaceTypeEthernet)
 
@@ -158,7 +159,7 @@ func TestInterfaceFleetPort(t *testing.T) {
 		f := newFixture(t, env)
 		// A hand-authored element, and a synced one whose device has no ports.
 		f.element(t, func(*cometv1alpha1.NetworkElement) {})
-		f.syncElement(t, "switch-1")
+		f.syncElement(t)
 		f.interfaceOf(t, "authored", "element-1", "Ethernet1", cometv1alpha1.InterfaceTypeEthernet)
 		f.interfaceOf(t, "no-ports", "switch-1", "Ethernet1", cometv1alpha1.InterfaceTypeEthernet)
 
@@ -168,20 +169,20 @@ func TestInterfaceFleetPort(t *testing.T) {
 
 	t.Run("a change to the ports reconciles the element's interfaces", func(t *testing.T) {
 		f := newFixture(t, env)
-		f.syncElement(t, "switch-1")
+		f.syncElement(t)
 		f.interfaceOf(t, "port", "switch-1", "Ethernet3", cometv1alpha1.InterfaceTypeEthernet)
 		f.wantNoFleetPort(t, "port")
 
-		f.setPorts(t, "switch-1", []string{"Ethernet1"})
+		f.setPorts(t, []string{"Ethernet1"})
 		f.waitFleetPort(t, "port", metav1.ConditionFalse, cometv1alpha1.ReasonFleetPortNotFound,
 			"port Ethernet3 is not one of the 1 network ports Fleet records for element switch-1")
 
-		f.setPorts(t, "switch-1", []string{"Ethernet1", "Ethernet3"})
+		f.setPorts(t, []string{"Ethernet1", "Ethernet3"})
 		f.waitFleetPort(t, "port", metav1.ConditionTrue, cometv1alpha1.ReasonFleetPortFound,
 			"port Ethernet3 is one of the network ports Fleet records for element switch-1")
 
 		// The device loses its ports: the condition goes with them.
-		f.setPorts(t, "switch-1", nil)
+		f.setPorts(t, nil)
 		eventually(t, func() error {
 			var i cometv1alpha1.Interface
 			if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: "port"}, &i); err != nil {

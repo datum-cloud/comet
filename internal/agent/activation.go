@@ -8,9 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
@@ -28,6 +30,7 @@ import (
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/gnmi"
+	"go.datum.net/comet/internal/manager"
 	"go.datum.net/comet/internal/render"
 )
 
@@ -50,10 +53,12 @@ const clusterNamespace = "kube-system"
 //
 // Applying reports whether this agent is still sending the epoch's Set or
 // judging its health. An epoch the journal holds as Accepted that no Applier
-// is applying was left by an agent that stopped before its Set finished. The
-// element may or may not hold the change, so the agent journals it as
-// ApplyFailed and never sends it again. The agent's own Applier then
-// recovers it (see recoverer).
+// is applying was left by an agent that stopped before its Set finished, if
+// the epoch was Accepted when this agent first read the journal, or this
+// agent accepted it. An epoch another agent accepted since is that agent's
+// until acceptedDeadline. The element may or may not hold the change, so
+// the agent journals it as ApplyFailed and never sends it again. The
+// agent's own Applier then recovers it (see recoverer).
 //
 // An agent without an Applier still creates and binds each element's journal
 // while its deployment is at epoch zero, so a deployment promoted before the
@@ -93,8 +98,15 @@ type activationConfig struct {
 	// accepting runs right before the Accepted write. Tests hold it to make
 	// two agents race.
 	accepting func(types.NamespacedName)
+	// accepted runs right after the Accepted write and before Apply. Tests
+	// hold it to open the window in which another agent reads the epoch
+	// Accepted with no worker on it.
+	accepted func(types.NamespacedName)
 	// between runs between the two passes. Tests change objects there.
 	between func(types.NamespacedName)
+	// clock, when set, replaces the reconciler's clock. Tests fake it to pass
+	// the deadline of an epoch another agent accepted.
+	clock clock.Clock
 
 	// committed watches the health of committed epochs. Setup builds it with
 	// the agent's own applier; without one nothing commits, and Ready is
@@ -139,9 +151,28 @@ type activationReconciler struct {
 	// revision. They are not kept across a restart: the next session is
 	// compared again.
 	baselines map[types.NamespacedName]*baseline
+	// known are the Accepted epochs of each journal that the agent may
+	// record as ApplyFailed once no worker of its own holds them.
+	known map[types.NamespacedName]*knownEpochs
+}
+
+// knownEpochs are the Accepted epochs of one journal that no other live agent
+// can be applying: those Accepted when this agent first read the journal,
+// and those it accepted itself. The reconciler runs on the leader only, and
+// an agent stops once it loses the lease, so an epoch Accepted at the first
+// read was left by an agent that has stopped. Another agent can still write
+// Accepted after that, during a change of leader, and its epoch waits for
+// acceptedDeadline.
+type knownEpochs struct {
+	journal types.UID
+	epochs  map[int64]bool
 }
 
 func newActivationReconciler(elements networkElementReconciler, live client.Reader, providers *providers, c clock.Clock, config activationConfig) *activationReconciler {
+	if config.clock != nil {
+		c = config.clock
+	}
+
 	return &activationReconciler{elements: elements, live: live, providers: providers, clock: c, config: config, check: checkOutOfBand}
 }
 
@@ -166,19 +197,33 @@ type promotion struct {
 }
 
 // unfinished records as ApplyFailed every epoch of the journal still Accepted
-// with no worker of this agent on it: an agent stopped after accepting it and
-// before its Set finished. The element may hold the change, so it is never
-// sent again, and recovery decides. That holds for an epoch the deployment has
-// moved past too, which would otherwise never get an outcome. It returns the
-// journal to write, or nil if no epoch is left so.
-func (r *activationReconciler) unfinished(key types.NamespacedName, journal *cometv1alpha1.ActivationJournal, element string) (*cometv1alpha1.ActivationJournal, []int64, error) {
+// with no worker of this agent on it, once no other agent can be applying it:
+// an agent stopped after accepting it and before its Set finished. The
+// element may hold the change, so it is never sent again, and recovery
+// decides. That holds for an epoch the deployment has moved past too, which
+// would otherwise never get an outcome. It returns the journal to write, or
+// nil if no epoch is left so, and how long until the first epoch another
+// agent accepted passes acceptedDeadline, or 0 for none.
+func (r *activationReconciler) unfinished(key types.NamespacedName, d *cometv1alpha1.ConfigDeployment, journal *cometv1alpha1.ActivationJournal, element string) (*cometv1alpha1.ActivationJournal, []int64, time.Duration, error) {
 	if journal == nil {
-		return nil, nil, nil
+		return nil, nil, 0, nil
 	}
+	known := r.knownAccepted(key, journal)
+	now := r.clock.Now()
 	next := journal
 	var epochs []int64
+	var wait time.Duration
 	for _, e := range journal.Spec.Epochs {
 		if e.Stage != cometv1alpha1.ActivationStageAccepted || r.config.applier.Applying(key, e.Epoch) {
+			continue
+		}
+		if deadline := acceptedDeadline(&e, d, journal.Spec.DeploymentUID); !known[e.Epoch] && now.Before(deadline) {
+			// Another agent accepted it while this one ran, and can still be
+			// sending its Set.
+			if left := deadline.Sub(now); wait == 0 || left < wait {
+				wait = left
+			}
+
 			continue
 		}
 		var err error
@@ -186,15 +231,101 @@ func (r *activationReconciler) unfinished(key types.NamespacedName, journal *com
 			"the agent stopped after it accepted epoch %d and before its Set to element %s finished, so the element may or may not hold it: the agent never sends it again, and recovery compares the element with the revision",
 			e.Epoch, element), metav1.NewTime(r.clock.Now()))
 		if err != nil {
-			return nil, nil, fmt.Errorf("record epoch %d as ApplyFailed: %w", e.Epoch, err)
+			return nil, nil, 0, fmt.Errorf("record epoch %d as ApplyFailed: %w", e.Epoch, err)
 		}
 		epochs = append(epochs, e.Epoch)
 	}
 	if len(epochs) == 0 {
-		return nil, nil, nil
+		return nil, nil, wait, nil
 	}
 
-	return next, epochs, nil
+	return next, epochs, wait, nil
+}
+
+// knownAccepted returns the journal's Accepted epochs that no other live
+// agent can be applying, after recording them at the agent's first read of
+// the journal. It forgets an epoch once it is no longer Accepted.
+func (r *activationReconciler) knownAccepted(key types.NamespacedName, journal *cometv1alpha1.ActivationJournal) map[int64]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.known == nil {
+		r.known = map[types.NamespacedName]*knownEpochs{}
+	}
+	k := r.known[key]
+	first := k == nil || k.journal != journal.UID
+	out := map[int64]bool{}
+	for _, e := range journal.Spec.Epochs {
+		if e.Stage == cometv1alpha1.ActivationStageAccepted && (first || k.epochs[e.Epoch]) {
+			out[e.Epoch] = true
+		}
+	}
+	r.known[key] = &knownEpochs{journal: journal.UID, epochs: out}
+
+	return maps.Clone(out)
+}
+
+// acceptedOwn records that this agent accepted the journal's epoch.
+func (r *activationReconciler) acceptedOwn(key types.NamespacedName, journal types.UID, epoch int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.known == nil {
+		r.known = map[types.NamespacedName]*knownEpochs{}
+	}
+	k := r.known[key]
+	if k == nil || k.journal != journal {
+		k = &knownEpochs{journal: journal, epochs: map[int64]bool{}}
+		r.known[key] = k
+	}
+	k.epochs[epoch] = true
+}
+
+// forget drops what the agent knows of the deployment's journal.
+func (r *activationReconciler) forget(key types.NamespacedName) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.known, key)
+}
+
+// maxApplyTimeout is the longest apply timeout the activation settings allow.
+const maxApplyTimeout = 900 * time.Second
+
+// acceptedDeadline is a time by which an agent that accepted the epoch has
+// either moved it on from Accepted or stopped: its Set's apply timeout, and
+// the lease duration for the API calls around the Set and the time a leader
+// that lost the lease can still act, after the epoch was recorded. The
+// deployment holds the epoch's settings while it is at the epoch. Otherwise
+// the longest apply timeout the settings allow is used.
+//
+// The recorded time is from the other agent's clock, and the lease duration
+// also covers ordinary skew between the two. An agent whose journal writes
+// fail for longer while it still holds the lease can be past the deadline
+// with its Set sent. Then this agent records the epoch ApplyFailed, the
+// other agent's write of the Set's outcome fails on the stage, and recovery
+// compares the element with the revision before it sends anything.
+func acceptedDeadline(entry *cometv1alpha1.JournalEpoch, d *cometv1alpha1.ConfigDeployment, uid string) time.Time {
+	timeout := maxApplyTimeout
+	if d != nil && string(d.UID) == uid && d.Spec.ActivationEpoch == entry.Epoch && d.Spec.Activation != nil {
+		timeout = seconds(d.Spec.Activation.ApplyTimeoutSeconds)
+	}
+
+	// The recorded time keeps whole seconds only.
+	return entry.UpdatedAt.Add(timeout + manager.LeaseDuration + time.Second)
+}
+
+// requeueAt is what a reconcile returns once it has run: its own result or
+// error, else the failed baseline comparison, which backs off, else a requeue
+// at the deadline of an epoch another agent accepted. The two never meet,
+// because that epoch is pending and compareBaseline compares nothing while
+// one is.
+func requeueAt(result reconcile.Result, err, baselineErr error, deadline time.Duration) (reconcile.Result, error) {
+	if err != nil || !result.IsZero() {
+		return result, err
+	}
+	if baselineErr != nil {
+		return result, baselineErr
+	}
+
+	return reconcile.Result{RequeueAfter: deadline}, nil
 }
 
 // Reconcile accepts one deployment's active epoch, or records why it does not.
@@ -204,15 +335,14 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	// with backoff, once the rest of the reconcile has run: it never holds up
 	// an epoch.
 	var baselineErr error
-	defer func() {
-		if err == nil && result.IsZero() {
-			err = baselineErr
-		}
-	}()
+	// An epoch another agent accepted is queued again at its deadline.
+	var deadline time.Duration
+	defer func() { result, err = requeueAt(result, err, baselineErr, deadline) }()
 	var d cometv1alpha1.ConfigDeployment
 	if err := r.elements.client.Get(ctx, key, &d); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.unwatch(key)
+			r.forget(key)
 			r.heartbeats.forget(key)
 		}
 
@@ -223,6 +353,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		return reconcile.Result{}, err
 	} else if err != nil || !r.elements.holds(&element) {
 		r.unwatch(key)
+		r.forget(key)
 		r.heartbeats.forget(key)
 
 		return reconcile.Result{}, nil
@@ -252,7 +383,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		if rebindWaits(&d, journal, cluster) {
 			// The rebind waits for the old deployment's epoch, so its
 			// recovery goes ahead.
-			if _, err := r.settlePending(ctx, key, journal, element.Name); err != nil {
+			if _, deadline, err = r.settlePending(ctx, key, &d, journal, element.Name); err != nil {
 				return reconcile.Result{}, err
 			}
 		}
@@ -260,7 +391,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		// Without a journal there is no binding to report.
 		return reconcile.Result{}, r.report(ctx, &d, journal, conflict, conflict)
 	}
-	journal, err = r.settlePending(ctx, key, journal, element.Name)
+	journal, deadline, err = r.settlePending(ctx, key, &d, journal, element.Name)
 	if err != nil || journal == nil {
 		return reconcile.Result{}, err
 	}
@@ -614,10 +745,17 @@ func (r *activationReconciler) accept(ctx context.Context, p *promotion, rendere
 			// attempt reads what it recorded.
 			return reconcile.Result{}, nil
 		}
+		// The write may have landed. If it did, the epoch is this agent's,
+		// and no worker holds it.
+		r.acceptedOwn(key, next.UID, p.deployment.Spec.ActivationEpoch)
 
 		return reconcile.Result{}, fmt.Errorf("record epoch %d as Accepted: %w", p.deployment.Spec.ActivationEpoch, err)
 	}
+	r.acceptedOwn(key, next.UID, p.deployment.Spec.ActivationEpoch)
 	r.reporter.written(key, p.journal, next, "")
+	if r.config.accepted != nil {
+		r.config.accepted(key)
+	}
 	log.FromContext(ctx).Info("accepted an epoch", "epoch", p.deployment.Spec.ActivationEpoch, "revision", p.revision.Name)
 
 	input := p.input

@@ -120,8 +120,12 @@ type healthJudge struct {
 	// means the element reported none.
 	state       map[string]string
 	established map[peer]bool
-	synced      bool
-	changed     string
+	// fixed keeps established to the journal's list: a judge after the
+	// commit requires no peer it first sees Established, so its verdict is
+	// the same after an agent restart.
+	fixed   bool
+	synced  bool
+	changed string
 }
 
 // newHealthJudge expands each rule of the table per required peer and
@@ -278,17 +282,29 @@ func watchKey(p *gpb.Path) string { return declaration.FormatPath(&gpb.Path{Elem
 
 // observe takes one leaf a subscription reported.
 func (j *healthJudge) observe(l gnmi.Leaf) {
+	if l.Value == nil {
+		// A delete may name the leaf or a node above it, such as the
+		// neighbor's list entry or the whole list: every watched leaf under
+		// it is missing, so not up.
+		for _, w := range j.watches {
+			if deletes(l.Path, w.path) {
+				delete(j.state, w.key)
+			}
+		}
+		return
+	}
 	key := watchKey(l.Path)
 	if !slices.ContainsFunc(j.watches, func(w healthWatch) bool { return w.key == key }) {
 		return
 	}
-	if l.Value == nil {
-		delete(j.state, key)
-	} else if s, ok := scalarJSON(l.Value); ok {
+	if s, ok := scalarJSON(l.Value); ok {
 		j.state[key] = s
 	} else {
 		// A value the agent cannot read is not up.
 		j.state[key] = ""
+	}
+	if j.fixed {
+		return
 	}
 	// A peer is Established once every rule for it says so.
 	for _, w := range j.watches {
@@ -301,6 +317,28 @@ func (j *healthJudge) observe(l gnmi.Leaf) {
 			}
 		}
 	}
+}
+
+// deletes reports whether a delete of path removes the leaf at watched: path
+// names watched or a node above it. A path element without keys names every
+// entry of its list.
+func deletes(path, watched *gpb.Path) bool {
+	del, w := path.GetElem(), watched.GetElem()
+	if len(del) > len(w) {
+		return false
+	}
+	for i, e := range del {
+		if e.GetName() != w[i].GetName() {
+			return false
+		}
+		for k, v := range e.GetKey() {
+			if w[i].GetKey()[k] != v {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // allUp reports whether every watch of a subject is up. A subject with no

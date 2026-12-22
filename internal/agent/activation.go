@@ -93,6 +93,11 @@ type activationConfig struct {
 	accepting func(types.NamespacedName)
 	// between runs between the two passes. Tests change objects there.
 	between func(types.NamespacedName)
+
+	// committed watches the health of committed epochs. Setup builds it with
+	// the agent's own applier; without one nothing commits, and Ready is
+	// Programmed.
+	committed *committedWatches
 }
 
 // activationReconciler accepts each deployment's active epoch at the agent's
@@ -178,12 +183,18 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	key := req.NamespacedName
 	var d cometv1alpha1.ConfigDeployment
 	if err := r.elements.client.Get(ctx, key, &d); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.unwatch(key)
+		}
+
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 	var element cometv1alpha1.NetworkElement
 	if err := r.elements.client.Get(ctx, key, &element); client.IgnoreNotFound(err) != nil {
 		return reconcile.Result{}, err
 	} else if err != nil || !r.elements.holds(&element) {
+		r.unwatch(key)
+
 		return reconcile.Result{}, nil
 	}
 	// The journal is bound first, also by an agent that cannot apply, so a
@@ -198,6 +209,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			"this agent cannot apply a revision yet, so it accepts no epoch of deployment %s", d.Name), conflict)
 	}
 	if conflict != nil {
+		r.unwatch(key)
 		// Without a journal there is no binding to report.
 		return reconcile.Result{}, r.report(ctx, &d, journal, conflict, conflict)
 	}
@@ -214,6 +226,10 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 		log.FromContext(ctx).Info("accepted epochs were never applied", "epochs", epochs)
 		journal = next
+	}
+	// Before the next epoch is accepted, so its window alone judges it.
+	if err := r.watchCommitted(ctx, &d, &element, journal); err != nil {
+		return reconcile.Result{}, err
 	}
 	entry, v := journalVerdict(journal, &d)
 	if entry != nil {
@@ -639,6 +655,13 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 	if o, ok := programmed(d, j, applying); ok && declined == nil {
 		conditions[cometv1alpha1.DeploymentConditionProgrammed] = o
 		conditions[cometv1alpha1.DeploymentConditionReady] = o
+		// Reconcile ensures the watch before every report of a committed
+		// epoch. Without one, Ready stays Programmed.
+		if o.reason == cometv1alpha1.DeploymentReasonCommitted && r.config.committed != nil {
+			if health, ok := r.config.committed.health(client.ObjectKeyFromObject(d), d.UID, d.Spec.ActivationEpoch); ok {
+				conditions[cometv1alpha1.DeploymentConditionReady] = health
+			}
+		}
 	}
 	for conditionType, o := range conditions {
 		if conditionType == cometv1alpha1.DeploymentConditionRecoveryConflict && j == nil {
@@ -665,8 +688,8 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 // programmed is what the Programmed and Ready conditions say about the active
 // epoch, from its journal entry. It reports false while the journal, bound to
 // the deployment, holds no such entry, and for the stages recovery reports.
-// Ready is the same until a watch of health after the commit reports it.
-// applying reports whether a worker of this agent holds an epoch.
+// Ready is the same, except for a committed epoch whose health committed.go
+// watches. applying reports whether a worker of this agent holds an epoch.
 func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal, applying func(int64) bool) (outcome, bool) {
 	if j == nil || j.Spec.DeploymentUID != string(d.UID) {
 		return outcome{}, false

@@ -12,8 +12,10 @@
 // commit-confirmed extension driven by a clock the test supplies.
 //
 // Tests drive failures through the Target: refuse the last operation of a Set,
-// drop the connection before or after a Set, stall subscriptions, change
-// config out of band, report a different serial and drop every connection.
+// drop the connection before or after a Set, stall subscriptions, end them on
+// a live connection, change config out of band, delete a subtree reported as
+// one delete of its node, report a different serial and drop every
+// connection.
 // SetRequests and GetRequests record the requests received, so a test can
 // assert that none was sent, and Connections counts the open connections.
 //
@@ -26,6 +28,7 @@
 // Get returns the subtree at each path as one value. Subscribe reports
 // leaves, as a target does without allow_aggregation: its initial updates and
 // every later notification carry one update per added or changed leaf and one
-// delete per removed leaf, each under its full path. Config.ListKeys names the
+// delete per removed leaf, each under its full path, except for
+// Target.DeleteSubtreeOutOfBand. Config.ListKeys names the
 // key leaves of lists not keyed by "name".
 package gnmitest

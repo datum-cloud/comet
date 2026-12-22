@@ -442,20 +442,13 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 
 // overtaken reports whether a Release changed the revision at a withdrawal's
 // target after the withdrawal started, forward or in a return, so that the
-// withdrawal would now change more than the withdrawn prefixes. Its checks
-// passed when it started, and no revision changes, so a NotOnlyWithdrawal
-// refusal at a target that a Release promoted last means exactly that.
+// withdrawal would now change more than the withdrawn prefixes. A
+// NotOnlyWithdrawal refusal at a target that no Release has promoted since
+// is the withdrawal's own, and fails it there.
 func (r *releaseReconciler) overtaken(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
 	deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) (bool, error) {
 	d := deployments[target.Deployment]
-	if d == nil || string(d.UID) != target.DeploymentUID || d.Spec.AuthorizationRef == nil || release.Status.StartedAt == nil {
-		return false, nil
-	}
-	i := slices.IndexFunc(authorizations, func(a cometv1alpha1.ReleaseAuthorization) bool { return string(a.UID) == d.Spec.AuthorizationRef.UID })
-	if i < 0 {
-		return false, nil
-	}
-	if authorizations[i].Spec.Type != cometv1alpha1.ReleaseTypeRelease {
+	if d == nil || string(d.UID) != target.DeploymentUID || !promotedByReleaseSince(d, release, authorizations) {
 		return false, nil
 	}
 	objects, err := r.targetObjects(ctx, release.Namespace, target)
@@ -465,6 +458,21 @@ func (r *releaseReconciler) overtaken(ctx context.Context, release *cometv1alpha
 	var refused *targetError
 
 	return errors.As(checkTarget(release, target, objects), &refused) && refused.reason == cometv1alpha1.ReleaseReasonNotOnlyWithdrawal, nil
+}
+
+// promotedByReleaseSince reports whether a Release promoted the deployment at
+// an epoch above the one it had when the withdrawal started. A deployment
+// without a start epoch, or whose last promotion's authorization is gone,
+// does not count.
+func promotedByReleaseSince(d *cometv1alpha1.ConfigDeployment, withdrawal *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) bool {
+	i := slices.IndexFunc(withdrawal.Status.StartEpochs, func(e cometv1alpha1.StartEpoch) bool { return e.Deployment == d.Name })
+	if i < 0 || d.Spec.ActivationEpoch <= withdrawal.Status.StartEpochs[i].Epoch || d.Spec.AuthorizationRef == nil || promotedUnder(d, withdrawal) {
+		return false
+	}
+
+	return slices.ContainsFunc(authorizations, func(a cometv1alpha1.ReleaseAuthorization) bool {
+		return string(a.UID) == d.Spec.AuthorizationRef.UID && a.Spec.Type == cometv1alpha1.ReleaseTypeRelease
+	})
 }
 
 func overtakenMessage(targets []string) string {

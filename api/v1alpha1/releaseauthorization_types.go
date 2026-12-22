@@ -137,8 +137,9 @@ const (
 const ReleaseConditionDomainSplit = "DomainSplit"
 
 // ReleaseConditionOvertaken is True on an EmergencyWithdrawal once a Release
-// has changed the revision at one of its targets after the withdrawal
-// started. The withdrawal leaves those targets untouched, goes on with the
+// has promoted one of its targets at an epoch above the one the withdrawal
+// recorded when it started, so that the withdrawal no longer only withdraws
+// prefixes there. The withdrawal leaves those targets untouched, goes on with the
 // others and then fails. Its message names the targets.
 const ReleaseConditionOvertaken = "Overtaken"
 
@@ -399,7 +400,9 @@ type ReleaseAuthorizationStatus struct {
 
 	// StartEpochs records each target deployment's activation epoch when
 	// the release started. A Release that restores prefixes does not lift
-	// one that a deployment revoked at a later epoch. It is written with
+	// one that a deployment revoked at a later epoch, and an
+	// EmergencyWithdrawal leaves a target that a Release promoted at a later
+	// epoch to a new withdrawal. It is written with
 	// the Started phase and never changes.
 	// +optional
 	// +listType=map

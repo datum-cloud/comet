@@ -312,11 +312,12 @@ func (r *releaseReconciler) nextReturn(ctx context.Context, release *cometv1alph
 
 		return reconcile.Result{}, nil
 	}
-	// The input manifest pins the release's revisions, not the ones it
-	// returns to.
-	plain := release.DeepCopy()
-	plain.Spec.InputManifest = nil
-	err = checkTarget(plain, back, objects)
+	returning := returnAuthorization(release)
+	err = checkTarget(returning, back, objects)
+	if err == nil {
+		// The prefixes the release restored are revoked again by the return.
+		err = originatesRestored(release, back, objects)
+	}
 	if err == nil {
 		err = checkSequence(objects.deployment, release, authorizations)
 	}
@@ -325,7 +326,7 @@ func (r *releaseReconciler) nextReturn(ctx context.Context, release *cometv1alph
 	}
 	var result reconcile.Result
 	if err == nil {
-		result.RequeueAfter, err = r.promoteNext(ctx, release, back, objects, inFlight(deployments, authorizations), waitFor)
+		result.RequeueAfter, err = r.promoteNext(ctx, returning, back, objects, inFlight(deployments, authorizations), waitFor)
 	}
 	var refused *targetError
 	var missing *missingPolicyError
@@ -341,6 +342,33 @@ func (r *releaseReconciler) nextReturn(ctx context.Context, release *cometv1alph
 	default:
 		return result, err
 	}
+}
+
+// returnAuthorization returns the release as a return promotes under it. The
+// input manifest pins the release's revisions, not the ones it returns to. A
+// return also takes back what the release did to the revoked prefixes: every
+// prefix it restored was revoked at each target when it started, so the
+// return revokes it again and records that at the return's epoch, as a
+// withdrawal of it would. Its name and UID stay the release's.
+func returnAuthorization(release *cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.ReleaseAuthorization {
+	returning := release.DeepCopy()
+	returning.Spec.InputManifest = nil
+	returning.Spec.WithdrawnPrefixes = slices.Clone(release.Spec.RestoredPrefixes)
+	returning.Spec.RestoredPrefixes = nil
+
+	return returning
+}
+
+// originatesRestored returns a targetError if the revision a member returns to
+// originates a prefix the release restored, which the return revokes again.
+func originatesRestored(release *cometv1alpha1.ReleaseAuthorization, back *cometv1alpha1.ReleaseTarget, objects *targetObjects) error {
+	prefix, err := originatedWithin(objects.revision, release.Spec.RestoredPrefixes)
+	if err != nil || prefix == "" {
+		return err
+	}
+
+	return &targetError{cometv1alpha1.ReleaseReasonRevokedPrefix,
+		fmt.Sprintf("deployment %s: revision %s originates %s, which the return revokes again", back.Deployment, back.Revision, prefix)}
 }
 
 // splitDomain ends the release with the domain Split. Recovery is not

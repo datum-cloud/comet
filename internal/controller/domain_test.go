@@ -359,3 +359,90 @@ func TestReturnToRevokedPrefix(t *testing.T) {
 		t.Errorf("DomainSplit = %+v, want True naming rack-1 and the revoked prefix", cond)
 	}
 }
+
+// TestReturnRevokesRestoredPrefix returns element-1 under a release that
+// restored withdrawnPrefix there: the return revokes it again, recorded at
+// the return's epoch, and keeps the prefix revoked that the release did not
+// restore.
+func TestReturnRevokesRestoredPrefix(t *testing.T) {
+	one, two := member("element-1"), member("element-2")
+	previous := revisionOf(one.element, "b")
+	setResources(t, previous, network(keptPrefix))
+	setResources(t, one.revision, network(withdrawnPrefix, keptPrefix))
+	release := inPhase(testRelease("release-1", 2, one, two), cometv1alpha1.ReleasePhaseStarted)
+	release.Spec.RestoredPrefixes = []string{withdrawnPrefix}
+	release.Status.Domains = []cometv1alpha1.DomainStatus{{
+		Name: "rack-1", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-1", "element-2"}, FailedMember: "element-2",
+	}}
+	// The release's promotion lifted withdrawnPrefix and kept otherRevoked.
+	d := one.deployment
+	activate(d, one.revision, 2, string(release.UID))
+	d.Spec.Recovery = &cometv1alpha1.Recovery{
+		TargetRevisionRef: revisionRef(previous), TargetDependencyDigest: previous.Spec.ActivationDependencyDigest,
+		RevokedPrefixes: []string{otherRevoked}, Revocations: []cometv1alpha1.Revocation{{Prefix: otherRevoked, Epoch: 1}},
+	}
+	applied(d)
+	stageRevision(d, previous, cometv1alpha1.ChangeClassNonDisruptive)
+	w := newRollout(append(members(one, two), previous, release)...)
+	w.step(t, release)
+	w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonPromoting)
+	got := w.deployment(t, "element-1")
+	if got.Spec.ActivationEpoch != 3 || activeRevision(got) != previous.Name || got.Spec.AuthorizationRef.UID != string(release.UID) {
+		t.Fatalf("spec = %+v, want a return to %s at epoch 3 under %s", got.Spec, previous.Name, release.Name)
+	}
+	r := got.Spec.Recovery
+	if r == nil || !slices.Equal(r.RevokedPrefixes, []string{otherRevoked, withdrawnPrefix}) {
+		t.Fatalf("recovery = %+v, want %s and %s revoked", r, otherRevoked, withdrawnPrefix)
+	}
+	want := []cometv1alpha1.Revocation{{Prefix: otherRevoked, Epoch: 1}, {Prefix: withdrawnPrefix, Epoch: 3}}
+	if !slices.Equal(r.Revocations, want) {
+		t.Errorf("revocations = %+v, want %+v", r.Revocations, want)
+	}
+	// The release's revision originates the restored prefix, so the return
+	// has no recovery target.
+	if r.TargetRevisionRef != nil {
+		t.Errorf("recovery target = %s, want none", r.TargetRevisionRef.Name)
+	}
+
+	t.Run("a previous revision that originates it splits the domain", func(t *testing.T) {
+		setResources(t, previous, network(withdrawnPrefix, keptPrefix))
+		release.Status.Domains[0].Phase = cometv1alpha1.DomainPhaseInProgress
+		w := newRollout(append(members(one, two), previous, release)...)
+		w.step(t, release)
+		w.want(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainSplit)
+		w.epoch(t, "element-1", 2)
+	})
+}
+
+// TestPromotedByReleaseSince decides whether a NotOnlyWithdrawal refusal at a
+// withdrawal's target is a release overtaking it or the withdrawal's own.
+func TestPromotedByReleaseSince(t *testing.T) {
+	m := member("element-1")
+	release := inPhase(testRelease("release-1", 1, m), cometv1alpha1.ReleasePhaseStarted)
+	withdrawal := inPhase(withdrawalOf("withdrawal-1", 2, m), cometv1alpha1.ReleasePhaseStarted)
+	other := inPhase(withdrawalOf("withdrawal-0", 3, m), cometv1alpha1.ReleasePhaseFailed)
+	for name, tc := range map[string]struct {
+		epoch         int64
+		authorization string
+		startEpochs   []cometv1alpha1.StartEpoch
+		want          bool
+	}{
+		"release promoted it since":          {3, "release-1-uid", []cometv1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 2}}, true},
+		"no promotion since, wrong revision": {2, "release-1-uid", []cometv1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 2}}, false},
+		"the withdrawal promoted it":         {3, "withdrawal-1-uid", []cometv1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 2}}, false},
+		"another withdrawal promoted it":     {3, "withdrawal-0-uid", []cometv1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 2}}, false},
+		"its release is gone":                {3, "deleted-uid", []cometv1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 2}}, false},
+		"no start epoch for it":              {3, "release-1-uid", []cometv1alpha1.StartEpoch{{Deployment: "element-2", Epoch: 0}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := m.deployment.DeepCopy()
+			activate(d, m.revision, tc.epoch, tc.authorization)
+			w := withdrawal.DeepCopy()
+			w.Status.StartEpochs = tc.startEpochs
+			authorizations := []cometv1alpha1.ReleaseAuthorization{*release, *w, *other}
+			if got := promotedByReleaseSince(d, w, authorizations); got != tc.want {
+				t.Errorf("promoted by a release since = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

@@ -470,7 +470,9 @@ spec:
                 description: |-
                   StartEpochs records each target deployment's activation epoch when
                   the release started. A Release that restores prefixes does not lift
-                  one that a deployment revoked at a later epoch. It is written with
+                  one that a deployment revoked at a later epoch, and an
+                  EmergencyWithdrawal leaves a target that a Release promoted at a later
+                  epoch to a new withdrawal. It is written with
                   the Started phase and never changes.
                 items:
                   description: |-

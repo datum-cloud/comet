@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -300,6 +301,10 @@ func (r *releaseReconciler) restoreDrift(ctx context.Context, a *cometv1alpha1.R
 		return reconcile.Result{}, err
 	}
 	r.reportRestores(a, deployments)
+	wait, err := r.countRestores(ctx, authorizations, deployments)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 	elements, err := r.elementList(ctx, a.Namespace)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -339,7 +344,9 @@ func (r *releaseReconciler) restoreDrift(ctx context.Context, a *cometv1alpha1.R
 		}
 	}
 
-	return reconcile.Result{}, nil
+	// A delayed restore and a reset window end on a deadline, which no watch
+	// reports.
+	return reconcile.Result{RequeueAfter: sooner(wait, state.delayed)}, nil
 }
 
 // restoreState is what one run of a DriftRestore read from the API server.
@@ -355,6 +362,8 @@ type restoreState struct {
 	// waiting names, by failure domain, the first member in name order that
 	// this run found waiting for its restore.
 	waiting map[domainKey]string
+	// delayed is how long until the first delayed restore may start, or 0.
+	delayed time.Duration
 }
 
 // restoreNext promotes the deployment's committed revision under the
@@ -396,6 +405,15 @@ func (r *releaseReconciler) restoreNext(ctx context.Context, a *cometv1alpha1.Re
 	}
 	if other, _ := domainInProgress(d.Name, s.authorizations); other != nil {
 		logger.Info("the drift is not restored", "reason", "release "+other.Name+" has its failure domain in progress")
+
+		return false, nil
+	}
+	// A restore that follows others in a row waits for its delay. It holds no
+	// other member meanwhile.
+	if now := r.clock.Now(); restoreWait(d, now) > 0 {
+		s.delayed = sooner(s.delayed, restoreWait(d, now))
+		r.reportRestoreDelayed(a, d, now)
+		logger.Info("the drift is not restored yet", "reason", "its restore waits for the delay after the last one")
 
 		return false, nil
 	}
@@ -465,6 +483,7 @@ func (r *releaseReconciler) restoreStarted(a *cometv1alpha1.ReleaseAuthorization
 	}
 	r.restoring[d.UID] = restoreSeen{namespace: d.Namespace, epoch: epoch}
 	delete(r.restoreRefusals, d.UID)
+	delete(r.restoreDelays, d.UID)
 	if r.events != nil {
 		r.events.Eventf(d, a, corev1.EventTypeNormal, eventRestoreStarted, "RestoreDrift", "%s",
 			capNote(fmt.Sprintf("%s: promoted the committed revision %s of deployment %s again at epoch %d, to restore its drift", describeRelease(a), c.revision, d.Name, epoch)))

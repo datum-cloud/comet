@@ -13,6 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,6 +35,10 @@ type controllerEnv struct {
 	// stop stops the controller.
 	stop func()
 
+	// clock replaces the release reconciler's clock, and is nil for the real
+	// one.
+	clock clock.PassiveClock
+
 	// t is the test that started the API server, which outlives a restart.
 	t *testing.T
 }
@@ -43,8 +48,16 @@ type controllerEnv struct {
 // the test ends.
 func startController(t *testing.T) *controllerEnv {
 	t.Helper()
+
+	return startControllerOn(t, nil)
+}
+
+// startControllerOn is startController with the release reconciler on this
+// clock, which the test steps.
+func startControllerOn(t *testing.T, clk clock.PassiveClock) *controllerEnv {
+	t.Helper()
 	env := testenv.Start(t, testenv.WithWebhooks())
-	c := &controllerEnv{Env: env, identities: newIdentities(t, env), t: t}
+	c := &controllerEnv{Env: env, identities: newIdentities(t, env), clock: clk, t: t}
 	c.run(t)
 
 	return c
@@ -71,7 +84,9 @@ func (c *controllerEnv) run(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Setup(mgr, testConfig()); err != nil {
+	cfg := testConfig()
+	cfg.clock = c.clock
+	if err := Setup(mgr, cfg); err != nil {
 		t.Fatal(err)
 	}
 	// Not t.Context(), which ends before the cleanups that delete objects

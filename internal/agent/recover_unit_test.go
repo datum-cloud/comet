@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
@@ -217,4 +218,32 @@ func TestUnfinished(t *testing.T) {
 		// A journal with another UID is read for the first time.
 		failed(t, r, journal("j2", committed, accepted), []int64{2}, 0)
 	})
+}
+
+// TestRequeueAt checks that a reconcile with nothing else to return is queued
+// again at the deadline of an epoch another agent accepted.
+func TestRequeueAt(t *testing.T) {
+	failed, baseline := errors.New("failed"), errors.New("baseline")
+	for _, tc := range []struct {
+		name        string
+		result      reconcile.Result
+		err         error
+		baselineErr error
+		deadline    time.Duration
+		want        reconcile.Result
+		wantErr     error
+	}{
+		{name: "nothing to do", want: reconcile.Result{}},
+		{name: "a deadline", deadline: time.Minute, want: reconcile.Result{RequeueAfter: time.Minute}},
+		{name: "an error", err: failed, deadline: time.Minute, wantErr: failed},
+		{name: "a result of its own", result: reconcile.Result{RequeueAfter: time.Second}, deadline: time.Minute, want: reconcile.Result{RequeueAfter: time.Second}},
+		{name: "a failed baseline comparison", baselineErr: baseline, wantErr: baseline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := requeueAt(tc.result, tc.err, tc.baselineErr, tc.deadline)
+			if got != tc.want || !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) {
+				t.Errorf("requeueAt = %+v, %v; want %+v, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
 }

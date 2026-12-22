@@ -281,6 +281,13 @@ const maxApplyTimeout = 900 * time.Second
 // that lost the lease can still act, after the epoch was recorded. The
 // deployment holds the epoch's settings while it is at the epoch. Otherwise
 // the longest apply timeout the settings allow is used.
+//
+// The recorded time is from the other agent's clock, and the lease duration
+// also covers ordinary skew between the two. An agent whose journal writes
+// fail for longer while it still holds the lease can be past the deadline
+// with its Set sent. Then this agent records the epoch ApplyFailed, the
+// other agent's write of the Set's outcome fails on the stage, and recovery
+// compares the element with the revision before it sends anything.
 func acceptedDeadline(entry *cometv1alpha1.JournalEpoch, d *cometv1alpha1.ConfigDeployment, uid string) time.Time {
 	timeout := maxApplyTimeout
 	if d != nil && string(d.UID) == uid && d.Spec.ActivationEpoch == entry.Epoch && d.Spec.Activation != nil {
@@ -289,6 +296,22 @@ func acceptedDeadline(entry *cometv1alpha1.JournalEpoch, d *cometv1alpha1.Config
 
 	// The recorded time keeps whole seconds only.
 	return entry.UpdatedAt.Add(timeout + manager.LeaseDuration + time.Second)
+}
+
+// requeueAt is what a reconcile returns once it has run: its own result or
+// error, else the failed baseline comparison, which backs off, else a requeue
+// at the deadline of an epoch another agent accepted. The two never meet,
+// because that epoch is pending and compareBaseline compares nothing while
+// one is.
+func requeueAt(result reconcile.Result, err, baselineErr error, deadline time.Duration) (reconcile.Result, error) {
+	if err != nil || !result.IsZero() {
+		return result, err
+	}
+	if baselineErr != nil {
+		return result, baselineErr
+	}
+
+	return reconcile.Result{RequeueAfter: deadline}, nil
 }
 
 // Reconcile accepts one deployment's active epoch, or records why it does not.
@@ -300,14 +323,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	var baselineErr error
 	// An epoch another agent accepted is queued again at its deadline.
 	var deadline time.Duration
-	defer func() {
-		if err == nil && result.IsZero() {
-			err = baselineErr
-		}
-		if err == nil && result.IsZero() {
-			result.RequeueAfter = deadline
-		}
-	}()
+	defer func() { result, err = requeueAt(result, err, baselineErr, deadline) }()
 	var d cometv1alpha1.ConfigDeployment
 	if err := r.elements.client.Get(ctx, key, &d); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -322,6 +338,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		return reconcile.Result{}, err
 	} else if err != nil || !r.elements.holds(&element) {
 		r.unwatch(key)
+		r.forget(key)
 
 		return reconcile.Result{}, nil
 	}
@@ -712,6 +729,9 @@ func (r *activationReconciler) accept(ctx context.Context, p *promotion, rendere
 			// attempt reads what it recorded.
 			return reconcile.Result{}, nil
 		}
+		// The write may have landed. If it did, the epoch is this agent's,
+		// and no worker holds it.
+		r.acceptedOwn(key, next.UID, p.deployment.Spec.ActivationEpoch)
 
 		return reconcile.Result{}, fmt.Errorf("record epoch %d as Accepted: %w", p.deployment.Spec.ActivationEpoch, err)
 	}

@@ -11,14 +11,12 @@ import (
 	"io"
 	"time"
 
-	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/render"
-	"go.datum.net/comet/pkg/declaration"
 )
 
 // The exit codes of "comet element diff", as diff(1) has them.
@@ -249,22 +247,4 @@ func compareCommitted(ctx context.Context, conn *Connection, revision *cometv1al
 	}
 
 	return difference, nil
-}
-
-// platformPaths parses the platform's owned and never-owned paths.
-func platformPaths(platform *cometv1alpha1.Platform) (owned, never []*gpb.Path, err error) {
-	for _, list := range []struct {
-		from []string
-		to   *[]*gpb.Path
-	}{{platform.Spec.OwnedPaths, &owned}, {platform.Spec.NeverOwnedPaths, &never}} {
-		for _, s := range list.from {
-			p, err := declaration.ParsePath(s)
-			if err != nil {
-				return nil, nil, fmt.Errorf("platform %s: %w", platform.Name, err)
-			}
-			*list.to = append(*list.to, p)
-		}
-	}
-
-	return owned, never, nil
 }

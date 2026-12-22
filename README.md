@@ -3,8 +3,8 @@
 This repository ships two command-line tools:
 
 - [`comet`](#comet-cli) is the operator's CLI for network element configuration.
-  It is at an early stage: it has one command, and the others it will have are
-  described in the [design](docs/design.md).
+  It is at an early stage: it exports, imports, compares and shows elements,
+  and the commands it will have are described in the [design](docs/design.md).
 - [`comet-ssh`](#comet-ssh) runs CLI commands against network devices and
   collects their running configurations over SSH, using
   [scrapligo](https://github.com/scrapli/scrapligo).
@@ -63,10 +63,9 @@ gh attestation verify comet-ssh_<version>_linux_amd64.tar.gz --repo datum-cloud/
 ## comet CLI
 
 `comet` prints its version with `--version`. Its commands are
-`comet element export`, `comet element diff` and `comet element show`; the
-[design](docs/design.md) describes the import command it will have. If you run
-`comet exec` or `comet config`, it exits with status 1 and an error naming the
-`comet-ssh` command to use instead.
+`comet element export`, `comet element import`, `comet element diff` and
+`comet element show`. If you run `comet exec` or `comet config`, it exits with
+status 1 and an error naming the `comet-ssh` command to use instead.
 
 `comet element` commands read the cluster that your kubeconfig names
 (`$KUBECONFIG`, then `~/.kube/config`). `--context` chooses a context other
@@ -102,6 +101,45 @@ file is written with mode 0600 through a temporary file and a rename, so an
 interrupted export leaves the earlier file as it was. When no element
 qualifies, the command fails and writes nothing, so the last exported file
 stays usable.
+
+### Importing an element's config
+
+`comet element import <element>` reads the config an element holds under its
+`Platform`'s owned paths over gNMI and writes it as typed objects in YAML,
+ready to commit to the deployment repo:
+
+```sh
+comet element import leaf-1 --namespace network --output-dir network/leaf-1
+```
+
+The [enrollment guide](docs/enrollment.md) puts the command in context: the
+steps Baseline, import, Shadow and the first `NoChange` release, and importing
+again to keep a hands-on change.
+
+The command needs the [config file](#config-file) and runs the platform's
+[provider on your machine](#providers-on-a-workstation). It writes what the
+provider returns and filters nothing:
+
+- One object for each definition, whether or not anything refers to it, and
+  one `Interface` for each port whose config differs from the unused-port
+  config.
+- Each object has the element's namespace, the label
+  `comet.datumapis.com/managed-by: deployment-repo` and no status.
+- Objects are ordered by kind and then name, so two imports of the same config
+  write the same bytes.
+
+With `--output-dir`/`-o` each object goes to `<kind in lower case>-<name>.yaml`
+in that directory, through a temporary file and a rename. A file of the same
+name is replaced and every other file stays as it is. Without the flag the
+objects are one multi-document stream on standard output.
+
+If the provider cannot represent a leaf, the command prints each refused
+leaf's path and reason on standard error, sorted by path, and exits with
+status 1. It then creates no file and prints nothing on standard output.
+
+`--address` and `--platform-file` reach an element that is not in the cluster
+(with `--port`, `--tls-server-name` and `--serial` as needed). `--namespace` is
+then required.
 
 ### Comparing an element with its committed revision
 

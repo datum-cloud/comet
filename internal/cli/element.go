@@ -23,7 +23,9 @@ func NewElementCommand() *cobra.Command {
 	}
 	cluster.addFlags(cmd.PersistentFlags())
 	one := &elementCommand{cluster: &cluster}
-	cmd.AddCommand(newElementExportCommand(&cluster), newElementDiffCommand(one), newElementShowCommand(one))
+	cmd.AddCommand(newElementExportCommand(&cluster))
+	cmd.AddCommand(newElementImportCommand(&cluster))
+	cmd.AddCommand(newElementDiffCommand(one), newElementShowCommand(one))
 
 	return cmd
 }

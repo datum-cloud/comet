@@ -239,19 +239,20 @@ jobs:
           echo "SBOMs:"
           ls dist/*.sbom.json
 
+      # A snapshot build loads one image per platform, tagged with an arch
+      # suffix. Each of the five must exist for both platforms, run as a
+      # non-root user and print its version.
       - name: Check the images
         run: |
-          docker image ls
-          jq -r '.[] | select(.type | test("Docker")) | "\(.type) \(.name) \(.goos // "") \(.goarch // "")"' dist/artifacts.json
           for name in comet-controller comet-agent comet-galactic comet-inventory-fleet comet-provider-reference; do
-            ref="ghcr.io/datum-cloud/${name}"
-            id="$(docker image ls --format '{{.Repository}}:{{.Tag}}' "$ref" | head -n1)"
-            test -n "$id" || { echo "::error::no image built for ${name}"; exit 1; }
-            user="$(docker image inspect --format '{{.Config.User}}' "$id")"
-            case "$user" in
-              ''|0|root|0:*|root:*) echo "::error::${name} runs as root (user '${user}')"; exit 1 ;;
-            esac
-            platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$id")"
-            echo "${name}: ${id} ${platform}"
-            docker run --rm --platform "$platform" "$id" --version
+            for arch in amd64 arm64; do
+              id="$(docker image ls --format '{{.Repository}}:{{.Tag}}' "ghcr.io/datum-cloud/${name}" | grep -- "-${arch}$" | head -n1 || true)"
+              test -n "$id" || { echo "::error::no ${arch} image built for ${name}"; exit 1; }
+              user="$(docker image inspect --format '{{.Config.User}}' "$id")"
+              case "$user" in
+                ''|0|root|0:*|root:*) echo "::error::${name} ${arch} runs as root (user '${user}')"; exit 1 ;;
+              esac
+              echo "${name} ${arch}: ${id}"
+              docker run --rm --platform "linux/${arch}" "$id" --version
+            done
           done

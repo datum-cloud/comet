@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -302,6 +303,45 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 		return
 	}
 
+	judge, configured, known, err := a.judge(act)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "read the health table and the peers")
+		judge = &healthJudge{broken: fmt.Sprintf("the agent could not read the health table of Platform %s or the BGP neighbors of ConfigRevision %s",
+			act.Platform.Name, act.Revision.Name)}
+	}
+	peersOf := func() []cometv1alpha1.EstablishedPeer {
+		if !known {
+			// Without the config's peers the agent cannot tell which left it.
+			return act.Journal.Spec.EstablishedPeers
+		}
+		// A judge that could not read the health table learned nothing,
+		// but still drops the peers that left the config.
+		return judge.establishedPeers(configured, act.Journal.Spec.EstablishedPeers)
+	}
+	// The peers already Established must be Established again when the
+	// window ends, so the agent reads them first. It sends no Set whose
+	// health it cannot judge, nor one whose peers the journal cannot record,
+	// nor one on another session than the epoch was checked on.
+	session := act.Session
+	why = a.seed(ctx, act, judge, seconds(settings.ApplyTimeoutSeconds))
+	if why == "" {
+		why = tooManyPeers(len(peersOf()), d.Name, epoch)
+	}
+	if why != "" {
+		if ctx.Err() == nil {
+			a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+				return applyFailed(j, epoch, notSent(why, epoch), now)
+			})
+		}
+
+		return
+	}
+	if ctx.Err() != nil {
+		// The agent stops before the Set. The next one finds the epoch
+		// Accepted and records it as ApplyFailed.
+		return
+	}
+
 	// The element rolls a commit-confirmed change back once its rollback
 	// duration ends, counted from about when it takes the Set. The window and
 	// the confirmation end by then, on the agent's clock.
@@ -315,7 +355,7 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	// without commit-confirmed.
 	judgeBy := a.config.clock.Now().Add(rollbackDuration(settings))
 	sent := a.config.clock.Now()
-	failure := a.set(ctx, act.Session, applyRequest(act.Rendered, commit), seconds(settings.ApplyTimeoutSeconds))
+	failure := a.set(ctx, session, applyRequest(act.Rendered, commit), seconds(settings.ApplyTimeoutSeconds))
 	if ctx.Err() != nil {
 		// The agent stops. The next one finds the epoch Accepted and records it
 		// as ApplyFailed, since the element may hold it.
@@ -338,22 +378,7 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	}
 	log.FromContext(ctx).Info("applied an epoch")
 
-	judge, configured, known, err := a.judge(act)
-	if err != nil {
-		log.FromContext(ctx).Error(err, "read the health table and the peers")
-		judge = &healthJudge{broken: fmt.Sprintf("the agent could not read the health table of Platform %s or the BGP neighbors of ConfigRevision %s",
-			act.Platform.Name, act.Revision.Name)}
-	}
-	peersOf := func() []cometv1alpha1.EstablishedPeer {
-		if !known {
-			// Without the config's peers the agent cannot tell which left it.
-			return act.Journal.Spec.EstablishedPeers
-		}
-		// A judge that could not read the health table learned nothing,
-		// but still drops the peers that left the config.
-		return judge.establishedPeers(configured, act.Journal.Spec.EstablishedPeers)
-	}
-	session, why := a.stabilize(deadline, key, w, act, judge, judgeBy)
+	session, why = a.stabilize(deadline, key, w, act, session, judge, judgeBy)
 	if ctx.Err() != nil {
 		return
 	}
@@ -400,6 +425,21 @@ func capPeers(peers []cometv1alpha1.EstablishedPeer, element string, epoch int64
 
 	return peers[:maxEstablishedPeers], fmt.Sprintf("element %s has %d established BGP peers, more than the %d the journal records, so the agent cannot commit epoch %d",
 		element, len(peers), maxEstablishedPeers, epoch)
+}
+
+// notSent is the detail of an epoch that ends before its Set, for why.
+func notSent(why string, epoch int64) string {
+	return fmt.Sprintf("%s, so the agent sent nothing to the element: the element does not hold epoch %d, and the agent never sends it", why, epoch)
+}
+
+// tooManyPeers says why an epoch is not sent when the element has more
+// established peers before its Set than the journal can record, or "".
+func tooManyPeers(n int, element string, epoch int64) string {
+	if n <= maxEstablishedPeers {
+		return ""
+	}
+
+	return fmt.Sprintf("element %s has %d established BGP peers before the Set of epoch %d, more than the %d the journal records", element, n, epoch, maxEstablishedPeers)
 }
 
 // commitID names the commit of a deployment's epoch, so that a later leader
@@ -576,6 +616,67 @@ func (a *applier) judge(act *Activation) (judge *healthJudge, configured []peer,
 		act.Journal.Spec.EstablishedPeers), configured, true, nil
 }
 
+// seed reads the peers the element reports Established before the Set, on a
+// health subscription that has synced, and hands them to the judge as seeded.
+// The judge watches only peers that stay in the revision's config, so a peer
+// the revision removes is never seeded. A subscription that ends on a live
+// session is opened again with backoff, within timeout.
+//
+// The epoch was checked on act.Session alone: the platform's OS version, the
+// out-of-band check and the rendered digest all hold for it. So a session
+// that ends ends the epoch before its Set, and the Set never goes out on the
+// next one.
+//
+// seed returns "", or why the epoch ends before its Set. It returns "" too if
+// ctx ends.
+func (a *applier) seed(ctx context.Context, act *Activation, judge *healthJudge, timeout time.Duration) string {
+	session := act.Session
+	paths := judge.peerPaths()
+	if judge.broken != "" || len(paths) == 0 {
+		return ""
+	}
+	element, epoch := act.Deployment.Name, act.Deployment.Spec.ActivationEpoch
+	ended := fmt.Sprintf("the session to element %s that epoch %d was checked on ended before its Set", element, epoch)
+	call, cancel := a.withTimeout(ctx, timeout)
+	defer cancel()
+	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
+	for call.Err() == nil {
+		if session == nil || session.Err() != nil {
+			return ended
+		}
+		judge.restart()
+		judge.seeding = true
+		synced := false
+		watch, stop := context.WithCancel(call)
+		err := session.WatchLeaves(watch, paths, func() {
+			// The current values are in: the peers are known.
+			synced = true
+			judge.seed()
+			stop()
+		}, judge.observe)
+		stop()
+		// The window watches on a subscription of its own.
+		judge.seeding = false
+		judge.restart()
+		if synced {
+			return ""
+		}
+		if session.Err() != nil {
+			return ended
+		}
+		if call.Err() == nil {
+			log.FromContext(ctx).V(1).Info("the health subscription ended before it synced", "error", err)
+			a.sleepOn(call, session, backoff.Step())
+		}
+	}
+	if ctx.Err() != nil {
+		return ""
+	}
+
+	return fmt.Sprintf("the health subscription to element %s did not sync within the apply timeout of %s before the Set of epoch %d",
+		element, timeout, epoch)
+}
+
 // windowEnd is how a stabilization window ended.
 type windowEnd int
 
@@ -594,8 +695,7 @@ const (
 //
 // judgeBy is when, on the agent's clock, a config change still not judged
 // fails health: the stabilization window and one apply timeout after the Set.
-func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *applyWorker, act *Activation, judge *healthJudge, judgeBy time.Time) (*gnmi.Session, string) {
-	session := act.Session
+func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *applyWorker, act *Activation, session *gnmi.Session, judge *healthJudge, judgeBy time.Time) (*gnmi.Session, string) {
 	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
 	gap := false
 	for ctx.Err() == nil {
@@ -760,11 +860,17 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	limit := a.config.clock.NewTimer(limitIn)
 	limited := limit.C()
 	pastLimit := false
+	// A health subscription gets one apply timeout more, so a window does
+	// not wait for it without end when no commit-confirmed deadline ends
+	// the epoch, and a window that starts later gets one of its own.
+	healthIn := max(judgeBy.Add(seconds(settings.ApplyTimeoutSeconds)).Sub(a.config.clock.Now()), seconds(settings.ApplyTimeoutSeconds))
+	healthLimit := a.config.clock.NewTimer(healthIn)
+	healthLimited := healthLimit.C()
 	if a.config.opened != nil {
 		a.config.opened(key, act.Deployment.Spec.ActivationEpoch)
 	}
 	defer func() {
-		for _, t := range []clock.Timer{timer, retry, limit} {
+		for _, t := range []clock.Timer{timer, retry, limit, healthLimit} {
 			if t != nil {
 				t.Stop()
 			}
@@ -799,9 +905,15 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 		case <-limited:
 			limited = nil
 			pastLimit = true
+		case <-healthLimited:
+			healthLimited = nil
+			if !healthSynced {
+				return windowUnhealthy, fmt.Sprintf("the health subscription to element %s did not sync within %s after the Set of epoch %d, so the agent could not judge its health",
+					act.Deployment.Name, a.config.clock.Since(judgeBy.Add(-rollbackDuration(settings))).Round(time.Second), act.Deployment.Spec.ActivationEpoch)
+			}
 		case <-expired:
 			expired = nil
-			if pending, why := judge.verdict(); !pending && why == "" && configJudged {
+			if pending, why := judge.verdict(); !pending && why == "" && configJudged && len(judge.awaited()) == 0 {
 				return windowHealthy, ""
 			}
 		case e := <-events:
@@ -825,9 +937,10 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 				compare()
 			}
 		}
-		if expired == nil && timer != nil && configJudged {
-			// The window ended while the config was not judged: it ends
-			// as soon as it is.
+		if expired == nil && timer != nil && configJudged && len(judge.awaited()) == 0 {
+			// The window ended while the config was not judged, or while a
+			// peer Established before the Set was not Established: it ends
+			// as soon as the config is judged and every such peer is.
 			if pending, why := judge.verdict(); !pending && why == "" {
 				return windowHealthy, ""
 			}
@@ -846,6 +959,13 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 		case attempted && !configJudged:
 			return windowUnhealthy, fmt.Sprintf("the agent could not judge whether the owned config of element %s changed within %s of applying epoch %d, because the read or the provider did not answer",
 				act.Deployment.Name, since(), act.Deployment.Spec.ActivationEpoch)
+		case healthSynced && len(judge.awaited()) > 0:
+			var names []string
+			for _, p := range judge.awaited() {
+				names = append(names, p.String())
+			}
+			return windowUnhealthy, fmt.Sprintf("required peer %s was Established before the Set of epoch %d and is not Established %s after applying it",
+				strings.Join(names, ", "), act.Deployment.Spec.ActivationEpoch, since())
 		}
 		if timer == nil && healthSynced && configSynced {
 			timer = a.config.clock.NewTimer(seconds(act.Deployment.Spec.Activation.StabilizationSeconds))

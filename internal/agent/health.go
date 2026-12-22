@@ -98,8 +98,12 @@ type healthWatch struct {
 // It holds no timer. The caller decides how long health must hold, so the
 // same judge serves the stabilization window and the watch after a commit.
 //
-// A peer of the config is required only once it has been Established: before
-// this activation, as the journal's establishedPeers records, or during it.
+// A peer of the config is required only once it has been Established: in an
+// earlier activation, as the journal's establishedPeers records, or during
+// the window. A peer Established just before this activation's Set, as the
+// applier seeds it, may go down and come back during the window, since a Set
+// that touches a neighbor can reset its session; the window ends healthy only
+// at a moment when each seeded peer is Established.
 // The health table keys peers by address, so the sessions of one link-local
 // address on several interfaces share one state.
 type healthJudge struct {
@@ -123,7 +127,13 @@ type healthJudge struct {
 	// fixed keeps established to the journal's list: a judge after the
 	// commit requires no peer it first sees Established, so its verdict is
 	// the same after an agent restart.
-	fixed   bool
+	fixed bool
+	// seeding is true while the applier reads the peers Established before
+	// the Set: observe then marks no peer Established.
+	seeding bool
+	// seeded are the peers Established before the Set. The window does not
+	// require them while it runs, only when it ends.
+	seeded  map[peer]bool
 	synced  bool
 	changed string
 }
@@ -135,7 +145,7 @@ func newHealthJudge(table []*providerv1alpha1.HealthRule, interfaces []string, p
 	j := &healthJudge{
 		peers: peers, interfaces: interfaces,
 		peerWatch: map[string][]int{}, interfaceWatch: map[string][]int{},
-		state: map[string]string{}, established: map[peer]bool{},
+		state: map[string]string{}, established: map[peer]bool{}, seeded: map[peer]bool{},
 	}
 	for _, e := range established {
 		p := peer{address: canonicalAddress(e.Address), iface: e.Interface}
@@ -268,6 +278,19 @@ func (j *healthJudge) paths() []*gpb.Path {
 	return paths
 }
 
+// peerPaths are the leaves of the peer rules: what says whether each peer is
+// Established.
+func (j *healthJudge) peerPaths() []*gpb.Path {
+	var paths []*gpb.Path
+	for _, w := range j.watches {
+		if w.address != "" {
+			paths = append(paths, w.path)
+		}
+	}
+
+	return paths
+}
+
 // restart forgets what a subscription reported, for a new one. Peers that
 // were Established stay so.
 func (j *healthJudge) restart() {
@@ -303,20 +326,45 @@ func (j *healthJudge) observe(l gnmi.Leaf) {
 		// A value the agent cannot read is not up.
 		j.state[key] = ""
 	}
-	if j.fixed {
+	if j.fixed || j.seeding {
 		return
 	}
-	// A peer is Established once every rule for it says so.
+	// A peer is Established once every rule for it says so. A seeded peer
+	// stays seeded, since a Set can reset it more than once: the window
+	// requires it only when it ends.
 	for _, w := range j.watches {
 		if w.key != key || w.address == "" || !j.allUp(j.peerWatch[w.address]) {
 			continue
 		}
 		for _, p := range j.peers {
-			if p.address == w.address {
+			if p.address == w.address && !j.seeded[p] {
 				j.established[p] = true
 			}
 		}
 	}
+}
+
+// seed records the peers that the synced subscription reports Established,
+// before the Set, and that the judge does not require yet.
+func (j *healthJudge) seed() {
+	for _, p := range j.peers {
+		if !j.established[p] && j.allUp(j.peerWatch[p.address]) {
+			j.seeded[p] = true
+		}
+	}
+}
+
+// awaited are the seeded peers that are not Established now, in the config's
+// order. The window cannot end healthy while there are any.
+func (j *healthJudge) awaited() []peer {
+	var out []peer
+	for _, p := range j.peers {
+		if j.seeded[p] && !j.allUp(j.peerWatch[p.address]) {
+			out = append(out, p)
+		}
+	}
+
+	return out
 }
 
 // deletes reports whether a delete of path removes the leaf at watched: path
@@ -409,7 +457,7 @@ func (j *healthJudge) establishedPeers(configured []peer, previous []cometv1alph
 		}
 	}
 	for _, p := range j.peers {
-		if j.established[p] {
+		if j.established[p] || j.seeded[p] {
 			add(p)
 		}
 	}

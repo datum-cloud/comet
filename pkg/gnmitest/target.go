@@ -87,6 +87,7 @@ type Target struct {
 	mu         sync.Mutex
 	tree       map[string]any
 	serial     string
+	state      map[string]string
 	sets       []*gpb.SetRequest
 	gets       []*gpb.GetRequest
 	refuseLast bool
@@ -94,6 +95,7 @@ type Target struct {
 	drop       dropFault
 	held       chan struct{}
 	stalled    bool
+	stalledAt  [][]*gpb.PathElem
 	subs       map[*subscriber]struct{}
 	pending    *pendingCommit
 	commitGen  uint64
@@ -335,12 +337,53 @@ func (t *Target) StallSubscriptions() {
 	t.stalled = true
 }
 
-// ReleaseSubscriptions delivers the responses held since StallSubscriptions,
-// in order.
+// StallSubscriptionsAt holds the responses of every subscription, new ones
+// included, that asks for path or a node under it, until
+// ReleaseSubscriptions. Other subscriptions go on as usual.
+func (t *Target) StallSubscriptionsAt(path string) {
+	elems := MustParsePath(path).GetElem()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stalledAt = append(t.stalledAt, elems)
+}
+
+// stalledLocked reports whether s's responses are held.
+func (t *Target) stalledLocked(s *subscriber) bool {
+	if t.stalled {
+		return true
+	}
+	for _, at := range t.stalledAt {
+		for _, elems := range s.elems {
+			if len(elems) >= len(at) && slices.EqualFunc(at, elems[:len(at)], sameElem) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameElem reports whether two path elements name the same node, with keys
+// compared as the target compares them.
+func sameElem(a, b *gpb.PathElem) bool {
+	if a.GetName() != b.GetName() || len(a.GetKey()) != len(b.GetKey()) {
+		return false
+	}
+	for k, v := range a.GetKey() {
+		w, ok := b.GetKey()[k]
+		if !ok || !keyEqual(w, v) {
+			return false
+		}
+	}
+	return true
+}
+
+// ReleaseSubscriptions delivers the responses held since StallSubscriptions
+// or StallSubscriptionsAt, in order.
 func (t *Target) ReleaseSubscriptions() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.stalled = false
+	t.stalledAt = nil
 	for s := range t.subs {
 		s.signal()
 	}
@@ -365,6 +408,27 @@ func (t *Target) ReportSerial(serial string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.changeLocked(func() { t.serial = serial })
+}
+
+// ReportState makes the target report value, a string, at the leaf at path,
+// on top of its config tree, as an element reports operational state that a
+// Set does not replace. A Set, ChangeOutOfBand and a commit-confirmed
+// rollback leave the leaf as it is. An empty value stops the report.
+// Subscribers see the change.
+func (t *Target) ReportState(path, value string) {
+	MustParsePath(path)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.changeLocked(func() {
+		if t.state == nil {
+			t.state = map[string]string{}
+		}
+		if value == "" {
+			delete(t.state, path)
+		} else {
+			t.state[path] = value
+		}
+	})
 }
 
 // ChangeOutOfBand applies req's operations as a change made on the element by
@@ -431,6 +495,9 @@ func (t *Target) viewLocked() map[string]any {
 	v = overlay(v, chassis+"serial-no", serial)
 	v = overlay(v, chassis+"model-name", t.cfg.Model)
 	v = overlay(v, "/system/state/software-version", t.cfg.SoftwareVersion)
+	for _, path := range slices.Sorted(maps.Keys(t.state)) {
+		v = overlay(v, path, t.state[path])
+	}
 	return v
 }
 

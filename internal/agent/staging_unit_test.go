@@ -306,7 +306,7 @@ func TestConfigWatchBackoff(t *testing.T) {
 	q := &queueLog{}
 	c := newConfigWatches(clk)
 	c.enqueue = q.add
-	w := &configWatch{owner: c, key: rigKey("leaf1"), synced: true, backoff: newBackoff()}
+	w := &configWatch{owner: c, key: rigKey("leaf1"), synced: true, staging: follower{backoff: newBackoff()}}
 	next := func() time.Duration {
 		t.Helper()
 		if ok, _ := w.settle(w.begin()); !ok {
@@ -333,6 +333,53 @@ func TestConfigWatchBackoff(t *testing.T) {
 	w.changed()
 	if items := q.take(); len(items) != 1 || items[0].after > 2*backoffMin {
 		t.Errorf("queued %v after a quiet time, want a wait of about %s", items, backoffMin)
+	}
+}
+
+// The drift comparison follows the same changes as staging, each with its own
+// queue: a change queues a comparison only once it has covered the changes
+// before, and one that is not made, as while an epoch is pending, is queued no
+// more.
+func TestConfigWatchFollowers(t *testing.T) {
+	clk := testingclock.NewFakeClock(time.Unix(1700000000, 0))
+	staged, drifted := &queueLog{}, &queueLog{}
+	c := newConfigWatches(clk)
+	c.enqueue, c.drift = staged.add, drifted.add
+	w := &configWatch{owner: c, key: rigKey("leaf1"), staging: follower{backoff: newBackoff()}, drift: follower{backoff: newBackoff()}}
+	c.watches[w.key] = w
+
+	w.started()
+	if s, d := staged.take(), drifted.take(); len(s) != 1 || len(d) != 1 || s[0].after != 0 || d[0].after != 0 {
+		t.Fatalf("a subscription in place queued %v and %v, want each comparison at once", s, d)
+	}
+	// Only staging compares.
+	if ok, _ := w.settle(w.begin()); !ok {
+		t.Fatal("changed with no change")
+	}
+	w.changed()
+	w.changed()
+	if s, d := staged.take(), drifted.take(); len(s) != 1 || len(d) != 0 {
+		t.Errorf("changes queued %v and %v, want staging once and the drift comparison, which has not compared, not again", s, d)
+	}
+	// The drift comparison covers the changes so far, so the next queues it.
+	seen := w.begin()
+	if ok, _ := w.settleDrift(seen); !ok {
+		t.Fatal("changed with no change")
+	}
+	w.changed()
+	if s, d := staged.take(), drifted.take(); len(s) != 0 || len(d) != 1 {
+		t.Errorf("a change queued %v and %v, want the drift comparison alone: staging has not compared since the last", s, d)
+	}
+	if ok, wait := w.settleDrift(seen); ok || wait <= 0 {
+		t.Errorf("a comparison from before the change settled (%t, wait %s), want it to wait", ok, wait)
+	}
+	// The end of the subscription queues both, and counts as a change.
+	w.ended(nil)
+	if s, d := staged.take(), drifted.take(); len(s) != 1 || len(d) != 1 || w.begin() != seen+2 {
+		t.Errorf("the end of a subscription queued %v and %v at count %d, want both and count %d", s, d, w.begin(), seen+2)
+	}
+	if c.on(w.key, w.session) != w || c.on(rigKey("leaf2"), w.session) != nil {
+		t.Error("on does not return the element's subscription alone")
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -154,6 +155,17 @@ type activationReconciler struct {
 	// known are the Accepted epochs of each journal that the agent may
 	// record as ApplyFailed once no worker of its own holds them.
 	known map[types.NamespacedName]*knownEpochs
+
+	// watches are staging's subscriptions to each element's owned config,
+	// whose changes the drift comparison follows. Nil compares no drift.
+	watches *configWatches
+	// events records when drift starts and clears. It may be nil.
+	events events.EventRecorder
+	// drifts are the last drift comparisons of each element. Like baselines,
+	// they are not kept across a restart.
+	drifts map[types.NamespacedName]*driftState
+	// driftQueue is the reconciler's queue, for a change of owned config.
+	driftQueue workqueue.TypedRateLimitingInterface[reconcile.Request]
 }
 
 // knownEpochs are the Accepted epochs of one journal that no other live agent
@@ -279,11 +291,13 @@ func (r *activationReconciler) acceptedOwn(key types.NamespacedName, journal typ
 	k.epochs[epoch] = true
 }
 
-// forget drops what the agent knows of the deployment's journal.
+// forget drops what the agent knows of the deployment's journal, and its
+// last drift comparison.
 func (r *activationReconciler) forget(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.known, key)
+	delete(r.drifts, key)
 }
 
 // maxApplyTimeout is the longest apply timeout the activation settings allow.
@@ -315,10 +329,11 @@ func acceptedDeadline(entry *cometv1alpha1.JournalEpoch, d *cometv1alpha1.Config
 }
 
 // requeueAt is what a reconcile returns once it has run: its own result or
-// error, else the failed baseline comparison, which backs off, else a requeue
-// at the deadline of an epoch another agent accepted. The two never meet,
-// because that epoch is pending and compareBaseline compares nothing while
-// one is.
+// error, else the failed comparison with the committed revision, of the
+// session or for drift, which backs off, else a requeue at the deadline of an
+// epoch another agent accepted, or after the wait of a drift comparison that
+// the element's config changed under. The error and the deadline never meet,
+// because that epoch is pending and neither comparison is made while one is.
 func requeueAt(result reconcile.Result, err, baselineErr error, deadline time.Duration) (reconcile.Result, error) {
 	if err != nil || !result.IsZero() {
 		return result, err
@@ -400,6 +415,12 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	if _, ok := r.config.applier.(recoverer); ok {
 		if baselineErr = r.compareBaseline(ctx, &d, journal); baselineErr != nil {
 			log.FromContext(ctx).Info("could not compare the element with its committed revision", "error", baselineErr)
+		} else if deadline == 0 {
+			// After the session's own comparison, which decides Degraded, and
+			// never while an epoch waits for its deadline.
+			if deadline, baselineErr = r.compareDrift(ctx, &d, journal); baselineErr != nil {
+				log.FromContext(ctx).Info("could not compare the element with its committed revision for drift", "error", baselineErr)
+			}
 		}
 	}
 	// Before the next epoch is accepted, so its window alone judges it.
@@ -853,6 +874,9 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 		}
 	}
 	d.Status.EffectiveSource = effectiveSource(d, j, applying)
+	if o := r.reportDrift(d, j); o != nil {
+		conditions[cometv1alpha1.DeploymentConditionDrifted] = *o
+	}
 	if o, known := r.degraded(d, j); known && o == nil {
 		meta.RemoveStatusCondition(&d.Status.Conditions, cometv1alpha1.DeploymentConditionDegraded)
 	} else if known {
@@ -880,6 +904,7 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 		return client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
 	}
 	r.heartbeats.reported(client.ObjectKeyFromObject(d), &d.Status)
+	r.driftEvents(before, d)
 
 	return nil
 }

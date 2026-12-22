@@ -652,47 +652,65 @@ func (r *activationReconciler) view(ctx context.Context, element *cometv1alpha1.
 // is Degraded, or nil when it matches. The error is for a comparison that
 // could not be made, which is tried again.
 func (r *activationReconciler) differs(ctx context.Context, d *cometv1alpha1.ConfigDeployment, v *elementView, c *cometv1alpha1.JournalCommit) (*outcome, error) {
-	mismatch := func(format string, args ...any) *outcome {
-		return &outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommittedMismatch, fmt.Sprintf(format, args...) +
+	mismatch := func(what string) *outcome {
+		return &outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommittedMismatch, what +
 			": the agent does not trust the element's config until a release reactivates the committed revision"}
 	}
-	var revision cometv1alpha1.ConfigRevision
-	err := r.live.Get(ctx, types.NamespacedName{Namespace: d.Namespace, Name: c.Revision}, &revision)
-	if apierrors.IsNotFound(err) {
-		return mismatch("ConfigRevision %s, committed at epoch %d, does not exist, so element %s cannot be compared with it", c.Revision, c.Epoch, d.Name), nil
-	}
+	difference, incomparable, err := r.committedDifference(ctx, d, v, c)
 	if err != nil {
 		return nil, err
 	}
+	if incomparable != "" {
+		return mismatch(incomparable), nil
+	}
+	if difference.Class != cometv1alpha1.ChangeClassNoChange {
+		return mismatch(fmt.Sprintf("the owned config of element %s differs from ConfigRevision %s, committed at epoch %d, at %s", d.Name, c.Revision, c.Epoch, changedPaths(difference))), nil
+	}
+
+	return nil, nil
+}
+
+// committedDifference reads the element's owned config and compares it with
+// the committed revision, rendered for the interfaces the element has now. It
+// returns the difference, or why the two cannot be compared: the revision is
+// gone, has another digest, or cannot be rendered for the element. The error
+// is for a comparison that could not be made, which is tried again. The
+// comparison of each session and the drift comparison share it.
+func (r *activationReconciler) committedDifference(ctx context.Context, d *cometv1alpha1.ConfigDeployment, v *elementView, c *cometv1alpha1.JournalCommit) (difference *render.Difference, incomparable string, err error) {
+	var revision cometv1alpha1.ConfigRevision
+	err = r.live.Get(ctx, types.NamespacedName{Namespace: d.Namespace, Name: c.Revision}, &revision)
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Sprintf("ConfigRevision %s, committed at epoch %d, does not exist, so element %s cannot be compared with it", c.Revision, c.Epoch, d.Name), nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
 	if revision.Spec.ActivationDependencyDigest != c.ActivationDependencyDigest {
-		return mismatch("ConfigRevision %s has digest %s, and epoch %d committed digest %s", c.Revision, revision.Spec.ActivationDependencyDigest, c.Epoch, c.ActivationDependencyDigest), nil
+		return nil, fmt.Sprintf("ConfigRevision %s has digest %s, and epoch %d committed digest %s", c.Revision, revision.Spec.ActivationDependencyDigest, c.Epoch, c.ActivationDependencyDigest), nil
 	}
 	in, err := revisionInput(v.platform, &revision, v.st.identity.OSVersion)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	owned, never, err := ownedPaths(v.platform)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
 	config, err := v.st.session.ReadOwned(readCtx, owned, never)
 	cancel()
 	if err != nil {
-		return nil, fmt.Errorf("read the owned config of %s: %w", d.Name, err)
+		return nil, "", fmt.Errorf("read the owned config of %s: %w", d.Name, err)
 	}
-	_, difference, err := compareRevision(ctx, v.provider, config, in)
+	_, difference, err = compareRevision(ctx, v.provider, config, in)
 	if refused, ok := errors.AsType[*render.RefusedError](err); ok {
-		return mismatch("ConfigRevision %s, committed at epoch %d, cannot be rendered for element %s as it is now (%d reasons)", c.Revision, c.Epoch, d.Name, len(refused.Reasons)), nil
+		return nil, fmt.Sprintf("ConfigRevision %s, committed at epoch %d, cannot be rendered for element %s as it is now (%d reasons)", c.Revision, c.Epoch, d.Name, len(refused.Reasons)), nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("compare %s with %s: %w", d.Name, c.Revision, err)
-	}
-	if difference.Class != cometv1alpha1.ChangeClassNoChange {
-		return mismatch("the owned config of element %s differs from ConfigRevision %s, committed at epoch %d, at %s", d.Name, c.Revision, c.Epoch, changedPaths(difference)), nil
+		return nil, "", fmt.Errorf("compare %s with %s: %w", d.Name, c.Revision, err)
 	}
 
-	return nil, nil
+	return difference, "", nil
 }
 
 // adopt writes the journal of a promoted deployment whose journal was lost,
@@ -765,7 +783,7 @@ func (r *activationReconciler) adopt(ctx context.Context, d *cometv1alpha1.Confi
 // compareBaseline compares the element with its committed revision once for
 // each session, while the deployment is on Managed and no epoch is pending,
 // so it finds a baseline reloaded while the session was down. A change while
-// the session is up is drift, which the drift check reports.
+// the session is up is drift, which compareDrift reports.
 func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal) error {
 	key := client.ObjectKeyFromObject(d)
 	if j == nil || j.Spec.DeploymentUID != string(d.UID) || d.Spec.Source != cometv1alpha1.ConfigSourceManaged || pendingEpoch(j) != nil ||

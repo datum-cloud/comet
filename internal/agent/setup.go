@@ -214,6 +214,12 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 
 	activations := newActivationReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock, activation)
 	activations.reporter, activations.heartbeats = reporter, beats
+	if _, ok := activation.applier.(recoverer); ok {
+		// Only an agent that commits has a revision to find drift from. It
+		// follows the subscriptions that staging keeps.
+		activations.watches, activations.events = stager.watches, recorder
+		stager.watches.drift = activations.enqueueDrift
+	}
 
 	return setupActivation(mgr, activations, source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
 }
@@ -242,6 +248,10 @@ func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.S
 	if r.heartbeats != nil {
 		// A deployment whose heartbeat is due.
 		b = b.WatchesRawSource(r.heartbeats.source())
+	}
+	if r.watches != nil {
+		// An element whose owned config changed is compared for drift.
+		b = b.WatchesRawSource(r.driftSource())
 	}
 	err := b.
 		Named("configdeployment-activation").

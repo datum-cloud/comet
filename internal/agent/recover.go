@@ -497,21 +497,11 @@ func revisionInput(platform *cometv1alpha1.Platform, revision *cometv1alpha1.Con
 	return render.Input{Revision: revision, Platform: platform, UnusedPort: details.GetUnusedPort(), OSTrain: osTrain}, nil
 }
 
-// compareRevision renders the revision for the interfaces the element has
-// now, with render.Render's completion step, so a logical interface that only
-// the element has is deleted, and compares the element's config with it.
+// compareRevision compares the element's config with the revision, within the
+// bounds of a deployment's status. The comparison is render.Compare, which
+// the operator CLI calls too.
 func compareRevision(ctx context.Context, provider providerv1alpha1.ProviderClient, config *gnmi.OwnedConfig, in render.Input) (*render.Rendered, *render.Difference, error) {
-	in.Interfaces = config.Interfaces
-	rendered, err := render.Render(ctx, provider, in)
-	if err != nil {
-		return nil, nil, err
-	}
-	difference, err := render.Diff(ctx, provider, in, rendered, config.Updates)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return rendered, difference, nil
+	return render.Compare(ctx, provider, in, config, render.Bounded)
 }
 
 // baseline is the last comparison of an element with its committed revision

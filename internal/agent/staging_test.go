@@ -175,6 +175,14 @@ func newStagingEnv(t *testing.T) *stagingEnv {
 // env's sessions and secrets are the first agent's.
 func newAgentsEnv(t *testing.T, agents ...activationConfig) *stagingEnv {
 	t.Helper()
+
+	return newAgentsEnvWith(t, nil, agents...)
+}
+
+// newAgentsEnvWith is newAgentsEnv whose platform platform changes before it
+// is created, since a Platform's spec is immutable.
+func newAgentsEnvWith(t *testing.T, platform func(*cometv1alpha1.Platform), agents ...activationConfig) *stagingEnv {
+	t.Helper()
 	env := testenv.Start(t)
 	createNamespace(t, env)
 	watcher, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme})
@@ -184,6 +192,9 @@ func newAgentsEnv(t *testing.T, agents ...activationConfig) *stagingEnv {
 	e := &stagingEnv{
 		Env: env, sessions: newSessions(clock.RealClock{}), provider: newHookedProvider(), watcher: watcher,
 		platform: referencePlatform(t, "reference", "provider-reference"),
+	}
+	if platform != nil {
+		platform(e.platform)
 	}
 	if err := env.Client.Create(t.Context(), e.platform); err != nil {
 		t.Fatal(err)

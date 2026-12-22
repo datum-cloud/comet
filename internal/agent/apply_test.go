@@ -41,6 +41,21 @@ type applyEnv struct {
 	// judged holds the health leaves each element's judge has taken, by
 	// path and value.
 	judged map[types.NamespacedName][]string
+	// held holds each element's worker after its last journal write until the
+	// channel closes.
+	held map[types.NamespacedName]chan struct{}
+}
+
+// hold keeps the element's next worker from stopping after its last journal
+// write, and returns what lets it go.
+func (e *applyEnv) hold(f *stagingFixture) (release func()) {
+	ch := make(chan struct{})
+	e.mu.Lock()
+	e.held[f.key] = ch
+	e.mu.Unlock()
+	var once sync.Once
+
+	return func() { once.Do(func() { close(ch) }) }
 }
 
 func judgedLeaf(path, value string) string { return path + "=" + value }
@@ -60,18 +75,27 @@ func (e *applyEnv) waitJudged(t *testing.T, f *stagingFixture, path, value strin
 
 func newApplyEnv(t *testing.T) *applyEnv {
 	t.Helper()
+
+	return newApplyEnvWith(t, false)
+}
+
+// newApplyEnvWith is newApplyEnv, with commit-confirmed on the platform and
+// on every target if commitConfirmed is set.
+func newApplyEnvWith(t *testing.T, commitConfirmed bool) *applyEnv {
+	t.Helper()
 	e := &applyEnv{
-		stagingEnv: newAgentsEnv(t),
+		stagingEnv: newAgentsEnvWith(t, func(p *cometv1alpha1.Platform) { p.Spec.CommitConfirmed = commitConfirmed }),
 		clock:      clocktesting.NewFakeClock(time.Now()),
 		windows:    map[types.NamespacedName]chan int64{},
 		judged:     map[types.NamespacedName][]string{},
+		held:       map[types.NamespacedName]chan struct{}{},
 	}
 	e.targetConfig = func(c *gnmitest.Config) {
 		// Neighbors are keyed by address, so their state is reported per leaf.
 		c.ListKeys = map[string][]string{"neighbor": {"neighbor-address"}}
 		c.Clock = e.clock
+		c.CommitConfirmed = commitConfirmed
 	}
-
 	return e
 }
 
@@ -104,6 +128,15 @@ func (e *applyEnv) start(t *testing.T) (stop func()) {
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			e.judged[key] = append(e.judged[key], judgedLeaf(watchKey(l.Path), value))
+		},
+		finished: func(key types.NamespacedName, _ int64) {
+			e.mu.Lock()
+			ch := e.held[key]
+			delete(e.held, key)
+			e.mu.Unlock()
+			if ch != nil {
+				<-ch
+			}
 		},
 	}
 	if err := setup(mgr, testSite, installNamespace, newSessions(clock.RealClock{}), e.net.providers(clock.RealClock{}), activationConfig{apply: apply}); err != nil {
@@ -315,6 +348,7 @@ func TestApply(t *testing.T) {
 		{"set-refused", testApplyRefused},
 		{"set-times-out", testApplyTimesOut},
 		{"connection-dropped-after-set", testApplyDropped},
+		{"next-epoch-while-finishing", testApplyNextWhileFinishing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, tc.name))
@@ -467,6 +501,146 @@ func testApplyDropped(t *testing.T, _ *applyEnv, f *stagingFixture) {
 	wantApplyFailed(t, f, epoch, "lost its connection")
 }
 
+// testApplyNextWhileFinishing accepts the next epoch while the worker of the
+// last one has written its commit but not stopped yet. The new epoch waits for
+// it, and is applied rather than lost.
+func testApplyNextWhileFinishing(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500)
+	release := env.hold(f)
+	defer release()
+	first := f.releaseWith(t, "finishing-1", revision, rendered, healthSettings)
+	env.waitWindow(t, f, first)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, first, cometv1alpha1.ActivationStageCommitted)
+
+	// The first worker is still running, held after its commit.
+	next := f.releaseWith(t, "finishing-2", revision, rendered, healthSettings)
+	f.waitStage(t, next, cometv1alpha1.ActivationStageAccepted)
+	f.wantStage(t, next, cometv1alpha1.ActivationStageAccepted)
+	wantSets(t, f, 1)
+
+	release()
+	env.waitWindow(t, f, next)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, next, cometv1alpha1.ActivationStageCommitted)
+	wantSets(t, f, 2)
+}
+
+// TestApplyCommitConfirmed applies epochs with the commit-confirmed extension,
+// on a platform and targets that support it.
+func TestApplyCommitConfirmed(t *testing.T) {
+	env := newApplyEnvWith(t, true)
+	env.start(t)
+	// committedThenSent commits epoch 1, which has no recovery target and so
+	// no extension, then promotes epoch 2 with epoch 1's revision as its
+	// recovery target, and waits for epoch 2's window.
+	committedThenSent := func(t *testing.T, name string) (*stagingFixture, string, []byte) {
+		t.Helper()
+		f := activationElement(t, env.stagingEnv, name)
+		revA, renderedA := managedWith(t, f, 1500, "192.0.2.1")
+		epoch := f.releaseWith(t, name+"-1", revA, renderedA, healthSettings)
+		env.waitWindow(t, f, epoch)
+		env.clock.Step(stabilization * time.Second)
+		f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+		if ext := f.target.SetRequests()[0].GetExtension(); len(ext) != 0 {
+			t.Errorf("epoch 1 carries %d extensions, want none: it has no recovery target", len(ext))
+		}
+		before := f.target.TreeJSON()
+
+		revB := f.applyRevision(t, 9000, bgpIntent("192.0.2.1")...)
+		renderedB := f.stage(t, revB)
+		release := f.release(t, name+"-2", f.releaseTarget(t, revB))
+		f.promoteWith(t, revB, renderedB, identity(release), healthSettings, &cometv1alpha1.Recovery{
+			TargetRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: revA}, TargetDependencyDigest: digestOf(revA),
+		})
+		env.waitWindow(t, f, 2)
+		d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionRequiresAgentRecovery, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonCommitConfirmed)
+		sets := f.target.SetRequests()
+		if len(sets) != 2 {
+			t.Fatalf("the target received %d Sets, want 2", len(sets))
+		}
+		commit := sets[1].GetExtension()
+		if len(commit) != 1 || commit[0].GetCommit() == nil {
+			t.Fatalf("epoch 2 carries extensions %v, want one commit", commit)
+		}
+		c := commit[0].GetCommit()
+		if want := fmt.Sprintf("comet-%s-2", d.UID); c.GetId() != want {
+			t.Errorf("commit ID = %q, want %q", c.GetId(), want)
+		}
+		if got := c.GetCommit().GetRollbackDuration().AsDuration(); got != 90*time.Second {
+			t.Errorf("rollback duration = %s, want 90s: the window of 60s and the apply timeout of 30s", got)
+		}
+		if !f.target.CommitPending() {
+			t.Error("the target holds no pending commit")
+		}
+
+		return f, c.GetId(), before
+	}
+	confirms := func(f *stagingFixture) int {
+		n := 0
+		for _, req := range f.target.SetRequests() {
+			for _, ext := range req.GetExtension() {
+				if ext.GetCommit().GetConfirm() != nil {
+					n++
+				}
+			}
+		}
+
+		return n
+	}
+
+	t.Run("confirmed-after-a-healthy-window", func(t *testing.T) {
+		f, _, _ := committedThenSent(t, "confirmed")
+		env.clock.Step(stabilization * time.Second)
+		f.waitStage(t, 2, cometv1alpha1.ActivationStageCommitted)
+		if n := confirms(f); n != 1 {
+			t.Errorf("the target received %d confirmations, want 1", n)
+		}
+		if f.target.CommitPending() {
+			t.Error("the commit is still pending after the confirmation")
+		}
+		f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+		// The element keeps the change once its rollback duration has passed.
+		after := f.target.TreeJSON()
+		env.clock.Step(time.Minute)
+		if got := f.target.TreeJSON(); string(got) != string(after) {
+			t.Error("the element changed after the confirmed commit's rollback duration")
+		}
+	})
+	t.Run("withheld-confirmation-rolls-back", func(t *testing.T) {
+		f, _, before := committedThenSent(t, "withheld")
+		f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
+		f.waitHealthCheckFailed(t, 2, "the owned config of element withheld changed")
+		env.clock.Step(90 * time.Second)
+		until(t, "the element rolls epoch 2 back", func() bool { return !f.target.CommitPending() })
+		if got := f.target.TreeJSON(); string(got) != string(before) {
+			t.Errorf("the element did not roll back to epoch 1:\n%s\nwant\n%s", got, before)
+		}
+		if n := confirms(f); n != 0 {
+			t.Errorf("the target received %d confirmations, want none", n)
+		}
+	})
+	t.Run("deadline-in-a-restarted-window", func(t *testing.T) {
+		f, id, before := committedThenSent(t, "deadline")
+		env.clock.Step(50 * time.Second)
+		// The session ends; the agent waits for the next one and starts the
+		// window again, whose timer would end after the element's rollback.
+		f.target.DropConnections()
+		env.waitWindow(t, f, 2)
+		env.clock.Step(41 * time.Second)
+		f.waitHealthCheckFailed(t, 2, "the rollback duration of commit "+id+" ended before the agent confirmed it")
+		until(t, "the element rolls epoch 2 back", func() bool { return !f.target.CommitPending() })
+		if got := f.target.TreeJSON(); string(got) != string(before) {
+			t.Errorf("the element did not roll back to epoch 1:\n%s\nwant\n%s", got, before)
+		}
+		env.clock.Step(stabilization * time.Second)
+		time.Sleep(500 * time.Millisecond)
+		if n := confirms(f); n != 0 {
+			t.Errorf("the target received %d confirmations, want none after the deadline", n)
+		}
+	})
+}
+
 // TestReturnRevoked checks a return to the previous revision under the
 // release that replaced it, after a promotion revoked a prefix (#133).
 func TestReturnRevoked(t *testing.T) {
@@ -559,6 +733,32 @@ func TestApplyRestart(t *testing.T) {
 		epoch = f.releaseWith(t, "earlier-epoch-2", next, rendered, healthSettings)
 		f.waitHealthCheckFailed(t, epoch, "required peer 192.0.2.1 is not Established")
 		wantSets(t, f, 2)
+	})
+	t.Run("moved-past-an-accepted-epoch", func(t *testing.T) {
+		stop := env.start(t)
+		f := activationElement(t, env.stagingEnv, "moved-past")
+		revision, rendered := managedWith(t, f, 9000)
+		f.target.HoldNextSet()
+		first := f.releaseWith(t, "moved-past-1", revision, rendered, healthSettings)
+		until(t, "the Set arrives", func() bool { return len(f.target.SetRequests()) == 1 })
+		stop()
+		// While no agent runs, the deployment moves on, as an emergency
+		// withdrawal would move it.
+		next := f.releaseWith(t, "moved-past-2", revision, rendered, healthSettings)
+		f.wantStageWithDetail(t, first, cometv1alpha1.ActivationStageAccepted)
+
+		env.start(t)
+		entry := f.waitStage(t, first, cometv1alpha1.ActivationStageApplyFailed)
+		if !strings.Contains(entry.Detail, "the agent stopped after it accepted epoch") {
+			t.Errorf("detail = %q, want the agent that stopped", entry.Detail)
+		}
+		// The next epoch now waits on an outcome rather than an epoch that
+		// never ends: recovery of the failed one comes first.
+		d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonEpochPending)
+		if d.Spec.ActivationEpoch != next || journalEpoch(f.journal(t), next) != nil {
+			t.Errorf("epoch %d was accepted, want it pending behind epoch %d", next, first)
+		}
+		wantSets(t, f, 1)
 	})
 	t.Run("accepted-never-applied", func(t *testing.T) {
 		stop := env.start(t)

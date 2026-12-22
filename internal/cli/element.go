@@ -2,9 +2,6 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package cli implements the commands of the comet command line that read
-// the cluster. It imports nothing from the SSH tool: the inventory file that
-// "comet element export" writes is the only thing the two share.
 package cli
 
 import (

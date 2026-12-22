@@ -2,16 +2,13 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Command comet is the comet operator command line. Its commands are in
-// internal/cli; the SSH tool that used to live here is now comet-ssh.
+// Command comet is the comet operator command line, which internal/cli
+// holds. The SSH tool that used to live here is now comet-ssh.
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
-
-	"github.com/spf13/cobra"
 
 	"go.datum.net/comet/internal/buildinfo"
 	"go.datum.net/comet/internal/cli"
@@ -26,48 +23,5 @@ func main() {
 
 // run executes the root command with args and returns the process exit code.
 func run(args []string, stdout, stderr io.Writer, version string) int {
-	cmd := newRootCommand(version)
-	cmd.SetArgs(args)
-	cmd.SetOut(stdout)
-	cmd.SetErr(stderr)
-	if err := cmd.Execute(); err != nil {
-		_, _ = fmt.Fprintln(stderr, "Error:", err)
-
-		return 1
-	}
-
-	return 0
-}
-
-// newRootCommand returns the comet root command, which reports version for
-// --version.
-func newRootCommand(version string) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:           "comet",
-		Short:         "Manage network element configuration",
-		Version:       version,
-		Args:          cobra.NoArgs,
-		SilenceUsage:  true,
-		SilenceErrors: true,
-		// Runnable, so that Args rejects an unknown command instead of
-		// cobra printing help and exiting 0.
-		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
-	}
-	cmd.AddCommand(cli.NewElementCommand(), movedCommand("exec"), movedCommand("config"))
-
-	return cmd
-}
-
-// movedCommand returns a hidden command that fails with a pointer to the
-// comet-ssh command of the same name, whatever arguments follow it.
-func movedCommand(name string) *cobra.Command {
-	return &cobra.Command{
-		Use:                name,
-		Hidden:             true,
-		DisableFlagParsing: true,
-		Args:               cobra.ArbitraryArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return fmt.Errorf("%q has moved to %q", "comet "+name, "comet-ssh "+name)
-		},
-	}
+	return cli.Run(args, stdout, stderr, version)
 }

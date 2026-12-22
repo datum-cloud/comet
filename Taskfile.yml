@@ -58,12 +58,14 @@ tasks:
     cmds:
       - task: envtest
       # COMET_REQUIRE_ENVTEST makes internal/testenv fail rather than skip
-      # when the envtest binaries are missing.
+      # when the envtest binaries are missing. The timeout is for one package:
+      # internal/agent runs for more than 9 minutes on a CI runner, and go
+      # test's default is 10. It stays under the CI job's own timeout.
       - >-
         KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@{{.ENVTEST_VERSION}}
         use -i {{.ENVTEST_K8S_VERSION}} --bin-dir {{.ENVTEST_BIN_DIR}} -p path)"
         COMET_REQUIRE_ENVTEST=1
-        go test -race ./...
+        go test -race -timeout 15m ./...
 
   lint:
     desc: Check formatting, vet, and golangci-lint

@@ -102,6 +102,69 @@ interrupted export leaves the earlier file as it was. When no element
 qualifies, the command fails and writes nothing, so the last exported file
 stays usable.
 
+### Config file
+
+The commands that reach an element read a config file. `comet` looks for it in
+this order and reads the first it finds:
+
+1. The file `--config` names.
+2. The file the `COMET_CONFIG` environment variable names.
+3. `comet/config.yaml` under your user config directory: `~/.config` on Linux
+   (or `$XDG_CONFIG_HOME`), `~/Library/Application Support` on macOS.
+
+A file named by the flag or the variable must exist. The default file may be
+missing. A key that is not listed here is an error.
+
+```yaml
+# Kubeconfig context for reaching an element by name, when --context is not
+# given. Default: the current context.
+context: site-1
+
+# The provider binary to run for each provider name, as a Platform's
+# spec.provider holds it.
+providers:
+  reference: /usr/local/bin/comet-provider-reference
+
+# Your gNMI credentials.
+gnmi:
+  certificate: gnmi/client.crt   # PEM client certificate
+  key: gnmi/client.key           # PEM private key
+  caBundle: gnmi/ca.crt          # PEM CAs an element's certificate must chain to
+  username: operator             # optional, sent with every call
+  passwordFile: gnmi/password    # optional, needs username
+```
+
+| Key | Meaning |
+| --- | --- |
+| `context` | The kubeconfig context a command that reaches an element by name reads it from, unless `--context` is given. `comet element export` does not read the config file and takes `--context` only |
+| `providers` | Maps a provider name to its binary. A value with a `/` is a path. A bare name is looked up on `PATH` |
+| `gnmi.certificate`, `gnmi.key` | The client certificate `comet` presents to an element, and its key. Both are required to reach an element |
+| `gnmi.caBundle` | The CAs an element's certificate must chain to. Required to reach an element. `comet` never uses the system roots |
+| `gnmi.username` | Sent with every gNMI call, for an element that does not take the account from the certificate |
+| `gnmi.passwordFile` | A file that holds the password for `gnmi.username`. One trailing line ending is not part of the password |
+
+A relative path is relative to the config file's directory. `~` is not
+expanded. The config file holds no secret itself: it names the files that do,
+so keep the key and the password file readable by you alone.
+
+**Issuing these credentials is not designed yet.** The
+[design](docs/design.md#security) gives element credentials to the agent only,
+and does not say how an operator gets a client certificate or an account for
+the CLI. Until it does, you supply your own, and each element must accept them.
+
+### Providers on a workstation
+
+A command that reaches an element runs the element's platform provider on your
+machine. It starts the binary that `providers` names for the `Platform`'s
+`spec.provider`, with `--unix-socket` on a socket in a new directory only you
+can read, and stops it and removes the directory when the command ends,
+including on Ctrl-C or `SIGTERM`. A provider binary must accept that flag, as
+`comet-provider-reference` does.
+
+Before it connects to the element, `comet` compares the provider's declaration
+for the `Platform`'s `spec.providerPlatform` with `spec.semanticsVersion`. It
+refuses a provider that makes no such declaration or declares another version.
+
 ## comet-ssh
 
 `comet-ssh` has no built-in device platforms: a [platforms file](#platforms)

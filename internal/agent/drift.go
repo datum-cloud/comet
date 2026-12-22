@@ -176,7 +176,7 @@ func (r *activationReconciler) compareDrift(ctx context.Context, d *cometv1alpha
 	}
 	next := &driftState{uid: d.UID, session: st.session, watch: watch, seen: seen, latest: latest.Epoch, committed: c.Epoch}
 	drift := othersChange(first, ended, b.degraded != nil, &latest)
-	if first && !drift {
+	if first && !drift && !b.mismatched(c) {
 		// The element differed when the session was established, and still
 		// does unless a change arrives.
 		return r.settleDrift(key, watch, next)
@@ -222,7 +222,23 @@ func (r *activationReconciler) compareDrift(ctx context.Context, d *cometv1alpha
 		log.FromContext(ctx).Info("the element drifted from its committed revision", "revision", c.Revision, "paths", len(next.found.report.Paths))
 	}
 
-	return r.settleDrift(key, watch, next)
+	wait, err := r.settleDrift(key, watch, next)
+	if err == nil && next.known && next.found == nil && r.driftOf(key) == next && b.mismatched(c) {
+		// The comparison stands, and the element matches its committed
+		// revision again: the mismatch that the session's comparison found is
+		// over. A Degraded epoch in the journal is not, and stays.
+		r.setBaseline(key, &baseline{uid: b.uid, session: b.session, committed: b.committed, recovered: b.recovered})
+		log.FromContext(ctx).Info("the element matches its committed revision again", "revision", c.Revision)
+	}
+
+	return wait, err
+}
+
+// mismatched reports whether the session's comparison found the element off
+// the commit, which a drift comparison that matches clears. The baseline
+// holds no other reason while there is a commit to compare with.
+func (b *baseline) mismatched(c *cometv1alpha1.JournalCommit) bool {
+	return b.degraded != nil && b.degraded.reason == cometv1alpha1.DeploymentReasonCommittedMismatch && b.committed == c.Epoch
 }
 
 // follows reports whether the comparison was of the deployment on the session

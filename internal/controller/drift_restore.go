@@ -15,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,22 +98,6 @@ func deploymentLabels(stored, enrollment map[string]string) map[string]string {
 	return out
 }
 
-// restoreSelects reports whether the DriftRestore's selector matches the deployment,
-// by name or by the labels copied from its enrollment. A selector that cannot
-// be read selects nothing.
-func restoreSelects(a *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) bool {
-	s := a.Spec.DeploymentSelector
-	if s == nil {
-		return false
-	}
-	if s.LabelSelector == nil {
-		return slices.Contains(s.Names, d.Name)
-	}
-	selector, err := metav1.LabelSelectorAsSelector(s.LabelSelector)
-
-	return err == nil && !selector.Empty() && selector.Matches(labels.Set(d.Labels))
-}
-
 // restoreAuthorization returns the standing authorization that the policy
 // names for a restore of the deployment. It returns nil and no warning when
 // the policy only reports drift, and nil and a warning when the authorization
@@ -132,7 +115,7 @@ func restoreAuthorization(d *cometv1alpha1.ConfigDeployment, policy *cometv1alph
 		return nil, names + ", which does not exist"
 	case !restores(&authorizations[i]):
 		return nil, fmt.Sprintf("%s, which is a %s and not a DriftRestore", names, authorizations[i].Spec.Type)
-	case !restoreSelects(&authorizations[i], d):
+	case !authorizations[i].Selects(d):
 		return nil, fmt.Sprintf("%s, whose deploymentSelector does not select deployment %s", names, d.Name)
 	}
 
@@ -538,11 +521,11 @@ func (r *releaseReconciler) reportRestoreOutcome(a *cometv1alpha1.ReleaseAuthori
 	eventType, reason := corev1.EventTypeWarning, eventRestoreFailed
 	// A restore has no recovery target, so one that fails leaves the element
 	// Degraded, and no release starts in its failure domain until it is
-	// healthy again. No repair covers it either, so the note names the one
-	// way out, before the failure, which a long note cuts first.
-	what := fmt.Sprintf("failed, and it is not retried. A restore has no recovery target, so the element is left Degraded and no release starts in its failure domain. "+
-		"To clear it, set the Enrollment to source Baseline with a sourceHandoff, load that baseline on the element and return it to Managed. The failure: %s",
-		describeFailure(d, &cometv1alpha1.ReleaseTarget{DeploymentUID: string(d.UID)}))
+	// healthy again. A repair covers it (restoreEntry), so the note names
+	// that way out, before the failure, which a long note cuts first.
+	what := fmt.Sprintf("failed, and it is not retried. A restore has no recovery target, so the element is left Degraded and no ordinary release starts in its failure domain. "+
+		"To clear it, authorize a repair before the next release: a Release with spec.repair that names every member of the failure domain, and this one with revision %s and reactivate. "+
+		"The failure: %s", activeRevision(d), describeFailure(d, &cometv1alpha1.ReleaseTarget{DeploymentUID: string(d.UID)}))
 	switch outcome {
 	case epochCommitted:
 		eventType, reason = corev1.EventTypeNormal, eventRestoreCommitted

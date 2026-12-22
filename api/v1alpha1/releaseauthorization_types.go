@@ -5,7 +5,10 @@
 package v1alpha1
 
 import (
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -663,6 +666,24 @@ func (r *ReleaseAuthorization) Outstanding() bool {
 	default:
 		return true
 	}
+}
+
+// Selects reports whether the authorization's deploymentSelector matches the
+// deployment, by name or by the labels copied from its enrollment. An
+// authorization without a selector, and a selector that cannot be read or
+// that is empty, selects nothing. comet-controller and comet-agent share it,
+// so they cannot disagree on what a DriftRestore covers.
+func (r *ReleaseAuthorization) Selects(d *ConfigDeployment) bool {
+	s := r.Spec.DeploymentSelector
+	if s == nil {
+		return false
+	}
+	if s.LabelSelector == nil {
+		return slices.Contains(s.Names, d.Name)
+	}
+	selector, err := metav1.LabelSelectorAsSelector(s.LabelSelector)
+
+	return err == nil && !selector.Empty() && selector.Matches(labels.Set(d.Labels))
 }
 
 // ReleaseAuthorizationList is a list of ReleaseAuthorization resources.

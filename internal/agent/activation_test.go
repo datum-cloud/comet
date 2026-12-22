@@ -162,6 +162,10 @@ func (f *stagingFixture) promote(t *testing.T, revision, rendered string, author
 		revoked = []string{"192.0.2.0/24"}
 	}
 	f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
+		var before []cometv1alpha1.Revocation
+		if s.Recovery != nil {
+			before = s.Recovery.Revocations
+		}
 		s.ActivationEpoch++
 		s.ActiveRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: revision}
 		s.ActivationDependencyDigest, s.RenderedDigest = digestOf(revision), rendered
@@ -172,9 +176,25 @@ func (f *stagingFixture) promote(t *testing.T, revision, rendered string, author
 			s.Recovery = &cometv1alpha1.Recovery{
 				TargetRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: recovery}, TargetDependencyDigest: digestOf(recovery),
 				RevokedPrefixes: revoked,
+				Revocations:     revocations(revoked, before, s.ActivationEpoch),
 			}
 		}
 	})
+}
+
+// revocations records the epoch that revoked each prefix, as comet-controller
+// does: a prefix revoked before keeps its epoch, and a new one gets epoch.
+func revocations(revoked []string, before []cometv1alpha1.Revocation, epoch int64) []cometv1alpha1.Revocation {
+	out := make([]cometv1alpha1.Revocation, 0, len(revoked))
+	for _, p := range revoked {
+		r := cometv1alpha1.Revocation{Prefix: p, Epoch: epoch}
+		if i := slices.IndexFunc(before, func(b cometv1alpha1.Revocation) bool { return b.Prefix == p }); i >= 0 {
+			r.Epoch = before[i].Epoch
+		}
+		out = append(out, r)
+	}
+
+	return out
 }
 
 func identity(r *cometv1alpha1.ReleaseAuthorization) cometv1alpha1.ObjectIdentity {

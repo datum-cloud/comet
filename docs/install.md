@@ -34,15 +34,16 @@ and alert rules are not in it.
 
 ## Values you set
 
-Write an overlay that includes `config/base` and one copy of
-`config/provider` per provider. `config/examples/overlay` shows each of these.
+Write an overlay that includes `config/base`, and apply `config/provider` once
+for each provider, each with its own `PROVIDER_NAME`.
+`config/examples/overlay` shows the core with one provider.
 
 | Value | Where | Notes |
 |---|---|---|
 | Site name | `comet-install` ConfigMap, key `site` | Required. The agent's `--site` takes it. The base value `CHANGE-ME` is a placeholder |
 | Management prefixes | `comet-agent-elements-egress` NetworkPolicy | The agent may reach elements only here. Add one `ipBlock` rule per prefix, on the gNMI port (9339 unless an element sets `gnmi.port`). With none, the agent has no egress to elements |
 | API server range | `comet-apiserver-egress` NetworkPolicy | The base allows TCP 443 and 6443 to any address. Narrow it with the control plane's range where you can |
-| Provider name | `comet-provider-values` ConfigMap, key `name` | The DNS label the agent connects to, so it must equal `spec.provider` of the `Platform`. It names the Service, the Deployment (`comet-provider-<name>`) and the certificate |
+| Provider name | `PROVIDER_NAME` variable of the provider's Flux Kustomization (`postBuild.substitute`), or `envsubst` | The DNS label the agent connects to, so it must equal `spec.provider` of the `Platform`. It names the Service, the Deployment (`comet-provider-<name>`) and the certificate. Use one Kustomization over `config/provider` for each provider |
 | Provider image | `images:` of the overlay | The template names `ghcr.io/datum-cloud/comet-provider-reference`. Replace it with the provider's image, pinned by digest |
 | Deployment repo identity | `--writer-identity=deployment-repo=...` on `comet-controller` | The username your deployment tooling applies comet objects as. The base uses Flux's `kustomize-controller` service account |
 | Installation namespace | `--installation-namespace` | `comet-system`. The roles, certificates and policies all name it, so change it only with a full overlay |

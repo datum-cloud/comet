@@ -2,12 +2,28 @@
 # a comet-controller replica is ready: until then it refuses every write to a
 # comet object. Delete it before the controller and the namespace on uninstall.
 # cert-manager injects the CA of the serving certificate in ../base.
+#
+# The generated manifest names the placeholder namespace "system" for the
+# webhook Service. One patch per webhook points each at the installation
+# namespace; internal/bundle fails when a webhook has none.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: comet-system
 resources:
 - ../webhook/manifests.yaml
 patches:
+- target:
+    kind: ValidatingWebhookConfiguration
+    name: comet
+  patch: |-
+    - op: replace
+      path: /webhooks/0/clientConfig/service/namespace
+      value: comet-system
+    - op: replace
+      path: /webhooks/1/clientConfig/service/namespace
+      value: comet-system
+    - op: replace
+      path: /webhooks/2/clientConfig/service/namespace
+      value: comet-system
 - target:
     kind: ValidatingWebhookConfiguration
     name: comet

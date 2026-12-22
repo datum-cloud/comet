@@ -2,12 +2,12 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: comet-provider-PROVIDER
+  name: comet-provider-${PROVIDER_NAME}
   namespace: comet-system
 spec:
   podSelector:
     matchLabels:
-      comet.datumapis.com/provider: PROVIDER
+      comet.datumapis.com/provider: "${PROVIDER_NAME}"
   policyTypes: [Ingress, Egress]
   ingress:
   - from:

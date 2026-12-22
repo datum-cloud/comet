@@ -23,7 +23,7 @@ const (
 	exampleCIDR  = "192.0.2.0/24"
 	gnmiPort     = 9339
 	providerPort = 9443
-	provider     = "reference"
+	provider     = providerName
 )
 
 // secretsRules reports whether any rule reaches Secrets.

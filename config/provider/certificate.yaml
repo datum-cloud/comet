@@ -1,12 +1,12 @@
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: comet-provider-PROVIDER
+  name: comet-provider-${PROVIDER_NAME}
   namespace: comet-system
 spec:
-  secretName: comet-provider-PROVIDER-tls
+  secretName: comet-provider-${PROVIDER_NAME}-tls
   dnsNames:
-  - PROVIDER.comet-system.svc
+  - "${PROVIDER_NAME}.comet-system.svc"
   usages:
   - server auth
   - digital signature

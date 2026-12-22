@@ -5,7 +5,6 @@
 package bundle
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -23,6 +22,8 @@ import (
 const (
 	namespace = "comet-system"
 	configDir = "../../config"
+	// providerName is what the tests substitute for ${PROVIDER_NAME}.
+	providerName = "reference"
 )
 
 // rendered is the output of one kustomization directory.
@@ -42,8 +43,14 @@ func render(t *testing.T, dir string) rendered {
 	if err != nil {
 		t.Fatalf("encode %s: %v", dir, err)
 	}
+	// The provider template names itself with ${PROVIDER_NAME}, which Flux
+	// substitutes after the build. Any other variable is a mistake.
+	text := strings.ReplaceAll(string(out), "${PROVIDER_NAME}", providerName)
+	if i := strings.Index(text, "${"); i >= 0 {
+		t.Fatalf("%s renders an unexpected variable near %q", dir, text[i:min(i+30, len(text))])
+	}
 	var objs rendered
-	dec := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+	dec := yaml.NewYAMLOrJSONDecoder(strings.NewReader(text), 4096)
 	for {
 		u := &unstructured.Unstructured{}
 		if err := dec.Decode(&u.Object); err != nil {

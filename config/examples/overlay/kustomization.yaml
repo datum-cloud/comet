@@ -1,5 +1,10 @@
 # An example installation: one site, one management prefix and one provider.
 # The documentation prefix 192.0.2.0/24 stands for the installer's own.
+#
+# The provider's name is not set here. The Flux Kustomization that applies
+# this directory sets PROVIDER_NAME in postBuild.substitute (the tests use
+# "reference"). With several providers, give each its own Kustomization over
+# ../../provider and keep the core in one of its own.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -11,11 +16,6 @@ configMapGenerator:
   behavior: merge
   literals:
   - site=example-site
-- name: comet-provider-values
-  namespace: comet-system
-  behavior: merge
-  literals:
-  - name=reference
 patches:
 - target:
     kind: NetworkPolicy

@@ -262,6 +262,8 @@ func (f *fleetFixture) deviceWith(name, deviceType, facility, rack string, compo
 			list = append(list, map[string]any{"id": c[0], "name": c[0], "type": c[1]})
 		}
 		spec["components"] = list
+		// Fleet refuses typed components without it.
+		spec["topologyAuthority"] = "Cable"
 	}
 
 	return f.create(fleetObject(kindDevice, name, spec))

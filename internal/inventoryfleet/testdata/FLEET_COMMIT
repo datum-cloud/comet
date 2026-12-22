@@ -1,0 +1,3 @@
+Fleet commit 60408d0d42726e8dab76972cdb61d91c112bce67
+Source: config/components/inventory/crds/fleet.datumapis.com.yaml in github.com/datum-cloud/fleet
+To refresh, copy that file from a newer Fleet commit and update this line.

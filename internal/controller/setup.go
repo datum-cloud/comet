@@ -62,6 +62,17 @@ func Setup(mgr ctrl.Manager, cfg *Config) error {
 	return nil
 }
 
+// SetupWebhooks registers only comet-controller's admission webhooks with mgr,
+// for tests of another component that must run against real admission. It
+// fails if cfg does not name the installation's writers.
+func SetupWebhooks(mgr ctrl.Manager, cfg *Config) error {
+	if err := cfg.validate(); err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
+
+	return setupWebhooks(mgr, cfg)
+}
+
 // patchStatus writes the status after holds, where before is the object as it
 // was read.
 //

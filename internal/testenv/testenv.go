@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package testenv starts a local Kubernetes API server with envtest for
-// tests. It installs comet's CRDs from config/crd/bases and returns a client
-// whose scheme holds the Kubernetes built-in kinds and api/v1alpha1. A test
-// that serves the webhooks also installs config/webhook, with WithWebhooks.
+// tests. It installs comet's CRDs from config/crd/bases, and any others that
+// WithCRDPaths names, and returns a client whose scheme holds the Kubernetes
+// built-in kinds and api/v1alpha1. A test that serves the webhooks also
+// installs config/webhook, with WithWebhooks.
 //
 // envtest needs the kube-apiserver and etcd binaries in the directory that
 // KUBEBUILDER_ASSETS names; `task test` installs them and sets it. Without
@@ -65,6 +66,13 @@ type Option func(*options)
 
 type options struct {
 	webhooks bool
+	crdPaths []string
+}
+
+// WithCRDPaths installs the CRDs in the given files or directories besides
+// comet's, such as a pinned copy of another API's definitions.
+func WithCRDPaths(paths ...string) Option {
+	return func(o *options) { o.crdPaths = append(o.crdPaths, paths...) }
 }
 
 // WithWebhooks installs the webhook manifests in config/webhook. The API
@@ -135,7 +143,7 @@ func New(opts ...Option) (*Env, error) {
 		UseExistingCluster: ptr.To(false),
 		Scheme:             scheme,
 		CRDInstallOptions: envtest.CRDInstallOptions{
-			Paths:              []string{filepath.Join(root, "config", "crd", "bases")},
+			Paths:              append([]string{filepath.Join(root, "config", "crd", "bases")}, o.crdPaths...),
 			ErrorIfPathMissing: false,
 		},
 	}

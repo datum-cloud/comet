@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -432,7 +433,7 @@ func TestSync(t *testing.T) {
 		if err := h.fleet.fleet.Client.Patch(t.Context(), fleetObject(kindDevice, "sw-a", nil), patch); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, "the lifecycle is copied", func() error {
+		eventually(t, "the lifecycle is copied and the status follows it", func() error {
 			e, err := h.element("site-a", "sw-a")
 			if err != nil {
 				return err
@@ -440,16 +441,26 @@ func TestSync(t *testing.T) {
 			if e.Spec.Lifecycle != cometv1alpha1.LifecycleDecommissioning {
 				return fmt.Errorf("lifecycle = %q", e.Spec.Lifecycle)
 			}
+			if c := syncedCondition(e); c == nil || c.ObservedGeneration != e.Generation {
+				return fmt.Errorf("condition = %v, generation %d", c, e.Generation)
+			}
 
 			return nil
 		})
 
 		// Another writer's condition, which the sync must keep.
-		e, _ := h.element("site-a", "sw-a")
-		meta.SetStatusCondition(&e.Status.Conditions, metav1.Condition{
-			Type: cometv1alpha1.NetworkElementReady, Status: metav1.ConditionFalse, Reason: cometv1alpha1.ReasonFieldUnresolved,
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			e, err := h.element("site-a", "sw-a")
+			if err != nil {
+				return err
+			}
+			meta.SetStatusCondition(&e.Status.Conditions, metav1.Condition{
+				Type: cometv1alpha1.NetworkElementReady, Status: metav1.ConditionFalse, Reason: cometv1alpha1.ReasonFieldUnresolved,
+			})
+
+			return h.sites["site-a"].cometController.Status().Update(t.Context(), e)
 		})
-		if err := h.sites["site-a"].cometController.Status().Update(t.Context(), e); err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
 		before, _ := h.element("site-a", "sw-a")
@@ -515,10 +526,20 @@ func TestSync(t *testing.T) {
 
 		h.fleet.device("sw-c", "switch-model", "facility-b", "")
 		h.fleet.device("sw-d", "switch-model", "facility-b", "")
+		conflicts := func() float64 {
+			return h.counter("comet_inventory_fleet_mapping_failures_total", map[string]string{"reason": ReasonElementConflict})
+		}
 		eventually(t, "both conflicts are counted", func() error {
-			got := h.counter("comet_inventory_fleet_mapping_failures_total", map[string]string{"reason": ReasonElementConflict})
-			if got < 2 {
-				return fmt.Errorf("conflicts = %v", got)
+			if got := conflicts(); got != 2 {
+				return fmt.Errorf("conflicts = %v, want 2", got)
+			}
+
+			return nil
+		})
+		// A conflict that persists is counted once, however many passes see it.
+		consistently(t, "the conflicts are not counted again", time.Second, func() error {
+			if got := conflicts(); got != 2 {
+				return fmt.Errorf("conflicts = %v, want 2", got)
 			}
 
 			return nil

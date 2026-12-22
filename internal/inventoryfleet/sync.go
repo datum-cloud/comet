@@ -73,8 +73,9 @@ const (
 )
 
 // statusRefreshAfter is how stale an element's inventorySyncedTime may get
-// before the sync writes it again with nothing else to change, so that a
-// change to a record that many devices share does not write every element.
+// before a pass writes it again with nothing else to change, so that a change
+// to a record that many devices share does not write every element. Passes
+// run on events, so a quiet system keeps the time of its last pass.
 const statusRefreshAfter = time.Minute
 
 // fleetGroupVersion is the Fleet API the sync reads.
@@ -171,6 +172,8 @@ func loadKubeconfig(path string) (*rest.Config, error) {
 		return nil, err
 	}
 	cfg.UserAgent = "comet-inventory-fleet"
+	// A pass reads and may write every element of a site.
+	cfg.QPS, cfg.Burst = 50, 100
 
 	return cfg, nil
 }
@@ -307,6 +310,21 @@ type reconciler struct {
 
 	// passOK is whether the last pass that ran wrote everything it needed to.
 	passOK atomic.Bool
+
+	// failing are the failures the last pass counted, by device and reason, so
+	// that a failure that persists is counted once, not once per pass. Only
+	// the controller's one worker uses it.
+	failing map[string]bool
+}
+
+// failure counts a failure the first pass that sees it, and records it as
+// current for the next pass.
+func (r *reconciler) failure(current map[string]bool, device, reason string) {
+	key := device + "/" + reason
+	if !r.failing[key] {
+		r.metrics.Failed(reason)
+	}
+	current[key] = true
 }
 
 var _ reconcile.Reconciler = &reconciler{}
@@ -328,13 +346,15 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	var errs []error
+	current := map[string]bool{}
+	defer func() { r.failing = current }()
 	desired := map[string]map[string]*Result{}
 	for _, name := range slices.Sorted(maps.Keys(snapshot.devices)) {
 		device := snapshot.devices[name]
 		result := MapDevice(device, snapshot.catalog, r.config)
 		for _, failure := range result.Failures {
-			r.metrics.Failed(failure.Reason)
-			log.FromContext(ctx).Info("device not fully mapped", "device", failure.Device, "reason", failure.Reason, "message", failure.Message)
+			r.failure(current, failure.Device, failure.Reason)
+			log.FromContext(ctx).V(1).Info("device not fully mapped", "device", failure.Device, "reason", failure.Reason, "message", failure.Message)
 		}
 		snapshot.results[name] = &result
 		if result.Element != nil {
@@ -346,7 +366,7 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	for _, s := range r.sites {
-		errs = append(errs, r.syncSite(ctx, s, desired[s.entry.Site], snapshot))
+		errs = append(errs, r.syncSite(ctx, s, desired[s.entry.Site], snapshot, current))
 	}
 	if err := errors.Join(errs...); err != nil {
 		r.passOK.Store(false)
@@ -464,11 +484,11 @@ func (r *reconciler) read(ctx context.Context) (*snapshot, error) {
 // syncSite writes one site's elements and marks the ones that lost their
 // device. It returns every error, so that one element does not hold back the
 // rest.
-func (r *reconciler) syncSite(ctx context.Context, s *site, want map[string]*Result, snap *snapshot) error {
+func (r *reconciler) syncSite(ctx context.Context, s *site, want map[string]*Result, snap *snapshot, current map[string]bool) error {
 	var errs []error
 	names := slices.Sorted(maps.Keys(want))
 	for _, name := range names {
-		if err := r.ensure(ctx, s, want[name]); err != nil {
+		if err := r.ensure(ctx, s, want[name], current); err != nil {
 			errs = append(errs, fmt.Errorf("site %s: element %s: %w", s.entry.Site, name, err))
 		}
 	}
@@ -484,7 +504,7 @@ func (r *reconciler) syncSite(ctx context.Context, s *site, want map[string]*Res
 			continue
 		}
 		reason, message := r.whyGone(e, snap)
-		if reason == "" {
+		if reason == "" || !setNotSynced(e.DeepCopy(), reason, message) {
 			continue
 		}
 		wrote, err := r.update(ctx, s, e, true, func(live *cometv1alpha1.NetworkElement) bool {
@@ -529,7 +549,7 @@ func (r *reconciler) whyGone(e *cometv1alpha1.NetworkElement, snap *snapshot) (r
 
 // ensure creates the element for a device or brings the one that is there up
 // to date, unless the object with its name is not this device's.
-func (r *reconciler) ensure(ctx context.Context, s *site, res *Result) error {
+func (r *reconciler) ensure(ctx context.Context, s *site, res *Result, current map[string]bool) error {
 	want := res.Element
 	key := client.ObjectKey{Namespace: r.namespace, Name: want.Name}
 	stored := &cometv1alpha1.NetworkElement{}
@@ -542,10 +562,17 @@ func (r *reconciler) ensure(ctx context.Context, s *site, res *Result) error {
 	}
 	if !mirrors(stored, want) {
 		r.conflict(ctx, s, stored, want)
+		r.failure(current, want.Spec.FleetDeviceRef.Name, ReasonElementConflict)
 
 		return nil
 	}
 
+	// Work out from the cached object whether anything needs writing, so that
+	// a pass over a site that is up to date makes no live reads.
+	needSpec := applySpec(stored.DeepCopy(), want, res)
+	if !needSpec && !setSynced(stored.DeepCopy(), r.clock.Now(), false) {
+		return nil
+	}
 	wrote, err := r.update(ctx, s, stored, false, func(live *cometv1alpha1.NetworkElement) bool {
 		return applySpec(live, want, res)
 	})
@@ -571,6 +598,11 @@ func (r *reconciler) create(ctx context.Context, s *site, res *Result) error {
 	obj.Namespace = r.namespace
 	obj.Labels = map[string]string{cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByFleetSync}
 	if err := s.cluster.GetClient().Create(ctx, obj); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			// Created since the cache's read. Its event wakes the next pass.
+			return nil
+		}
+
 		return fmt.Errorf("create: %w", err)
 	}
 	if _, err := r.update(ctx, s, obj, true, func(live *cometv1alpha1.NetworkElement) bool {
@@ -584,8 +616,7 @@ func (r *reconciler) create(ctx context.Context, s *site, res *Result) error {
 }
 
 func (r *reconciler) conflict(ctx context.Context, s *site, stored, want *cometv1alpha1.NetworkElement) {
-	r.metrics.Failed(ReasonElementConflict)
-	log.FromContext(ctx).Info("an element with the device's name is not the sync's mirror of it; leaving it alone",
+	log.FromContext(ctx).V(1).Info("an element with the device's name is not the sync's mirror of it; leaving it alone",
 		"site", s.entry.Site, "element", stored.Name, "device", want.Spec.FleetDeviceRef.Name,
 		"managedBy", stored.Labels[cometv1alpha1.ManagedByLabel])
 }

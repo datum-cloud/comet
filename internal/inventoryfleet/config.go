@@ -19,8 +19,8 @@ import (
 
 // Options are the sync's command-line flags.
 type Options struct {
-	// FleetKubeconfig is the kubeconfig for Fleet's API server. Empty means
-	// the manager's own configuration, which is not what a deployment wants.
+	// FleetKubeconfig is the kubeconfig for Fleet's API server. It is
+	// required.
 	FleetKubeconfig string
 
 	// FleetNamespace is the namespace of Fleet that holds the inventory.
@@ -55,6 +55,9 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 }
 
 const defaultProbeInterval = 10 * time.Second
+
+// maxSiteName is the length limit of spec.site.
+const maxSiteName = 63
 
 // ClusterEntry is one site cluster the sync writes to.
 type ClusterEntry struct {
@@ -157,8 +160,8 @@ func LoadClusters(path string) ([]ClusterEntry, error) {
 		switch {
 		case entry.Site == "":
 			errs = append(errs, fmt.Errorf("%s: site is empty", at))
-		case len(entry.Site) > maxFailureDomain:
-			errs = append(errs, fmt.Errorf("%s: site %q is longer than %d characters", at, entry.Site, maxFailureDomain))
+		case len(entry.Site) > maxSiteName:
+			errs = append(errs, fmt.Errorf("%s: site %q is longer than %d characters", at, entry.Site, maxSiteName))
 		default:
 			at = fmt.Sprintf("%s (site %s)", at, entry.Site)
 			if first, ok := sites[entry.Site]; ok {

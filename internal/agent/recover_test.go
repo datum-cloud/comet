@@ -90,11 +90,20 @@ func commitFirst(t *testing.T, env *applyEnv, f *stagingFixture) (string, string
 // the epoch and the release.
 func promoteNext(t *testing.T, env *applyEnv, f *stagingFixture, revision string, recovery *cometv1alpha1.Recovery) (int64, *cometv1alpha1.ReleaseAuthorization) {
 	t.Helper()
+	epoch, release := promoteOnly(t, f, revision, recovery)
+	env.waitWindow(t, f, epoch)
+
+	return epoch, release
+}
+
+// promoteOnly is promoteNext without the wait for a window, for an epoch
+// whose Set fails.
+func promoteOnly(t *testing.T, f *stagingFixture, revision string, recovery *cometv1alpha1.Recovery) (int64, *cometv1alpha1.ReleaseAuthorization) {
+	t.Helper()
 	rendered := f.stage(t, revision)
 	epoch := f.deployment(t).Spec.ActivationEpoch + 1
 	release := f.release(t, fmt.Sprintf("%s-%d", f.key.Name, epoch), f.releaseTarget(t, revision))
 	f.promoteWith(t, revision, rendered, identity(release), healthSettings, recovery)
-	env.waitWindow(t, f, epoch)
 
 	return epoch, release
 }
@@ -208,6 +217,120 @@ func TestRecover(t *testing.T) {
 			tc.run(t, env, recoverElement(t, env, tc.name))
 		})
 	}
+	for _, fault := range setFaults {
+		t.Run(fault.name+"-recovered", func(t *testing.T) {
+			testRecoverFailedSet(t, env, recoverElement(t, env, fault.name+"-recovered"), fault)
+		})
+		t.Run(fault.name+"-unverified", func(t *testing.T) {
+			testRecoverFailedSetUnverified(t, env, recoverElement(t, env, fault.name+"-unverified"), fault)
+		})
+	}
+}
+
+// setFault makes the Set of an epoch fail after it reached the element.
+type setFault struct {
+	name string
+	// detail is the failure that the epoch's ApplyFailed detail names.
+	detail string
+	// applied is set when the element holds the epoch after the failure.
+	applied bool
+	// arm runs before the promotion, and sent once the Set is sent.
+	arm  func(f *stagingFixture)
+	sent func(t *testing.T, env *applyEnv, f *stagingFixture)
+}
+
+var setFaults = []setFault{
+	{
+		name: "set-refused", detail: "was refused by the element",
+		arm:  func(f *stagingFixture) { f.target.RefuseLastOperation() },
+		sent: func(*testing.T, *applyEnv, *stagingFixture) {},
+	},
+	{
+		name: "set-times-out", detail: "got no answer within the apply timeout of 30s",
+		arm: func(f *stagingFixture) { f.target.HoldNextSet() },
+		sent: func(t *testing.T, env *applyEnv, f *stagingFixture) {
+			until(t, "the Set of epoch 2 arrives", func() bool { return len(f.target.SetRequests()) == 2 })
+			env.clock.Step(30 * time.Second)
+		},
+	},
+	{
+		name: "set-loses-its-connection", detail: "lost its connection before the element answered", applied: true,
+		arm:  func(f *stagingFixture) { f.target.DropAfterSet() },
+		sent: func(*testing.T, *applyEnv, *stagingFixture) {},
+	},
+}
+
+// failSet commits epoch 1 with eth1 at an MTU of 1500, then promotes epoch 2,
+// with eth1 at 9000 and epoch 1's revision as its recovery target, and fails
+// its Set with the fault. Recovery waits until the returned function runs, so
+// the test sees the epoch ApplyFailed first. It returns epoch 1's revision
+// and rendered digest, and epoch 2.
+func failSet(t *testing.T, env *applyEnv, f *stagingFixture, fault setFault) (revA, renderedA string, epoch int64, release func()) {
+	t.Helper()
+	release = env.holdRecovery(f)
+	t.Cleanup(release)
+	revA, renderedA = commitFirst(t, env, f)
+	revB := f.applyRevision(t, 9000, bgpIntent()...)
+	fault.arm(f)
+	epoch, _ = promoteOnly(t, f, revB, recoveryTo(revA))
+	fault.sent(t, env, f)
+	entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
+	if !strings.Contains(entry.Detail, fault.detail) || entry.NotSent {
+		t.Fatalf("epoch %d = %+v, want it sent and failed as %q", epoch, entry, fault.detail)
+	}
+	if held := strings.Contains(string(f.target.TreeJSON()), `"mtu":9000`); held != fault.applied {
+		t.Fatalf("the element holds epoch %d: %t, want %t", epoch, held, fault.applied)
+	}
+
+	return revA, renderedA, epoch, release
+}
+
+// testRecoverFailedSet recovers an epoch whose Set failed. A read decides:
+// an element that does not hold the epoch is on the recovery target already
+// and is sent nothing more; one that does is sent the target, and a second
+// read finds it there.
+func testRecoverFailedSet(t *testing.T, env *applyEnv, f *stagingFixture, fault setFault) {
+	revA, renderedA, epoch, release := failSet(t, env, f, fault)
+	release()
+
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered)
+	if d.Status.AppliedRevision != revA || d.Status.AppliedEpoch != 1 {
+		t.Errorf("applied revision %q at epoch %d, want %s, the recovery target, at 1", d.Status.AppliedRevision, d.Status.AppliedEpoch, revA)
+	}
+	if strings.Contains(string(f.target.TreeJSON()), `"mtu":9000`) {
+		t.Errorf("the element still holds epoch %d", epoch)
+	}
+	if !fault.applied {
+		// Epochs 1 and 2 only.
+		wantSets(t, f, 2)
+
+		return
+	}
+	// Epochs 1 and 2, and the recovery target.
+	wantSets(t, f, 3)
+	wantDigestOf(t, f, 2, renderedA)
+}
+
+// testRecoverFailedSetUnverified recovers an epoch whose Set failed, on an
+// element changed by hand while recovery waited, and refuses the recovery's
+// Set: the element differs from the target after it.
+func testRecoverFailedSetUnverified(t *testing.T, env *applyEnv, f *stagingFixture, fault setFault) {
+	revA, _, epoch, release := failSet(t, env, f, fault)
+	failHealth(t, f)
+	f.target.RefuseLastOperation()
+	release()
+
+	entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageDegraded)
+	if want := "the agent sent ConfigRevision " + revA + ", the recovery target of epoch 2, and element " + f.key.Name + " still differs from it"; !strings.Contains(entry.Detail, want) {
+		t.Errorf("detail = %q, want %q", entry.Detail, want)
+	}
+	d := f.waitDegraded(t, cometv1alpha1.DeploymentReasonRecoveryUnverified)
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionProgrammed); c == nil || c.Reason != cometv1alpha1.DeploymentReasonRecoveryUnverified {
+		t.Errorf("Programmed = %+v, want reason RecoveryUnverified", c)
+	}
+	// Epochs 1 and 2, and the refused recovery target.
+	wantSets(t, f, 3)
 }
 
 // testRecoverRestores fails a revision that configures the unused port eth2
@@ -742,6 +865,23 @@ func TestRecoverCommitConfirmed(t *testing.T) {
 		f, epoch := sentThenFailed(t, "cancels")
 		wantCancelOnly(t, f, epoch)
 	})
+	// An epoch whose Set failed is recovered the same way: its commit, if the
+	// element holds one, is cancelled before anything else is sent, and a
+	// read then finds the element on the target. The agent cannot tell
+	// whether a failed Set left a commit pending, so it sends the cancel
+	// after a refused or timed-out Set too, and the element answers that it
+	// holds no such commit.
+	for _, fault := range setFaults {
+		t.Run(fault.name, func(t *testing.T) {
+			f := recoverElement(t, env, fault.name)
+			_, _, epoch, release := failSet(t, env, f, fault)
+			if pending := f.target.CommitPending(); pending != fault.applied {
+				t.Fatalf("the element holds a pending commit: %t, want %t", pending, fault.applied)
+			}
+			release()
+			wantCancelOnly(t, f, epoch)
+		})
+	}
 	t.Run("after-the-element-rolled-back", func(t *testing.T) {
 		f := recoverElement(t, env, "rolled-back")
 		release := env.holdRecovery(f)

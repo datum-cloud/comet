@@ -105,7 +105,7 @@ gnmi:
 | `gnmi.certificate`, `gnmi.key` | The client certificate `comet` presents to an element, and its key. Both are required to reach an element |
 | `gnmi.caBundle` | The CAs an element's certificate must chain to. Required to reach an element. `comet` never uses the system roots |
 | `gnmi.username` | Sent with every gNMI call, for an element that does not take the account from the certificate |
-| `gnmi.passwordFile` | A file that holds the password for `gnmi.username`. One trailing newline is not part of the password |
+| `gnmi.passwordFile` | A file that holds the password for `gnmi.username`. One trailing line ending is not part of the password |
 
 A relative path is relative to the config file's directory. `~` is not
 expanded. The config file holds no secret itself: it names the files that do,

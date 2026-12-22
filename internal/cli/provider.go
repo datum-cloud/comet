@@ -33,6 +33,11 @@ const (
 	// socketPoll is how often the runner looks for the provider's socket.
 	socketPoll = 10 * time.Millisecond
 
+	// pipeGrace is how long Wait waits for a provider's stderr to close
+	// after the process has exited. A process the provider started can hold
+	// it open.
+	pipeGrace = 2 * time.Second
+
 	// stderrTail bounds how much of a provider's stderr an error quotes.
 	stderrTail = 2048
 )
@@ -76,6 +81,7 @@ func StartProvider(ctx context.Context, binary string) (*Provider, error) {
 	cmd := exec.Command(binary, "--unix-socket", socket) //nolint:gosec // G204: the operator's config names the provider binary
 	p := &Provider{cmd: cmd, dir: dir, exited: make(chan struct{}), stderr: &tailWriter{limit: stderrTail}}
 	cmd.Stderr = p.stderr
+	cmd.WaitDelay = pipeGrace
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(dir)
 
@@ -104,7 +110,12 @@ func StartProvider(ctx context.Context, binary string) (*Provider, error) {
 	if err != nil {
 		// Stop returns after the process has exited, so waitErr is set.
 		p.Stop()
+		if ctx.Err() != nil {
+			// Stop ended the process, so its exit is not the cause.
+			return nil, fmt.Errorf("provider binary %s: %w", binary, context.Cause(ctx))
+		}
 		if errors.Is(err, errExited) {
+			// The provider is given no credentials, so its stderr holds none.
 			return nil, fmt.Errorf("provider binary %s exited before serving: %s%s", binary, exitStatus(cmd, waitErr), p.stderr.quoted())
 		}
 
@@ -187,7 +198,7 @@ func (p *Provider) Stop() {
 			_ = p.cmd.Process.Kill()
 			<-p.exited
 		}
-		_ = os.RemoveAll(p.dir)
+		_ = os.RemoveAll(p.dir) //nolint:gosec // G703: the directory os.MkdirTemp made in StartProvider, not a path from input
 	})
 }
 

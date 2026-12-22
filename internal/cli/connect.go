@@ -21,8 +21,9 @@ import (
 )
 
 // Target says which element to connect to. With Addresses or PlatformFile
-// set, the element is reached by those flags and no cluster is read.
-// Otherwise Element names a NetworkElement in the cluster.
+// set, the element is reached by those flags and no cluster is read: Element
+// is then only the name errors use. Otherwise Element names a NetworkElement
+// in the cluster.
 type Target struct {
 	// Element is the NetworkElement's name.
 	Element string
@@ -89,7 +90,8 @@ type Connection struct {
 // Connect starts the provider binary configured for the element's platform
 // and opens a gNMI session to the element with the configured credentials.
 // The returned function closes the session, stops the provider and removes
-// its socket directory; the same happens when ctx ends.
+// its socket directory. The same happens when ctx ends, but only the returned
+// function waits for it, so call it before the process exits.
 //
 // It opens no gNMI connection unless the provider's declaration for
 // Platform.spec.providerPlatform carries Platform.spec.semanticsVersion.
@@ -137,7 +139,10 @@ func Connect(ctx context.Context, cfg *Config, target Target) (*Connection, func
 		return nil, nil, fmt.Errorf("connect to %s: %w", target.describe(), err)
 	}
 
+	release := context.AfterFunc(ctx, conn.Session.Close)
+
 	return conn, func() {
+		release()
 		conn.Session.Close()
 		provider.Stop()
 	}, nil

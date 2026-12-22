@@ -59,7 +59,7 @@ type GNMICredentials struct {
 	Username string `yaml:"username"`
 
 	// PasswordFile holds the password that goes with Username. One trailing
-	// newline is not part of the password.
+	// line ending is not part of the password.
 	PasswordFile string `yaml:"passwordFile"`
 }
 
@@ -106,7 +106,13 @@ func LoadConfig(flag string) (*Config, error) {
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("config file %s: more than one YAML document", path)
 	}
-	cfg.resolvePaths(filepath.Dir(path))
+	// Absolute, so that ./provider beside a config file in the working
+	// directory keeps its path separator and is not looked up on PATH.
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("config file %s: %w", path, err)
+	}
+	cfg.resolvePaths(dir)
 
 	return cfg, nil
 }
@@ -115,7 +121,7 @@ func LoadConfig(flag string) (*Config, error) {
 func (c *Config) Path() string { return c.path }
 
 // resolvePaths makes the relative file names in the config relative to dir,
-// the config file's directory. A provider binary without a path separator
+// the config file's directory as an absolute path. A provider binary without a path separator
 // stays as it is, for PATH.
 func (c *Config) resolvePaths(dir string) {
 	abs := func(p string) string {

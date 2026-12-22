@@ -7,9 +7,11 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -70,6 +72,33 @@ func TestStartProviderStopsWithContext(t *testing.T) {
 	wantExited(t, p.Pid())
 	p.Stop() // Returns once the directory is removed.
 	wantNoSocketDir(t, parent)
+}
+
+// A context that ends while the provider starts is reported as that, and not
+// as a provider that exited.
+func TestStartProviderCanceledWhileStarting(t *testing.T) {
+	binary := neverServes(t)
+	parent := socketParent(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, cancel)
+
+	_, err := StartProvider(ctx, binary)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	wantNoSocketDir(t, parent)
+}
+
+// neverServes returns a provider binary that runs until it is signalled
+// without ever creating its socket.
+func neverServes(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "never-serves")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
 }
 
 // A helper process that runs the runner is sent an interrupt. The provider

@@ -70,6 +70,31 @@ gnmi:
 	}
 }
 
+// A provider written as ./name beside a config file named without a
+// directory is a path, not a name to look up on PATH.
+func TestLoadConfigInWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("config.yaml", []byte("providers:\n  reference: ./provider\ngnmi:\n  key: client.key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Getwd() // As the OS names it, past any symlink.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig("config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.Providers["reference"], filepath.Join(dir, "provider"); got != want {
+		t.Errorf("provider = %q, want %q", got, want)
+	}
+	if got, want := cfg.GNMI.Key, filepath.Join(dir, "client.key"); got != want {
+		t.Errorf("key = %q, want %q", got, want)
+	}
+}
+
 // A config with an unknown key is refused, at any level.
 func TestLoadConfigRefusesUnknownKey(t *testing.T) {
 	for name, tt := range map[string]struct{ content, key string }{

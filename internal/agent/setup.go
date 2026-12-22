@@ -166,6 +166,7 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 
 	if activation.apply != nil {
 		a := newApplier(mgr.GetClient(), mgr.GetAPIReader(), sessions, providers, *activation.apply)
+		a.events = mgr.GetEventRecorder("comet-agent")
 		if err := mgr.Add(a); err != nil {
 			return fmt.Errorf("add the applier: %w", err)
 		}
@@ -190,8 +191,9 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 // as for staging.
 func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.Source) error {
 	// A deployment and its journal have the element's name. The deployment's
-	// own status queues it only for a change of Ready, and only when the agent
-	// watches committed epochs.
+	// own status queues it only for a change of what the agent writes from
+	// memory: Ready while it watches committed epochs, and Degraded and the
+	// effective source while it applies.
 	b := ctrl.NewControllerManagedBy(mgr)
 	changed := predicate.Predicate(predicate.GenerationChangedPredicate{})
 	if r.config.committed != nil {
@@ -199,6 +201,12 @@ func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.S
 		// Ready also follows a committed epoch's health, which can change and
 		// change back before the cache holds the first write.
 		changed = predicate.Or(changed, readyChanged())
+	}
+	if a, ok := r.config.applier.(*applier); ok {
+		// A worker that stops lets recovery take its epoch over, and the
+		// effective source move off Managed.
+		b = b.WatchesRawSource(a.source())
+		changed = predicate.Or(changed, degradedChanged())
 	}
 	err := b.
 		Named("configdeployment-activation").

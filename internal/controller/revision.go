@@ -17,13 +17,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/revisions"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
 const (
 	// revisionDigits are the digits of the activation dependency digest in a
-	// revision's name, after the element's name and a hyphen.
-	revisionDigits = 10
+	// revision's name, after the element's name and a hyphen. comet-agent
+	// checks names by the same rule.
+	revisionDigits = revisions.NameDigits
 
 	// maxRevisionBytes bounds a revision's JSON. etcd refuses a request over
 	// 1.5 MiB by default, with an error the API server passes on without a

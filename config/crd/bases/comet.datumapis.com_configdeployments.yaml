@@ -632,7 +632,11 @@ spec:
                 - detectedAt
                 type: object
               effectiveSource:
-                description: EffectiveSource is the source the agent is actually honoring.
+                description: |-
+                  EffectiveSource is the source the agent is acting on. It stays Managed
+                  after spec.source leaves Managed until the agent has stopped writing the
+                  element: no epoch is pending in the journal and no worker holds one.
+                  Empty means the agent has not reported it.
                 enum:
                 - Baseline
                 - Shadow

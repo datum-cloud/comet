@@ -95,6 +95,27 @@ const (
 	// agent did not commit it. The epoch stays Applied and recovery takes it
 	// over. A committed revision that loses health later is not this reason.
 	DeploymentReasonHealthCheckFailed = "HealthCheckFailed"
+
+	// DeploymentReasonRecovered means the active epoch failed, and a read
+	// confirmed that the element is back on the epoch's recovery target.
+	DeploymentReasonRecovered = "Recovered"
+)
+
+// Reasons of the Degraded condition, with NoEligibleRecovery and
+// RecoveryUnverified above, which also give Programmed and Ready for an epoch
+// recovery left Degraded. The condition is True while the element is on no
+// confirmed revision, and absent otherwise.
+const (
+	// DeploymentReasonCommittedMismatch means the element's owned config
+	// differs from the revision committed there: its baseline was reloaded,
+	// or it changed while its journal was lost. A release that reactivates
+	// the committed revision clears it.
+	DeploymentReasonCommittedMismatch = "CommittedMismatch"
+
+	// DeploymentReasonNothingCommitted means the element's journal was lost
+	// after the deployment was promoted on Managed, and no commit since is
+	// recorded, so the agent cannot tell what the element runs.
+	DeploymentReasonNothingCommitted = "NothingCommitted"
 )
 
 // Reasons of the RequiresAgentRecovery condition, with NoEligibleRecovery
@@ -450,7 +471,10 @@ type ConfigDeploymentStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// EffectiveSource is the source the agent is actually honoring.
+	// EffectiveSource is the source the agent is acting on. It stays Managed
+	// after spec.source leaves Managed until the agent has stopped writing the
+	// element: no epoch is pending in the journal and no worker holds one.
+	// Empty means the agent has not reported it.
 	// +optional
 	EffectiveSource ConfigSource `json:"effectiveSource,omitempty"`
 

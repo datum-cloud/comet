@@ -80,7 +80,28 @@ func (s *Session) rpcError(call string, err error) error {
 	}
 
 	// The code can also be the client's own, such as Unavailable.
-	return fmt.Errorf("%w: %s: code %s", ErrRPC, call, st.Code())
+	return &rpcFailure{code: st.Code(), text: fmt.Sprintf("%s: %s: code %s", ErrRPC, call, st.Code())}
+}
+
+// rpcFailure is a failed call: its code, and text that holds nothing the
+// element wrote.
+type rpcFailure struct {
+	code codes.Code
+	text string
+}
+
+func (e *rpcFailure) Error() string { return e.text }
+
+func (e *rpcFailure) Unwrap() error { return ErrRPC }
+
+// Code is the gRPC code of the failed call that err describes, or
+// codes.Unknown if err describes none.
+func Code(err error) codes.Code {
+	if f, ok := errors.AsType[*rpcFailure](err); ok {
+		return f.code
+	}
+
+	return codes.Unknown
 }
 
 // scrub removes the username and password from text and bounds it.

@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,31 +26,41 @@ func TestFailureDomains(t *testing.T) {
 	env := startController(t)
 
 	for name, test := range map[string]func(*testing.T, *fixture, *controllerEnv){
-		"in name order":                        testDomainInOrder,
-		"not started, paused":                  testDomainNotStartedPaused,
-		"not started, not Ready":               testDomainNotStartedNotReady,
-		"not started, not targeted":            testDomainNotStartedNotTargeted,
-		"not started, not enrolled":            testDomainNotStartedNotEnrolled,
-		"rolled back":                          testDomainRolledBack,
-		"committed member unhealthy":           testCommittedMemberUnhealthy,
-		"split, failed return":                 testDomainSplitFailedReturn,
-		"split, no recovery target":            testDomainSplitNoRecoveryTarget,
-		"membership changed":                   testMembershipChanged,
-		"withdrawal waits for the domain":      testWithdrawalWaitsForDomain,
-		"release finishes its domain":          testReleaseFinishesDomainBesideWithdrawal,
-		"silent agent in another domain":       testSilentAgentOtherDomain,
-		"policy conflict":                      testPolicyConflict,
-		"controller restarted between members": testRestartBetweenMembers,
-		"split, failed member gone":            testDomainSplitFailedMemberGone,
-		"target elsewhere fails":               testTargetElsewhereFails,
-		"member left to a withdrawal":          testMemberLeftToWithdrawal,
-		"decommissioning element":              testDecommissioningElement,
-		"withdrawal after the domain returns":  testWithdrawalAfterDomainReturns,
-		"return revokes a restored prefix":     testReturnRevokesRestoredPrefix,
-		"events, complete":                     testEventsComplete,
-		"events, rolled back":                  testEventsRolledBack,
-		"events, split":                        testEventsSplit,
-		"stuck on a recovery conflict":         testStuckRecoveryConflict,
+		"in name order":                                testDomainInOrder,
+		"not started, paused":                          testDomainNotStartedPaused,
+		"not started, not Ready":                       testDomainNotStartedNotReady,
+		"not started, not targeted":                    testDomainNotStartedNotTargeted,
+		"not started, not enrolled":                    testDomainNotStartedNotEnrolled,
+		"rolled back":                                  testDomainRolledBack,
+		"committed member unhealthy":                   testCommittedMemberUnhealthy,
+		"split, failed return":                         testDomainSplitFailedReturn,
+		"split, no recovery target":                    testDomainSplitNoRecoveryTarget,
+		"membership changed":                           testMembershipChanged,
+		"withdrawal waits for the domain":              testWithdrawalWaitsForDomain,
+		"release finishes its domain":                  testReleaseFinishesDomainBesideWithdrawal,
+		"silent agent in another domain":               testSilentAgentOtherDomain,
+		"policy conflict":                              testPolicyConflict,
+		"controller restarted between members":         testRestartBetweenMembers,
+		"split, failed member gone":                    testDomainSplitFailedMemberGone,
+		"target elsewhere fails":                       testTargetElsewhereFails,
+		"member left to a withdrawal":                  testMemberLeftToWithdrawal,
+		"decommissioning element":                      testDecommissioningElement,
+		"withdrawal after the domain returns":          testWithdrawalAfterDomainReturns,
+		"return revokes a restored prefix":             testReturnRevokesRestoredPrefix,
+		"maxUnavailable 1, one domain at a time":       testBudgetOne,
+		"maxUnavailable 2, two domains at a time":      testBudgetTwo,
+		"sites have their own budgets":                 testBudgetPerSite,
+		"a disruptive change names its domain":         testDomainNamed,
+		"a disruptive change staged after the start":   testDomainNamedAfterStart,
+		"one domain name at two sites":                 testSameNameTwoSites,
+		"a failure returns every domain in progress":   testFailureReturnsEveryDomain,
+		"a second failure in a returning domain":       testSecondFailure,
+		"a domain that is not ready holds up no other": testWaitingDomainHoldsNothing,
+		"a disruptive change staged mid-domain":        testDomainNamedMidDomain,
+		"events, complete":                             testEventsComplete,
+		"events, rolled back":                          testEventsRolledBack,
+		"events, split":                                testEventsSplit,
+		"stuck on a recovery conflict":                 testStuckRecoveryConflict,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, env)
@@ -262,8 +273,8 @@ func testDomainNotStartedNotEnrolled(t *testing.T, f *fixture, _ *controllerEnv)
 	// The release records the members it sees first, so element-2 has to be
 	// in rack-1 by then.
 	eventually(t, func() error {
-		if domain := failureDomain(f.networkElement(t, "element-2")); domain != "rack-1" {
-			return fmt.Errorf("element-2 is in failure domain %q, want rack-1", domain)
+		if domain := failureDomain(f.networkElement(t, "element-2")); domain.name != "rack-1" {
+			return fmt.Errorf("element-2 is in failure domain %s, want rack-1", domain)
 		}
 
 		return nil
@@ -445,7 +456,7 @@ func testWithdrawalWaitsForDomain(t *testing.T, f *fixture, _ *controllerEnv) {
 
 	w := f.authorize(t, f.withdrawPrefix(t, n, "withdrawal-1", 2))
 	got := f.waitRelease(t, w, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForActivation)
-	if message := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing).Message; !strings.Contains(message, "failure domain rack-1 of element-1 is in progress under release release-1") {
+	if message := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing).Message; !strings.Contains(message, "failure domain rack-1 at site site-a of element-1 is in progress under release release-1") {
 		t.Errorf("message = %q, want it to name rack-1 and release-1", message)
 	}
 	f.wantEpoch(t, "element-1", 1)
@@ -642,7 +653,7 @@ func testTargetElsewhereFails(t *testing.T, f *fixture, _ *controllerEnv) {
 	e := f.networkElement(t, "element-3")
 	f.patch(t, e, func() { e.Spec.FailureDomain = "" })
 	eventually(t, func() error {
-		if domain := failureDomain(f.networkElement(t, "element-3")); domain != "" {
+		if domain := failureDomain(f.networkElement(t, "element-3")); domain != (domainKey{}) {
 			return fmt.Errorf("element-3 is in failure domain %s", domain)
 		}
 
@@ -830,4 +841,384 @@ func testReturnRevokesRestoredPrefix(t *testing.T, f *fixture, _ *controllerEnv)
 	}
 	f.report(t, "element-1", applied)
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+}
+
+// setMaxUnavailable sets the default rollout policy's maxUnavailable.
+func (f *fixture) setMaxUnavailable(t *testing.T, n int32) {
+	t.Helper()
+	var p cometv1alpha1.RolloutPolicy
+	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: "default"}, &p); err != nil {
+		t.Fatal(err)
+	}
+	f.patch(t, &p, func() { p.Spec.MaxUnavailable = n })
+}
+
+// inProgress names the release's domains in progress, as name@site.
+func inProgress(release *cometv1alpha1.ReleaseAuthorization) []string {
+	var names []string
+	for _, d := range release.Status.Domains {
+		if d.Phase == cometv1alpha1.DomainPhaseInProgress {
+			names = append(names, d.Name+"@"+d.Site)
+		}
+	}
+
+	return names
+}
+
+// waitActivating waits until the release reports the element as activating,
+// and returns the release as it was then.
+func (f *fixture) waitActivating(t *testing.T, r *cometv1alpha1.ReleaseAuthorization, element string) *cometv1alpha1.ReleaseAuthorization {
+	t.Helper()
+	var got *cometv1alpha1.ReleaseAuthorization
+	eventually(t, func() error {
+		got = &cometv1alpha1.ReleaseAuthorization{}
+		if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), got); err != nil {
+			return err
+		}
+		c := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing)
+		if c == nil || !strings.HasSuffix(c.Message, element+" is activating") {
+			return fmt.Errorf("release %s: progressing = %+v, want %s activating", r.Name, c, element)
+		}
+
+		return nil
+	})
+
+	return got
+}
+
+// domainAt returns the release's domain of this name at this site, or nil.
+func domainAt(release *cometv1alpha1.ReleaseAuthorization, name, site string) *cometv1alpha1.DomainStatus {
+	for i := range release.Status.Domains {
+		if d := &release.Status.Domains[i]; d.Name == name && d.Site == site {
+			return d
+		}
+	}
+
+	return nil
+}
+
+// waitDomainAt waits until the release records the domain in this phase.
+func (f *fixture) waitDomainAt(t *testing.T, r *cometv1alpha1.ReleaseAuthorization, name, site string, phase cometv1alpha1.DomainPhase) {
+	t.Helper()
+	eventually(t, func() error {
+		var release cometv1alpha1.ReleaseAuthorization
+		if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), &release); err != nil {
+			return err
+		}
+		if d := domainAt(&release, name, site); d == nil || d.Phase != phase {
+			return fmt.Errorf("release %s: domains = %+v, want %s at %s %s", r.Name, release.Status.Domains, name, site, phase)
+		}
+
+		return nil
+	})
+}
+
+// threeDomains takes element-1 at site-a, element-2 at site-b and element-3
+// at site-a, each a failure domain of its own, to Managed, and authorizes a
+// release of all three.
+func (f *fixture) threeDomains(t *testing.T, siteOf map[string]string) *cometv1alpha1.ReleaseAuthorization {
+	t.Helper()
+	for _, element := range []string{"element-1", "element-2", "element-3"} {
+		f.memberAt(t, cmp.Or(siteOf[element], "site-a"), element, element)
+	}
+
+	return f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1", "element-2", "element-3"))
+}
+
+func testBudgetOne(t *testing.T, f *fixture, _ *controllerEnv) {
+	r := f.threeDomains(t, nil)
+	elements := []string{"element-1", "element-2", "element-3"}
+	for i, element := range elements {
+		f.waitEpoch(t, element, 1)
+		if got := inProgress(f.waitActivating(t, r, element)); !slices.Equal(got, []string{element + "@site-a"}) {
+			t.Errorf("in progress while %s activates = %v, want only its own domain", element, got)
+		}
+		for _, later := range elements[i+1:] {
+			f.wantEpoch(t, later, 0)
+		}
+		f.report(t, element, applied)
+	}
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+func testBudgetTwo(t *testing.T, f *fixture, _ *controllerEnv) {
+	f.setMaxUnavailable(t, 2)
+	r := f.threeDomains(t, nil)
+	f.waitEpoch(t, "element-1", 1)
+	f.waitEpoch(t, "element-2", 1)
+	if got := inProgress(f.waitActivating(t, r, "element-2")); !slices.Equal(got, []string{"element-1@site-a", "element-2@site-a"}) {
+		t.Errorf("in progress = %v, want element-1 and element-2", got)
+	}
+	f.wantEpoch(t, "element-3", 0)
+
+	// element-3 starts when element-2's domain is complete, while element-1
+	// is still activating.
+	f.report(t, "element-2", applied)
+	f.waitEpoch(t, "element-3", 1)
+	if got := inProgress(f.waitActivating(t, r, "element-3")); !slices.Equal(got, []string{"element-1@site-a", "element-3@site-a"}) {
+		t.Errorf("in progress = %v, want element-1 and element-3", got)
+	}
+	f.report(t, "element-1", applied)
+	f.report(t, "element-3", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+func testBudgetPerSite(t *testing.T, f *fixture, _ *controllerEnv) {
+	r := f.threeDomains(t, map[string]string{"element-2": "site-b"})
+	// One domain at each site, at once.
+	f.waitEpoch(t, "element-1", 1)
+	f.waitEpoch(t, "element-2", 1)
+	f.wantEpoch(t, "element-3", 0)
+	f.report(t, "element-2", applied)
+	f.waitDomainAt(t, r, "element-2", "site-b", cometv1alpha1.DomainPhaseComplete)
+	// element-2's domain was at the other site, so element-3 still waits.
+	if got := inProgress(f.waitActivating(t, r, "element-1")); !slices.Equal(got, []string{"element-1@site-a"}) {
+		t.Errorf("in progress = %v, want element-1 only", got)
+	}
+	f.wantEpoch(t, "element-3", 0)
+	f.report(t, "element-1", applied)
+	f.waitEpoch(t, "element-3", 1)
+	f.report(t, "element-3", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+// committedOne takes element-1, with a VLAN, to Managed, commits its first
+// revision and renames the VLAN. It returns the VLAN.
+func (f *fixture) committedOne(t *testing.T) *cometv1alpha1.VLAN {
+	t.Helper()
+	v := f.vlan(t, "element-1")
+	f.member(t, "element-1")
+	base := f.authorize(t, f.releaseOf(t, "release-0", 1, "element-1"))
+	f.waitEpoch(t, "element-1", 1)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, base, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	return v
+}
+
+// testDomainNamed runs a Disruptive change on an element whose platform has
+// no commit-confirmed, which the default policy needs named.
+func testDomainNamed(t *testing.T, f *fixture, _ *controllerEnv) {
+	v := f.committedOne(t)
+	f.newCandidate(t, "element-1", func() { f.patch(t, v, func() { v.Spec.Name = "new" }) })
+	f.stageOn(t, "element-1", candidateName(f.deploymentOf(t, "element-1")), cometv1alpha1.ChangeClassDisruptive)
+
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1"))
+	got := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonFailureDomainNotNamed)
+	if c := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing); !strings.Contains(c.Message, "failure domain element-1 at site site-a is not named") {
+		t.Errorf("message = %q, want it to name the domain", c.Message)
+	}
+	f.wantEpoch(t, "element-1", 1)
+
+	named := f.releaseOf(t, "release-2", 3, "element-1")
+	named.Spec.FailureDomains = []string{"element-1"}
+	f.authorize(t, named)
+	f.waitEpoch(t, "element-1", 2)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, named, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+// testDomainNamedAfterStart has the agent stage the Disruptive change only
+// after the release started: it fails before its promotion.
+func testDomainNamedAfterStart(t *testing.T, f *fixture, _ *controllerEnv) {
+	v := f.committedOne(t)
+	before := candidateName(f.deploymentOf(t, "element-1"))
+	f.patch(t, v, func() { v.Spec.Name = "new" })
+	d := f.waitDeploymentOf(t, "element-1", "a new candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != before })
+
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1"))
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonWaitingForStaging)
+	f.stageOn(t, "element-1", candidateName(d), cometv1alpha1.ChangeClassDisruptive)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonFailureDomainNotNamed)
+	f.wantEpoch(t, "element-1", 1)
+}
+
+// placement is where an element is: its site and failure domain.
+type placement struct{ site, domain, name string }
+
+// committedAt takes each element, with a VLAN, to Managed in its domain at its
+// site, and commits its first revision. It then renames each VLAN and has the
+// agent stage the change. It returns the first revisions.
+func (f *fixture) committedAt(t *testing.T, members ...placement) map[string]string {
+	t.Helper()
+	vlans := map[string]*cometv1alpha1.VLAN{}
+	var names []string
+	for _, m := range members {
+		vlans[m.name] = f.vlan(t, m.name)
+		f.memberAt(t, m.site, m.domain, m.name)
+		names = append(names, m.name)
+	}
+	first := f.authorize(t, f.releaseOf(t, "release-0", 1, names...))
+	committed := map[string]string{}
+	for _, name := range names {
+		committed[name] = activeRevision(f.waitEpoch(t, name, 1))
+		f.report(t, name, applied)
+	}
+	f.waitRelease(t, first, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	for _, name := range names {
+		v := vlans[name]
+		f.newCandidate(t, name, func() { f.patch(t, v, func() { v.Spec.Name = "new" }) })
+	}
+
+	return committed
+}
+
+// failMember has the agent fail the member's epoch and recover it.
+func (f *fixture) failMember(t *testing.T, element string) {
+	t.Helper()
+	f.report(t, element, func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageApplyFailed) })
+	f.report(t, element, reportRecovered)
+}
+
+// testSameNameTwoSites is the envtest for #137: rack-1 at two sites is two
+// domains, and a failure at one site returns only that site's members.
+func testSameNameTwoSites(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedAt(t,
+		placement{"site-a", "rack-1", "element-1"}, placement{"site-a", "rack-1", "element-2"},
+		placement{"site-b", "rack-1", "element-3"}, placement{"site-b", "rack-1", "element-4"})
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2", "element-3", "element-4"))
+	f.waitEpoch(t, "element-1", 2)
+	f.waitEpoch(t, "element-3", 2)
+	var got cometv1alpha1.ReleaseAuthorization
+	if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), &got); err != nil {
+		t.Fatal(err)
+	}
+	a, b := domainAt(&got, "rack-1", "site-a"), domainAt(&got, "rack-1", "site-b")
+	if len(got.Status.Domains) != 2 || a == nil || b == nil ||
+		!slices.Equal(a.Members, []string{"element-1", "element-2"}) || !slices.Equal(b.Members, []string{"element-3", "element-4"}) {
+		t.Fatalf("domains = %+v, want rack-1 at site-a with element-1 and element-2, and at site-b with element-3 and element-4", got.Status.Domains)
+	}
+
+	f.report(t, "element-3", applied)
+	f.waitEpoch(t, "element-4", 2)
+	f.report(t, "element-4", applied)
+	f.waitDomainAt(t, r, "rack-1", "site-b", cometv1alpha1.DomainPhaseComplete)
+
+	f.report(t, "element-1", applied)
+	f.waitEpoch(t, "element-2", 2)
+	f.failMember(t, "element-2")
+	f.waitReturn(t, r, "element-1", previous["element-1"])
+	f.report(t, "element-1", applied)
+	final := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+	if d := domainAt(final, "rack-1", "site-b"); d.Phase != cometv1alpha1.DomainPhaseComplete || d.FailedMember != "" {
+		t.Errorf("site-b domain = %+v, want Complete and untouched", d)
+	}
+	for _, element := range []string{"element-3", "element-4"} {
+		f.wantEpoch(t, element, 2)
+	}
+}
+
+// testFailureReturnsEveryDomain runs two domains at one site at once. A
+// failure in one returns the members that committed in both before the
+// release fails, and the failed domain names the reason even if the other is
+// over first.
+func testFailureReturnsEveryDomain(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedAt(t,
+		placement{"site-a", "rack-1", "element-1"}, placement{"site-a", "rack-1", "element-2"},
+		placement{"site-a", "rack-2", "element-3"}, placement{"site-a", "rack-2", "element-4"})
+	f.setMaxUnavailable(t, 2)
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2", "element-3", "element-4"))
+	f.waitEpoch(t, "element-1", 2)
+	f.waitEpoch(t, "element-3", 2)
+	f.report(t, "element-1", applied)
+	f.report(t, "element-3", applied)
+	f.waitEpoch(t, "element-2", 2)
+	f.waitEpoch(t, "element-4", 2)
+
+	// element-2 fails while element-4 is still activating. rack-2 returns
+	// too, and is over first; the release still fails with rack-1's reason.
+	f.failMember(t, "element-2")
+	f.report(t, "element-4", applied)
+	f.waitReturn(t, r, "element-4", previous["element-4"])
+	f.report(t, "element-4", applied)
+	f.waitReturn(t, r, "element-3", previous["element-3"])
+	f.report(t, "element-3", applied)
+	f.waitDomainAt(t, r, "rack-2", "site-a", cometv1alpha1.DomainPhaseRolledBack)
+	var got cometv1alpha1.ReleaseAuthorization
+	if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != cometv1alpha1.ReleasePhaseStarted || meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) == nil {
+		t.Errorf("status = %+v, want Started and Failing while rack-1 is in progress", got.Status)
+	}
+	f.waitReturn(t, r, "element-1", previous["element-1"])
+	f.report(t, "element-1", applied)
+	final := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+	if c := meta.FindStatusCondition(final.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing); !strings.Contains(c.Message, "failure domain rack-1 at site site-a rolled back after element-2 failed") {
+		t.Errorf("message = %q, want rack-1's failure", c.Message)
+	}
+	if d := domainAt(final, "rack-1", "site-a"); d.Phase != cometv1alpha1.DomainPhaseRolledBack || !final.Status.RecoveryVerified {
+		t.Errorf("rack-1 = %+v, recovery verified %t, want RolledBack and verified", d, final.Status.RecoveryVerified)
+	}
+}
+
+// testSecondFailure has element-4 end Degraded after rack-1's failure made
+// rack-2 return: rack-2 names element-4, rolls back and leaves it to a repair,
+// and the release keeps rack-1's failure.
+func testSecondFailure(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedAt(t,
+		placement{"site-a", "rack-1", "element-1"}, placement{"site-a", "rack-1", "element-2"},
+		placement{"site-a", "rack-2", "element-3"}, placement{"site-a", "rack-2", "element-4"})
+	f.setMaxUnavailable(t, 2)
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2", "element-3", "element-4"))
+	f.waitEpoch(t, "element-1", 2)
+	f.waitEpoch(t, "element-3", 2)
+	f.report(t, "element-1", applied)
+	f.report(t, "element-3", applied)
+	f.waitEpoch(t, "element-2", 2)
+	f.waitEpoch(t, "element-4", 2)
+
+	f.failMember(t, "element-2")
+	f.report(t, "element-4", func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageDegraded) })
+	f.waitReturn(t, r, "element-3", previous["element-3"])
+	f.report(t, "element-3", applied)
+	f.waitReturn(t, r, "element-1", previous["element-1"])
+	f.report(t, "element-1", applied)
+	final := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+	if c := meta.FindStatusCondition(final.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing); !strings.Contains(c.Message, "failure domain rack-1 at site site-a rolled back after element-2 failed") {
+		t.Errorf("message = %q, want rack-1's failure", c.Message)
+	}
+	if d := domainAt(final, "rack-2", "site-a"); d.Phase != cometv1alpha1.DomainPhaseRolledBack || d.FailedMember != "element-4" {
+		t.Errorf("rack-2 = %+v, want RolledBack after element-4 failed", d)
+	}
+	if got := entryOf(final, "element-4"); got == nil || got.Cause != cometv1alpha1.LeftBehindDegraded {
+		t.Errorf("element-4 left behind = %+v, want Degraded", got)
+	}
+}
+
+// testWaitingDomainHoldsNothing has the first domain wait for a member that
+// is not Ready: the next one at the site starts in its place.
+func testWaitingDomainHoldsNothing(t *testing.T, f *fixture, _ *controllerEnv) {
+	f.member(t, "element-1")
+	f.member(t, "element-2")
+	f.setOutOfBandOf(t, "element-1", metav1.ConditionFalse, cometv1alpha1.ReasonManagementAddressNotFound, "no interface holds the address")
+	r := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1", "element-2"))
+	f.waitEpoch(t, "element-2", 1)
+	f.wantEpoch(t, "element-1", 0)
+	f.setOutOfBandOf(t, "element-1", metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
+	// element-1's domain waits for room until element-2's is complete.
+	f.report(t, "element-2", applied)
+	f.waitEpoch(t, "element-1", 1)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+// testDomainNamedMidDomain has the agent stage element-2's change again as
+// Disruptive while element-1 activates: element-2 is never promoted, and the
+// domain returns element-1, whose Disruptive return needs no named domain.
+func testDomainNamedMidDomain(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedPair(t)
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2"))
+	f.waitEpoch(t, "element-1", 2)
+	f.stageOn(t, "element-2", candidateName(f.deploymentOf(t, "element-2")), cometv1alpha1.ChangeClassDisruptive)
+	f.report(t, "element-1", applied)
+
+	f.waitDeploymentOf(t, "element-1", "candidate "+previous["element-1"], func(d *cometv1alpha1.ConfigDeployment) bool {
+		return candidateName(d) == previous["element-1"]
+	})
+	f.stageOn(t, "element-1", previous["element-1"], cometv1alpha1.ChangeClassDisruptive)
+	f.waitEpoch(t, "element-1", 3)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+	f.wantEpoch(t, "element-2", 1)
 }

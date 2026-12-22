@@ -78,30 +78,39 @@ func releaseEvents(before, after *cometv1alpha1.ReleaseAuthorization) []releaseE
 	for i := range is.Domains {
 		domain := &is.Domains[i]
 		var old cometv1alpha1.DomainStatus
-		if j := slices.IndexFunc(was.Domains, func(d cometv1alpha1.DomainStatus) bool { return d.Name == domain.Name }); j >= 0 {
+		// An entry recorded before sites has none until the controller backfills it.
+		if j := slices.IndexFunc(was.Domains, func(d cometv1alpha1.DomainStatus) bool {
+			return d.Name == domain.Name && (d.Site == domain.Site || d.Site == "")
+		}); j >= 0 {
 			old = was.Domains[j]
 		}
 		if old.Phase == cometv1alpha1.DomainPhasePending && domain.Phase == cometv1alpha1.DomainPhaseInProgress {
-			add(corev1.EventTypeNormal, eventDomainStarted, "StartDomain", "failure domain %s started, members %s", domain.Name, joinCapped(domain.Members))
+			add(corev1.EventTypeNormal, eventDomainStarted, "StartDomain", "failure domain %s started, members %s", keyOf(domain), joinCapped(domain.Members))
 		}
 		// A repair that stops returns nothing.
 		if old.FailedMember == "" && domain.FailedMember != "" && domain.Phase != cometv1alpha1.DomainPhaseStopped {
 			add(corev1.EventTypeWarning, eventDomainReturning, "ReturnDomain",
-				"failure domain %s returns the members that committed, because %s failed", domain.Name, domain.FailedMember)
+				"failure domain %s returns the members that committed, because %s failed", keyOf(domain), domain.FailedMember)
 		}
 		if old.Phase != domain.Phase {
 			switch domain.Phase {
 			case cometv1alpha1.DomainPhaseRolledBack:
-				add(corev1.EventTypeWarning, eventDomainRolledBack, "ReturnDomain", "failure domain %s rolled back after %s failed", domain.Name, domain.FailedMember)
+				add(corev1.EventTypeWarning, eventDomainRolledBack, "ReturnDomain", "failure domain %s rolled back after %s failed", keyOf(domain), domain.FailedMember)
 			case cometv1alpha1.DomainPhaseSplit:
 				message := ""
 				if split := meta.FindStatusCondition(is.Conditions, cometv1alpha1.ReleaseConditionDomainSplit); split != nil {
 					message = ": " + split.Message
 				}
-				add(corev1.EventTypeWarning, eventDomainSplit, "ReturnDomain", "failure domain %s is split%s", domain.Name, message)
+				add(corev1.EventTypeWarning, eventDomainSplit, "ReturnDomain", "failure domain %s is split%s", keyOf(domain), message)
 			case cometv1alpha1.DomainPhaseStopped:
+				if domain.FailedMember == "" {
+					add(corev1.EventTypeWarning, eventDomainStopped, "Repair",
+						"the repair stopped in failure domain %s because another domain failed; it returns nothing and is not retried", keyOf(domain))
+
+					break
+				}
 				add(corev1.EventTypeWarning, eventDomainStopped, "Repair",
-					"the repair stopped in failure domain %s at %s, which failed; it returns nothing and is not retried", domain.Name, domain.FailedMember)
+					"the repair stopped in failure domain %s at %s, which failed; it returns nothing and is not retried", keyOf(domain), domain.FailedMember)
 			}
 		}
 	}

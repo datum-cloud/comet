@@ -57,11 +57,18 @@ func (f *fixture) member(t *testing.T, name string) *cometv1alpha1.Enrollment {
 	return f.memberOf(t, name, name)
 }
 
-// memberOf takes a new element in a failure domain to Managed.
+// memberOf takes a new element in a failure domain at site-a to Managed.
 func (f *fixture) memberOf(t *testing.T, domain, name string) *cometv1alpha1.Enrollment {
 	t.Helper()
+
+	return f.memberAt(t, "site-a", domain, name)
+}
+
+// memberAt takes a new element in a failure domain at a site to Managed.
+func (f *fixture) memberAt(t *testing.T, site, domain, name string) *cometv1alpha1.Enrollment {
+	t.Helper()
 	f.element(t, func(e *cometv1alpha1.NetworkElement) {
-		e.Name, e.Spec.Serial, e.Spec.FailureDomain = name, "SN-"+name, domain
+		e.Name, e.Spec.Serial, e.Spec.Site, e.Spec.FailureDomain = name, "SN-"+name, site, domain
 	})
 	e := &cometv1alpha1.Enrollment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: name},

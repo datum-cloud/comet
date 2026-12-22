@@ -18,7 +18,7 @@ task ci             # lint, lint-fixtures, vuln, test, build (run before committ
 task lint           # gofmt -l, go vet, golangci-lint (pinned in Taskfile.yml, configured in .golangci.yaml)
 task lint-fixtures  # golangci-lint must report each lintfixture-tagged import-boundary violation under its depguard rule
 task vuln           # govulncheck (pinned in Taskfile.yml)
-task test           # installs envtest binaries (task envtest), then go test -race ./... with KUBEBUILDER_ASSETS set
+task test           # installs envtest binaries (task envtest), then go test -race -timeout 15m ./... with KUBEBUILDER_ASSETS set (the timeout is per package; internal/agent takes over 9 minutes in CI, and the Test job's own limit is 20)
 task build          # writes bin/<name> for every ./cmd/* (comet, comet-ssh, comet-controller, comet-agent, comet-galactic, comet-inventory-fleet, comet-provider-reference)
 task generate       # controller-gen (pinned in Taskfile.yml): deepcopy for api/..., CRDs, RBAC and webhooks under config/; buf, protoc-gen-go and protoc-gen-go-grpc (pinned too): Go from pkg/**/*.proto; ygot: the reference provider's OpenConfig bindings
 task notice         # regenerate NOTICE from the module graph (go-licenses, template .notice.tmpl) and the OpenConfig models

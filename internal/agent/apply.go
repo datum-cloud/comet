@@ -51,14 +51,24 @@ const (
 // applyConfig is how setup builds the applier. comet-agent's production setup
 // builds none yet.
 type applyConfig struct {
-	// clock runs the apply timeout, the stabilization window and the waits
-	// before subscribing again. Tests pass a fake one.
+	// clock runs the apply timeout, the stabilization window, the hold-down
+	// after the commit and the waits before subscribing again. Tests pass a
+	// fake one.
 	clock clock.Clock
+	// holdDown is how long the health of a committed epoch must fail without
+	// a break before Ready reports Unhealthy. Zero means defaultHoldDown, and
+	// setup refuses a value below zero.
+	holdDown time.Duration
+	// holding runs when the hold-down of a committed epoch starts. Tests
+	// step the fake clock after it.
+	holding func(types.NamespacedName)
 	// stabilizing runs when a stabilization window starts, with the epoch.
 	// Tests step the fake clock after it.
 	stabilizing func(types.NamespacedName, int64)
 	// observed runs after the judge has taken a leaf of the health table, so
-	// a test steps the clock only once the leaf it changed is judged.
+	// a test steps the clock only once the leaf it changed is judged. After
+	// the commit it runs once the watch has also acted on the verdict, so a
+	// hold-down the leaf starts or ends is already started or ended.
 	observed func(types.NamespacedName, gnmi.Leaf)
 	// compared runs after the window has compared the owned config, with
 	// whether it could judge it, so a test steps the clock only after.

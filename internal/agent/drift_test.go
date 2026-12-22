@@ -186,6 +186,8 @@ func TestDrift(t *testing.T) {
 		{"nothing-committed-reports-none", testDriftNothingCommitted},
 		{"second-change-keeps-detected-at", testDriftSecondChange},
 		{"leaves-managed", testDriftLeavesManaged},
+		{"undone-after-new-session", testDriftUndoneAfterSession},
+		{"undone-keeps-other-degraded", testDriftUndoneKeepsDegraded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, recoverElement(t, env, tc.name))
@@ -419,4 +421,76 @@ func testDriftLeavesManaged(t *testing.T, env *applyEnv, f *stagingFixture) {
 	})
 	f.wantNoDrift(t)
 	f.wantDriftEvents(t, 1, 1)
+}
+
+// testDriftUndoneAfterSession leaves a change by hand in place across a new
+// session, whose comparison finds the element off its committed revision.
+// Undoing the change on that session clears the drift and the mismatch, with
+// no further session and no epoch.
+func testDriftUndoneAfterSession(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revA, _ := commitFirst(t, env, f)
+	f.waitInSync(t)
+	f.changeOutOfBand(t, mtuPath, "9000")
+	f.waitDriftAt(t, mtuPath)
+
+	f.target.DropConnections()
+	d := f.waitDegraded(t, cometv1alpha1.DeploymentReasonCommittedMismatch)
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionDegraded); !strings.Contains(c.Message, revA) {
+		t.Errorf("Degraded message = %q, want the committed revision", c.Message)
+	}
+	// The new session's comparison is no drift comparison: the report stays.
+	f.waitDriftAt(t, mtuPath)
+	until(t, "the agent holds one session again", func() bool { return f.target.Connections() == 1 })
+
+	f.changeOutOfBand(t, mtuPath, "1500")
+	f.waitInSync(t)
+	f.wantNotDegraded(t)
+	f.wantDriftEvents(t, 1, 1)
+	if n := f.target.Connections(); n != 1 {
+		t.Errorf("the target has %d connections, want the one session that found the mismatch", n)
+	}
+	if j := f.journal(t); len(j.Spec.Epochs) != 1 || j.Spec.Committed == nil || j.Spec.Committed.Epoch != 1 {
+		t.Errorf("journal epochs = %+v, committed %+v, want epoch 1 alone, still committed", j.Spec.Epochs, j.Spec.Committed)
+	}
+	wantSets(t, f, 1)
+}
+
+// testDriftUndoneKeepsDegraded drifts an element, then fails an epoch that
+// has no eligible recovery target, which leaves the element Degraded on the
+// epoch's revision. A new session finds it off its committed revision too.
+// Putting the committed config back by hand clears the drift, and the epoch's
+// own Degraded stays: the agent never confirmed a revision for it.
+func testDriftUndoneKeepsDegraded(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitFirst(t, env, f)
+	f.waitInSync(t)
+	// Drifted before the epoch, so that the comparison that matches at the
+	// end shows as the condition's change.
+	f.changeOutOfBand(t, mtuPath, "9100")
+	f.waitDriftAt(t, mtuPath)
+	revA := f.applyRevision(t, 1500, append(bgpIntent(), bgpNetwork("198.51.100.0/24"))...)
+	revC := f.applyRevision(t, 9000, bgpIntent()...)
+	epoch, _ := promoteNext(t, env, f, revC, recoveryTo(revA, "198.51.100.0/24"))
+	// A change by hand fails the window, and the element is on neither
+	// revision.
+	f.changeOutOfBand(t, mtuPath, "9100")
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageDegraded)
+	f.waitDegraded(t, cometv1alpha1.DeploymentReasonNoEligibleRecovery)
+	if !isDrifted(f.deployment(t)) {
+		t.Fatal("the deployment is not Drifted after the failed epoch, want the condition kept")
+	}
+
+	f.target.DropConnections()
+	until(t, "the agent holds one session again", func() bool { return f.target.Connections() == 1 })
+	f.changeOutOfBand(t, mtuPath, "1500")
+	f.waitInSync(t)
+
+	degraded := func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionDegraded)
+
+		return c != nil && c.Status == metav1.ConditionTrue && c.Reason == cometv1alpha1.DeploymentReasonNoEligibleRecovery
+	}
+	stays(t, "the deployment stays Degraded NoEligibleRecovery", degraded)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoEligibleRecovery)
+	// Epochs 1 and 2 only: nothing was sent since.
+	wantSets(t, f, 2)
 }

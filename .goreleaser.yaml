@@ -32,6 +32,68 @@ builds:
       - -s -w -X main.version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
+# The operator binaries ship only as container images (see dockers_v2), so they
+# have no archive. They are linux-only: they run as pods.
+  - id: comet-controller
+    main: ./cmd/comet-controller
+    binary: comet-controller
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: comet-agent
+    main: ./cmd/comet-agent
+    binary: comet-agent
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: comet-galactic
+    main: ./cmd/comet-galactic
+    binary: comet-galactic
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: comet-inventory-fleet
+    main: ./cmd/comet-inventory-fleet
+    binary: comet-inventory-fleet
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: comet-provider-reference
+    main: ./cmd/comet-provider-reference
+    binary: comet-provider-reference
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
 # One archive per binary, named after it: comet_<version>_<os>_<arch>.tar.gz
 # and comet-ssh_<version>_<os>_<arch>.tar.gz.
 archives:
@@ -70,6 +132,120 @@ signs:
       - --bundle=${signature}
       - --yes
       - ${artifact}
+
+# One multi-arch image per operator binary, ghcr.io/datum-cloud/<binary>,
+# tagged with the release version. Dockerfile.release is shared; BINARY picks
+# the binary. sbom adds an SBOM attestation to each image.
+dockers_v2:
+  - id: comet-controller
+    ids: [comet-controller]
+    dockerfile: Dockerfile.release
+    images:
+      - ghcr.io/datum-cloud/comet-controller
+    tags:
+      - "{{ .Version }}"
+    platforms: [linux/amd64, linux/arm64]
+    build_args:
+      BINARY: comet-controller
+    labels:
+      org.opencontainers.image.title: comet-controller
+      org.opencontainers.image.source: https://github.com/datum-cloud/comet
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: AGPL-3.0-or-later
+    extra_files:
+      - LICENSE
+      - NOTICE
+    sbom: true
+  - id: comet-agent
+    ids: [comet-agent]
+    dockerfile: Dockerfile.release
+    images:
+      - ghcr.io/datum-cloud/comet-agent
+    tags:
+      - "{{ .Version }}"
+    platforms: [linux/amd64, linux/arm64]
+    build_args:
+      BINARY: comet-agent
+    labels:
+      org.opencontainers.image.title: comet-agent
+      org.opencontainers.image.source: https://github.com/datum-cloud/comet
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: AGPL-3.0-or-later
+    extra_files:
+      - LICENSE
+      - NOTICE
+    sbom: true
+  - id: comet-galactic
+    ids: [comet-galactic]
+    dockerfile: Dockerfile.release
+    images:
+      - ghcr.io/datum-cloud/comet-galactic
+    tags:
+      - "{{ .Version }}"
+    platforms: [linux/amd64, linux/arm64]
+    build_args:
+      BINARY: comet-galactic
+    labels:
+      org.opencontainers.image.title: comet-galactic
+      org.opencontainers.image.source: https://github.com/datum-cloud/comet
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: AGPL-3.0-or-later
+    extra_files:
+      - LICENSE
+      - NOTICE
+    sbom: true
+  - id: comet-inventory-fleet
+    ids: [comet-inventory-fleet]
+    dockerfile: Dockerfile.release
+    images:
+      - ghcr.io/datum-cloud/comet-inventory-fleet
+    tags:
+      - "{{ .Version }}"
+    platforms: [linux/amd64, linux/arm64]
+    build_args:
+      BINARY: comet-inventory-fleet
+    labels:
+      org.opencontainers.image.title: comet-inventory-fleet
+      org.opencontainers.image.source: https://github.com/datum-cloud/comet
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: AGPL-3.0-or-later
+    extra_files:
+      - LICENSE
+      - NOTICE
+    sbom: true
+  - id: comet-provider-reference
+    ids: [comet-provider-reference]
+    dockerfile: Dockerfile.release
+    images:
+      - ghcr.io/datum-cloud/comet-provider-reference
+    tags:
+      - "{{ .Version }}"
+    platforms: [linux/amd64, linux/arm64]
+    build_args:
+      BINARY: comet-provider-reference
+    labels:
+      org.opencontainers.image.title: comet-provider-reference
+      org.opencontainers.image.source: https://github.com/datum-cloud/comet
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: AGPL-3.0-or-later
+    extra_files:
+      - LICENSE
+      - NOTICE
+    sbom: true
+
+# Keyless Sigstore signature over each image manifest, by digest.
+docker_signs:
+  - cmd: cosign
+    artifacts: manifests
+    args:
+      - sign
+      - --yes
+      - ${artifact}@${digest}
 
 changelog:
   use: github

@@ -108,8 +108,9 @@ const (
 const (
 	// DeploymentReasonCommittedMismatch means the element's owned config
 	// differs from the revision committed there: its baseline was reloaded,
-	// or it changed while its journal was lost. A release that reactivates
-	// the committed revision clears it.
+	// or it changed while its journal was lost or its session was down. A
+	// release that reactivates the committed revision clears it, and so does
+	// a drift comparison that finds the element on that revision again.
 	DeploymentReasonCommittedMismatch = "CommittedMismatch"
 
 	// DeploymentReasonNothingCommitted means the element's journal was lost

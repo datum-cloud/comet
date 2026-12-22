@@ -19,7 +19,8 @@ import (
 
 // A repair is a Release with spec.repair. It starts while failed releases and
 // withdrawals are outstanding, and changes only the members they left behind,
-// which each records in status.leftBehind.
+// which each records in status.leftBehind, and the members that a drift
+// restore left Degraded, which nothing records (restoreEntry).
 
 // repairs reports whether the authorization is a repair.
 func repairs(release *cometv1alpha1.ReleaseAuthorization) bool {
@@ -71,6 +72,43 @@ func leftBehindEntries(authorizations []cometv1alpha1.ReleaseAuthorization) map[
 				continue
 			}
 			entries[m.Deployment] = leftBehind{m, a}
+		}
+	}
+
+	return entries
+}
+
+// restoreEntry returns the entry of a member that a drift restore left
+// Degraded: its last epoch was promoted under a DriftRestore and ended
+// Degraded. A standing authorization does not fail and records nothing, so the
+// entry is read from the deployment each time. It lasts until the next
+// promotion there, whatever that epoch's outcome, and until the authorization
+// is deleted, since only the authorization tells its type.
+func restoreEntry(d *cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) (leftBehind, bool) {
+	if d == nil || d.Spec.ActivationEpoch == 0 || activeOutcome(d) != epochDegraded {
+		return leftBehind{}, false
+	}
+	i := slices.IndexFunc(authorizations, func(a cometv1alpha1.ReleaseAuthorization) bool { return restores(&a) && promotedUnder(d, &a) })
+	if i < 0 {
+		return leftBehind{}, false
+	}
+
+	return leftBehind{cometv1alpha1.LeftBehindMember{
+		Deployment: d.Name, DeploymentUID: string(d.UID), Cause: cometv1alpha1.LeftBehindDegraded, Epoch: d.Spec.ActivationEpoch,
+	}, &authorizations[i]}, true
+}
+
+// repairEntries returns the members left behind that a repair of the
+// deployment reads: the ones failed authorizations recorded, and the
+// deployment itself if none recorded it and a drift restore left it Degraded.
+func repairEntries(d *cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) map[string]leftBehind {
+	entries := leftBehindEntries(authorizations)
+	if d == nil {
+		return entries
+	}
+	if _, ok := entries[d.Name]; !ok {
+		if e, ok := restoreEntry(d, authorizations); ok {
+			entries[d.Name] = e
 		}
 	}
 
@@ -242,8 +280,8 @@ func committedBefore(journal *cometv1alpha1.ActivationJournal, d *cometv1alpha1.
 // checkRepairTarget returns a targetError if a repair cannot promote the
 // target, and whether the repair changes it. A target that keeps the revision
 // committed at its current epoch is not changed. Every other target is a
-// member that a failed authorization left behind, taken to the revision that
-// repairs it.
+// member that a failed authorization left behind, or that a drift restore left
+// Degraded, taken to the revision that repairs it.
 func checkRepairTarget(target *cometv1alpha1.ReleaseTarget, objects *targetObjects, journal *cometv1alpha1.ActivationJournal,
 	entries map[string]leftBehind) (bool, error) {
 	refuse := func(reason, format string, args ...any) error {
@@ -257,7 +295,8 @@ func checkRepairTarget(target *cometv1alpha1.ReleaseTarget, objects *targetObjec
 	e, ok := entries[target.Deployment]
 	if !ok || e.DeploymentUID != target.DeploymentUID {
 		return true, refuse(cometv1alpha1.ReleaseReasonNotLeftBehind,
-			"no failed release or withdrawal left it Degraded or split, and the repair would change it; name it with its committed revision, or leave it out")
+			"no failed release or withdrawal left it Degraded or split, no drift restore left it Degraded at its last epoch, and the repair would change it; "+
+				"name it with its committed revision, or leave it out")
 	}
 	if e.Cause == cometv1alpha1.LeftBehindSplit {
 		switch {
@@ -403,7 +442,6 @@ func stopRepair(release *cometv1alpha1.ReleaseAuthorization, domain *cometv1alph
 // checkRepair returns a targetError if a repair that is to start cannot repair
 // its targets, or changes none.
 func (r *releaseReconciler) checkRepair(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) error {
-	entries := leftBehindEntries(authorizations)
 	changes := 0
 	for _, target := range sortedTargets(release) {
 		objects, err := r.targetObjects(ctx, release.Namespace, target)
@@ -414,7 +452,7 @@ func (r *releaseReconciler) checkRepair(ctx context.Context, release *cometv1alp
 		if err != nil {
 			return err
 		}
-		changed, err := checkRepairTarget(target, objects, journal, entries)
+		changed, err := checkRepairTarget(target, objects, journal, repairEntries(objects.deployment, authorizations))
 		if err != nil {
 			return err
 		}
@@ -423,7 +461,8 @@ func (r *releaseReconciler) checkRepair(ctx context.Context, release *cometv1alp
 		}
 	}
 	if changes == 0 {
-		return &targetError{cometv1alpha1.ReleaseReasonNothingToRepair, "the repair changes no member that a failed release or withdrawal left behind"}
+		return &targetError{cometv1alpha1.ReleaseReasonNothingToRepair,
+			"the repair changes no member that a failed release or withdrawal left behind, or that a drift restore left Degraded"}
 	}
 
 	return nil
@@ -433,7 +472,7 @@ func (r *releaseReconciler) checkRepair(ctx context.Context, release *cometv1alp
 // the authorization to promote it under, or why it waits.
 func (r *releaseReconciler) repairStep(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
 	objects *targetObjects, authorizations []cometv1alpha1.ReleaseAuthorization) (*cometv1alpha1.ReleaseAuthorization, string, error) {
-	entries := leftBehindEntries(authorizations)
+	entries := repairEntries(objects.deployment, authorizations)
 	journal, err := r.journal(ctx, release.Namespace, target.Deployment)
 	if err != nil {
 		return nil, "", err

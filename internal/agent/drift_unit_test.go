@@ -349,6 +349,28 @@ func TestOthersChange(t *testing.T) {
 	}
 }
 
+// TestBaselineMismatched checks which record of a session's comparison a
+// drift comparison that matches clears: a CommittedMismatch with the commit
+// compared, and nothing else.
+func TestBaselineMismatched(t *testing.T) {
+	commit := &cometv1alpha1.JournalCommit{Epoch: 3}
+	why := func(reason string) *outcome { return &outcome{metav1.ConditionTrue, reason, "why"} }
+	for name, tc := range map[string]struct {
+		b    baseline
+		want bool
+	}{
+		"a mismatch with the commit":    {b: baseline{committed: 3, degraded: why(cometv1alpha1.DeploymentReasonCommittedMismatch)}, want: true},
+		"a session that matched":        {b: baseline{committed: 3}},
+		"a mismatch with an older one":  {b: baseline{committed: 2, degraded: why(cometv1alpha1.DeploymentReasonCommittedMismatch)}},
+		"nothing committed":             {b: baseline{committed: 3, degraded: why(cometv1alpha1.DeploymentReasonNothingCommitted)}},
+		"an epoch's reason, if it held": {b: baseline{committed: 3, degraded: why(cometv1alpha1.DeploymentReasonNoEligibleRecovery)}},
+	} {
+		if got := tc.b.mismatched(commit); got != tc.want {
+			t.Errorf("%s: mismatched = %t, want %t", name, got, tc.want)
+		}
+	}
+}
+
 // TestDriftNote checks that the note of the event fits an event, whatever the
 // paths.
 func TestDriftNote(t *testing.T) {

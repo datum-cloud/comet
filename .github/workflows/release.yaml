@@ -31,6 +31,7 @@ jobs:
       contents: write     # create the GitHub release and upload assets
       id-token: write     # keyless cosign signing and build provenance
       attestations: write # store build provenance attestations
+      packages: write     # push the container images to ghcr.io
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +65,14 @@ jobs:
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: ${{ env.GORELEASER_VERSION }}
@@ -74,3 +83,45 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+
+      # Provenance goes on each image digest, which is what a registry client
+      # pulls by. The images are tagged with the version GoReleaser derives
+      # from the tag, without its leading v.
+      - name: Read image digests
+        id: digests
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for name in comet-controller comet-agent comet-galactic comet-inventory-fleet comet-provider-reference; do
+            digest="$(docker buildx imagetools inspect "ghcr.io/datum-cloud/${name}:${version}" --format '{{.Manifest.Digest}}')"
+            echo "${name}=${digest}" >> "$GITHUB_OUTPUT"
+          done
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/comet-controller
+          subject-digest: ${{ steps.digests.outputs.comet-controller }}
+          push-to-registry: true
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/comet-agent
+          subject-digest: ${{ steps.digests.outputs.comet-agent }}
+          push-to-registry: true
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/comet-galactic
+          subject-digest: ${{ steps.digests.outputs.comet-galactic }}
+          push-to-registry: true
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/comet-inventory-fleet
+          subject-digest: ${{ steps.digests.outputs.comet-inventory-fleet }}
+          push-to-registry: true
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/comet-provider-reference
+          subject-digest: ${{ steps.digests.outputs.comet-provider-reference }}
+          push-to-registry: true

@@ -11,6 +11,7 @@ import (
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 // Leader election needs the leases and events.
@@ -43,9 +44,16 @@ func Setup(mgr ctrl.Manager, cfg *Config) error {
 	if err := enrollments.setup(mgr); err != nil {
 		return fmt.Errorf("enrollment reconciler: %w", err)
 	}
-	releases := &releaseReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader(), clock: clock.RealClock{}}
+	releases := &releaseReconciler{
+		client: mgr.GetClient(), live: mgr.GetAPIReader(), clock: clock.RealClock{},
+		events: mgr.GetEventRecorder("comet-controller"), stuckAfter: cfg.StuckTargetAfter,
+	}
 	if err := releases.setup(mgr); err != nil {
 		return fmt.Errorf("release reconciler: %w", err)
+	}
+	collector := &controllerCollector{reader: mgr.GetClient(), namespace: cfg.InstallationNamespace}
+	if err := mgr.Add(&metricsExporter{collector: collector, registry: metrics.Registry}); err != nil {
+		return fmt.Errorf("controller metrics: %w", err)
 	}
 	if err := setupWebhooks(mgr, cfg); err != nil {
 		return err

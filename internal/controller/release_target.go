@@ -171,6 +171,10 @@ func stateOf(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAu
 	if supersededTarget(d, release, authorizations) {
 		return targetSuperseded
 	}
+	// A repair leaves a member alone that runs the revision it names.
+	if repairs(release) && keeps(d, target) {
+		return targetCommitted
+	}
 	// A target that asks for a new epoch gets one on the revision it has. So
 	// does a withdrawal's, because its promotion also revokes the prefixes, and
 	// a restoring release's, because its promotion lifts them.

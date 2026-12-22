@@ -48,7 +48,7 @@ const (
 
 // DomainPhase is one failure domain's progress in a release.
 //
-// +kubebuilder:validation:Enum=Pending;InProgress;Complete;RolledBack;Split
+// +kubebuilder:validation:Enum=Pending;InProgress;Complete;RolledBack;Split;Stopped
 type DomainPhase string
 
 const (
@@ -57,6 +57,27 @@ const (
 	DomainPhaseComplete   DomainPhase = "Complete"
 	DomainPhaseRolledBack DomainPhase = "RolledBack"
 	DomainPhaseSplit      DomainPhase = "Split"
+
+	// DomainPhaseStopped is a domain of a repair that stopped at a member
+	// that failed. A repair returns nothing, so the members it changed
+	// before keep their repaired revisions.
+	DomainPhaseStopped DomainPhase = "Stopped"
+)
+
+// LeftBehindCause is why a failed release left a member behind.
+//
+// +kubebuilder:validation:Enum=Degraded;Split
+// +kubebuilder:validation:MaxLength=32
+type LeftBehindCause string
+
+const (
+	// LeftBehindDegraded is a target whose epoch under the release left its
+	// element on no confirmed revision.
+	LeftBehindDegraded LeftBehindCause = "Degraded"
+
+	// LeftBehindSplit is a member of a Split domain that is not on the
+	// revision that would make the domain whole again.
+	LeftBehindSplit LeftBehindCause = "Split"
 )
 
 // ReleaseConditionProgressing is True while a release is Started, Unknown while
@@ -156,6 +177,51 @@ const ReleaseConditionFailing = "Failing"
 // others and then fails. Its message names the targets.
 const ReleaseConditionOvertaken = "Overtaken"
 
+// ReleaseConditionTargetStuck is True while the target the release has
+// promoted has waited past the controller's --stuck-target-after for the agent
+// to accept its epoch, for a reason that can pass. Its reason is the agent's,
+// such as EpochSpent, JournalMissing or RecoveryConflict, or NotReported, and
+// its message names the deployment. It is removed once the target moves on.
+const ReleaseConditionTargetStuck = "TargetStuck"
+
+// ReleaseReasonNotReported is the reason of TargetStuck while the agent has
+// reported no Accepted condition for the deployment's current generation,
+// though it still writes heartbeats.
+const ReleaseReasonNotReported = "NotReported"
+
+// ReleaseConditionRepairFailed is True on a repair that failed. The repair
+// stopped at the target that failed, returns nothing and is not retried. It is
+// the condition to alert on.
+const ReleaseConditionRepairFailed = "RepairFailed"
+
+// Reasons of a repair, a Release with spec.repair.
+const (
+	// ReleaseReasonNotLeftBehind means the repair would change a member that
+	// no failed release left behind.
+	ReleaseReasonNotLeftBehind = "NotLeftBehind"
+
+	// ReleaseReasonNotRepairable means a member of a Split domain has no
+	// revision that a release can take it to. It is dealt with once its
+	// element is back on Managed, or no longer Active.
+	ReleaseReasonNotRepairable = "NotRepairable"
+
+	// ReleaseReasonRepairMismatch means the repair names another revision
+	// than the one that repairs the member.
+	ReleaseReasonRepairMismatch = "RepairMismatch"
+
+	// ReleaseReasonNothingToRepair means the repair changes no member.
+	ReleaseReasonNothingToRepair = "NothingToRepair"
+
+	// ReleaseReasonRepairFailed is the reason of the RepairFailed condition,
+	// and of the Progressing condition of a repair that failed in a domain.
+	ReleaseReasonRepairFailed = "RepairFailed"
+
+	// ReleaseReasonRepaired means repairs have dealt with every member that a
+	// Split domain left behind. It is the reason of the DomainSplit condition
+	// once it is False.
+	ReleaseReasonRepaired = "Repaired"
+)
+
 // Progressing condition reasons for a target that cannot be promoted. It
 // cancels a release that has not started, and fails one that has.
 const (
@@ -247,6 +313,7 @@ type ReleaseAuthorization struct {
 // +kubebuilder:validation:XValidation:rule="(self.type == 'EmergencyWithdrawal') == (has(self.withdrawnPrefixes) && size(self.withdrawnPrefixes) > 0)",message="an emergency withdrawal names the prefixes it withdraws, and only it does"
 // +kubebuilder:validation:XValidation:rule="self.type == 'Release' || !has(self.restoredPrefixes)",message="only a Release restores prefixes"
 // +kubebuilder:validation:XValidation:rule="self.type == 'Release' || !has(self.deployments) || self.deployments.all(d, !has(d.reactivate) || !d.reactivate)",message="only a Release reactivates"
+// +kubebuilder:validation:XValidation:rule="!has(self.repair) || !self.repair || (self.type == 'Release' && !has(self.restoredPrefixes) && (!has(self.deployments) || self.deployments.all(d, !has(d.retire) || !d.retire)))",message="only a Release repairs, and a repair restores no prefix and retires nothing"
 type ReleaseAuthorizationSpec struct {
 	// Type is Release, EmergencyWithdrawal or DriftRestore.
 	Type ReleaseType `json:"type"`
@@ -298,6 +365,18 @@ type ReleaseAuthorizationSpec struct {
 	// +kubebuilder:validation:items:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="restored prefixes are prefixes"
 	RestoredPrefixes []string `json:"restoredPrefixes,omitempty"`
+
+	// Repair marks a Release that repairs the members that failed releases
+	// and withdrawals left behind, and starts while they are outstanding. Each
+	// target either keeps its committed revision or is such a member: one in
+	// a Split domain goes to the revision recorded for it, and a Degraded one
+	// to its committed revision with reactivate, or, after a failed
+	// EmergencyWithdrawal, to a revision that differs from that one only by
+	// originating none of the deployment's revoked prefixes. A repair stops
+	// at the first target that fails and returns nothing. Only a Release
+	// repairs, and a repair restores no prefix and retires nothing.
+	// +optional
+	Repair bool `json:"repair,omitempty"`
 
 	// FailureDomains are the failure domains the release touches, by name. A
 	// name covers the domain of that name at every site. A Release must name
@@ -402,11 +481,24 @@ type ReleaseAuthorizationStatus struct {
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 
 	// RecoveryVerified is set on a Failed release once every target that
-	// failed is confirmed back on its recovery target. A target counts no
-	// more if nothing was applied to its element, if its deployment is gone
-	// or recreated, or if the agent reports that the element left Managed.
+	// failed is confirmed back on its recovery target, and repairs have dealt
+	// with every member in leftBehind. A target counts no more if nothing was
+	// applied to its element, if its deployment is gone or recreated, or if
+	// the agent reports that the element left Managed. A member left behind
+	// counts once a repair commits its revision (see leftBehind).
 	// +optional
 	RecoveryVerified bool `json:"recoveryVerified,omitempty"`
+
+	// LeftBehind records each target the failed release left Degraded, and
+	// each member of a Split domain that is not on the revision that makes
+	// the domain whole again. A repair (spec.repair) can start while the
+	// release is outstanding only to deal with these members. Entries are
+	// added and never removed.
+	// +optional
+	// +listType=map
+	// +listMapKey=deployment
+	// +kubebuilder:validation:MaxItems=256
+	LeftBehind []LeftBehindMember `json:"leftBehind,omitempty"`
 
 	// Domains records each failure domain the release touches. A domain is
 	// identified by its site and its name.
@@ -429,10 +521,35 @@ type ReleaseAuthorizationStatus struct {
 	// +kubebuilder:validation:MaxItems=256
 	StartEpochs []StartEpoch `json:"startEpochs,omitempty"`
 
+	// TargetWait is the target whose epoch the agent has not accepted yet,
+	// for a reason that can pass, and since when the controller has seen it
+	// wait. It sets TargetStuck once the wait passes the controller's
+	// --stuck-target-after, and is removed once the target moves on.
+	// +optional
+	TargetWait *TargetWait `json:"targetWait,omitempty"`
+
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// TargetWait is a promoted target that waits for the agent to accept its
+// epoch.
+type TargetWait struct {
+	// Deployment is the ConfigDeployment's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Deployment string `json:"deployment"`
+
+	// Epoch is the activation epoch that waits.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=9007199254740991
+	Epoch int64 `json:"epoch"`
+
+	// Since is when the controller first saw the epoch wait. A change of the
+	// agent's reason keeps it.
+	Since metav1.Time `json:"since"`
 }
 
 // StartEpoch is a target deployment's activation epoch when its release
@@ -448,6 +565,47 @@ type StartEpoch struct {
 	Epoch int64 `json:"epoch"`
 }
 
+// LeftBehindMember is a member that a failed release left for a repair.
+//
+// A Degraded member is dealt with once it commits an epoch above Epoch under
+// the same deployment UID, or once its deployment is gone, recreated or has
+// left Managed. A Split member is dealt with once it commits Revision above
+// Epoch, or once its element is back on Managed since the split (under a new
+// deployment UID, or with managedFromEpoch at or above Epoch), or is no
+// longer Active.
+type LeftBehindMember struct {
+	// Deployment is the ConfigDeployment's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Deployment string `json:"deployment"`
+
+	// DeploymentUID is the UID the release named for it.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=36
+	DeploymentUID string `json:"deploymentUID"`
+
+	// Cause is Degraded or Split.
+	Cause LeftBehindCause `json:"cause"`
+
+	// Epoch is the deployment's activation epoch when the member was
+	// recorded, or zero if the deployment was gone.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=9007199254740991
+	Epoch int64 `json:"epoch"`
+
+	// Revision is the ConfigRevision that makes a Split domain whole again at
+	// this member: the one it ran before the release. It is empty for a
+	// Degraded member, and for a Split member that no release can repair.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Revision string `json:"revision,omitempty"`
+
+	// ActivationDependencyDigest is that revision's digest.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([0-9a-f]{64})?$`
+	ActivationDependencyDigest string `json:"activationDependencyDigest,omitempty"`
+}
+
 // DomainStatus is one failure domain's progress in a release.
 type DomainStatus struct {
 	// Name is the failure domain.
@@ -461,9 +619,10 @@ type DomainStatus struct {
 	// +kubebuilder:validation:MaxLength=63
 	Site string `json:"site"`
 
-	// Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
-	// is Complete only when every member has committed the new revision, or,
-	// in a domain of one, was left to an emergency withdrawal.
+	// Phase is Pending, InProgress, Complete, RolledBack, Split or, for a
+	// repair that failed, Stopped. A domain is Complete only when every
+	// member has committed the new revision, or, in a domain of one, was left
+	// to an emergency withdrawal.
 	Phase DomainPhase `json:"phase"`
 
 	// Members are the domain's Active NetworkElements, enrolled or not, as

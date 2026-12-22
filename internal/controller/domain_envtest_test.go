@@ -56,6 +56,10 @@ func TestFailureDomains(t *testing.T) {
 		"a failure returns every domain in progress":   testFailureReturnsEveryDomain,
 		"a domain that is not ready holds up no other": testWaitingDomainHoldsNothing,
 		"a disruptive change staged mid-domain":        testDomainNamedMidDomain,
+		"events, complete":                             testEventsComplete,
+		"events, rolled back":                          testEventsRolledBack,
+		"events, split":                                testEventsSplit,
+		"stuck on a recovery conflict":                 testStuckRecoveryConflict,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, env)

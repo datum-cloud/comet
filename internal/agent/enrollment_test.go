@@ -159,6 +159,7 @@ func startController(t *testing.T, env *testenv.Env) {
 		WriterIdentities:      identities,
 		NamespaceController:   "namespace-controller",
 		GarbageCollector:      "garbage-collector",
+		StuckTargetAfter:      10 * time.Minute,
 	}); err != nil {
 		t.Fatal(err)
 	}

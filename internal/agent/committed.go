@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,12 +36,20 @@ import (
 // element. It never sends a Set and never recovers an epoch: returning a
 // member is the rollout manager's job.
 //
+// A failure is reported only once it has held, without a break, for the
+// hold-down, so that a neighbor reset of a few seconds does not fail a
+// domain. Until then the watch reports what it did before.
+//
 // It does not watch the owned config, so drift never makes a deployment
 // Unhealthy. The manager runs it on the leader only.
 type committedWatches struct {
-	clock clock.Clock
-	// observed runs after the judge has taken a leaf, as for a window.
+	clock    clock.Clock
+	holdDown time.Duration
+	// observed runs after the judge has taken a leaf and the watch has
+	// reported its verdict.
 	observed func(types.NamespacedName, gnmi.Leaf)
+	// holding runs when a hold-down starts.
+	holding func(types.NamespacedName)
 
 	mu      sync.Mutex
 	queue   workqueue.TypedRateLimitingInterface[reconcile.Request]
@@ -48,14 +57,39 @@ type committedWatches struct {
 	stopped bool
 }
 
+// defaultHoldDown is the hold-down of an agent whose config sets none.
+const defaultHoldDown = 30 * time.Second
+
 // committedWatch is the watch of one deployment's committed epoch. Its
-// owner's mu guards health.
+// owner's mu guards health, failing and hold.
 type committedWatch struct {
 	spec    committedSpec
 	session *gnmi.Session
 	cancel  context.CancelFunc
 	done    chan struct{}
 	health  outcome
+	// failing is the latest Unhealthy verdict while hold runs.
+	failing outcome
+	hold    *holdDown
+}
+
+// holdDown is the timer of a failure the watch has not reported yet, which
+// fires at end.
+type holdDown struct {
+	timer clock.Timer
+	stop  chan struct{}
+	end   time.Time
+}
+
+// endHold stops the hold-down, if one runs. The failure it held is not
+// reported.
+func (w *committedWatch) endHold() {
+	if w.hold == nil {
+		return
+	}
+	w.hold.timer.Stop()
+	close(w.hold.stop)
+	w.hold = nil
 }
 
 // committedSpec is what a watch judges: one epoch of one deployment, by a
@@ -69,8 +103,22 @@ type committedSpec struct {
 	judge    string
 }
 
-func newCommittedWatches(c clock.Clock, observed func(types.NamespacedName, gnmi.Leaf)) *committedWatches {
-	return &committedWatches{clock: c, observed: observed, watches: map[types.NamespacedName]*committedWatch{}}
+// newCommittedWatches builds the watches with the clock, the hold-down and
+// the test hooks of the agent's applier. A hold-down of zero is the default,
+// and one below zero is refused.
+func newCommittedWatches(config applyConfig) (*committedWatches, error) {
+	holdDown := config.holdDown
+	switch {
+	case holdDown < 0:
+		return nil, fmt.Errorf("the hold-down of a committed epoch's health is %s: it must be zero, for the default of %s, or more", holdDown, defaultHoldDown)
+	case holdDown == 0:
+		holdDown = defaultHoldDown
+	}
+
+	return &committedWatches{
+		clock: config.clock, holdDown: holdDown, observed: config.observed, holding: config.holding,
+		watches: map[types.NamespacedName]*committedWatch{},
+	}, nil
 }
 
 // Start waits for ctx to end, then ends every watch.
@@ -179,12 +227,28 @@ func (c *committedWatches) health(key types.NamespacedName, uid types.UID, epoch
 	return w.health, true
 }
 
-// report records what the watch sees, and queues the deployment if that
-// changed. A watch that was replaced reports nothing.
+// report records what the watch sees, ends any hold-down, and queues the
+// deployment if what it reports changed. A watch that was replaced reports
+// nothing.
 func (c *committedWatches) report(key types.NamespacedName, w *committedWatch, o outcome) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.watches[key] != w || w.health == o {
+	if c.watches[key] != w {
+		return
+	}
+	c.set(key, w, o)
+}
+
+// set is report with c.mu held.
+func (c *committedWatches) set(key types.NamespacedName, w *committedWatch, o outcome) {
+	w.endHold()
+	c.show(key, w, o)
+}
+
+// show records what the watch reports, with c.mu held, and leaves any
+// hold-down running.
+func (c *committedWatches) show(key types.NamespacedName, w *committedWatch, o outcome) {
+	if w.health == o {
 		return
 	}
 	w.health = o
@@ -193,14 +257,89 @@ func (c *committedWatches) report(key types.NamespacedName, w *committedWatch, o
 	}
 }
 
+// judged reports the judge's verdict on a live subscription, and why is what
+// fails, if anything. A failure the watch does not report yet starts the
+// hold-down and keeps the reason the watch reports: the watch reports
+// Unhealthy only if the judge still fails when the hold-down ends. If that
+// reason is SubscriptionPending, its message says what fails and when the
+// hold-down ends, because the subscription has synced. While the watch
+// reports Unhealthy, a failure is reported at once.
+func (c *committedWatches) judged(key types.NamespacedName, w *committedWatch, o outcome, why string) {
+	c.mu.Lock()
+	if c.watches[key] != w {
+		c.mu.Unlock()
+
+		return
+	}
+	if o.reason != cometv1alpha1.DeploymentReasonUnhealthy || w.health.reason == cometv1alpha1.DeploymentReasonUnhealthy {
+		c.set(key, w, o)
+		c.mu.Unlock()
+
+		return
+	}
+	w.failing = o
+	h := w.hold
+	started := h == nil
+	if started {
+		h = &holdDown{timer: c.clock.NewTimer(c.holdDown), stop: make(chan struct{}), end: c.clock.Now().Add(c.holdDown)}
+		w.hold = h
+	}
+	// Otherwise the failure goes on, and the hold-down keeps its end.
+	if w.health.reason == cometv1alpha1.DeploymentReasonSubscriptionPending {
+		c.show(key, w, holdingCommitted(w.spec, why, h.end))
+	}
+	c.mu.Unlock()
+	if !started {
+		return
+	}
+	go func() {
+		select {
+		case <-h.timer.C():
+			c.heldDown(key, w, h)
+		case <-h.stop:
+		}
+	}()
+	if c.holding != nil {
+		c.holding(key)
+	}
+}
+
+// heldDown reports the failure that hold-down h held, unless something ended
+// it first.
+func (c *committedWatches) heldDown(key types.NamespacedName, w *committedWatch, h *holdDown) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if w.hold != h || c.watches[key] != w {
+		return
+	}
+	w.hold = nil
+	if w.session.Err() != nil {
+		// The session ended before run reported it: a lost session ends the
+		// hold-down, and run reports NoSession.
+		return
+	}
+	c.set(key, w, w.failing)
+}
+
+// endHold ends the watch's hold-down, if one runs, without reporting.
+func (c *committedWatches) endHold(w *committedWatch) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w.endHold()
+}
+
 // run subscribes to the health table, judges every event and subscribes
 // again with backoff after a subscription ends, until ctx or the session
-// ends.
+// ends. Every report that is not a verdict on a live subscription ends the
+// hold-down, and so does the end of the watch: a new subscription, or a new
+// agent, judges again and starts a full hold-down of its own.
 func (w *committedWatch) run(ctx context.Context, c *committedWatches, key types.NamespacedName, judge *healthJudge) {
+	defer c.endHold(w)
 	logger := log.FromContext(ctx).WithValues("deployment", key, "epoch", w.spec.epoch)
 	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
 	judgeNow := func() {
-		c.report(key, w, committedHealth(w.spec, judge))
+		_, why := judge.verdict()
+		c.judged(key, w, committedHealth(w.spec, judge), why)
 	}
 	paths := judge.paths()
 	for ctx.Err() == nil && w.session.Err() == nil {
@@ -223,10 +362,10 @@ func (w *committedWatch) run(ctx context.Context, c *committedWatches, key types
 			judgeNow()
 		}, func(l gnmi.Leaf) {
 			judge.observe(l)
+			judgeNow()
 			if c.observed != nil {
 				c.observed(key, l)
 			}
-			judgeNow()
 		})
 		if ctx.Err() != nil || w.session.Err() != nil {
 			break
@@ -272,6 +411,14 @@ func pendingCommitted(spec committedSpec) outcome {
 	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending,
 		fmt.Sprintf("the agent waits for element %s to confirm its subscription to the health table, to judge the health of committed epoch %d",
 			spec.element, spec.epoch)}
+}
+
+// holdingCommitted is SubscriptionPending once the subscription has synced
+// and a failure is held down until end.
+func holdingCommitted(spec committedSpec, why string, end time.Time) outcome {
+	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending,
+		fmt.Sprintf("the agent is judging the health of committed epoch %d on element %s: %s; it reports Unhealthy at %s unless health holds again",
+			spec.epoch, spec.element, why, end.UTC().Format(time.RFC3339))}
 }
 
 func noCommittedSession(spec committedSpec) outcome {

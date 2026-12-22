@@ -63,13 +63,38 @@ func TestDomainMembers(t *testing.T) {
 	}
 	release := testRelease("release-1", 1, member("element-1"), member("element-5"), member("element-6"), member("element-10"))
 	got := domainMembers(release, elements)
-	want := map[string][]string{"rack-1": {"element-1", "element-2", "element-4", "element-9"}, "rack-2": {"element-5"}}
+	want := map[domainKey][]string{{"rack-1", "site-a"}: {"element-1", "element-2", "element-4", "element-9"}, {"rack-2", "site-a"}: {"element-5"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("members = %v, want %v", got, want)
 	}
-	if domains := recordDomains(got); len(domains) != 2 || domains[0].Name != "rack-1" || domains[0].Phase != cometv1alpha1.DomainPhasePending {
-		t.Errorf("recorded = %+v, want rack-1 and rack-2 Pending, in name order", domains)
+	if domains := recordDomains(got); len(domains) != 2 || domains[0].Name != "rack-1" || domains[0].Site != "site-a" || domains[0].Phase != cometv1alpha1.DomainPhasePending {
+		t.Errorf("recorded = %+v, want rack-1 and rack-2 at site-a Pending, in name order", domains)
 	}
+}
+
+// TestDomainMembersBySite is the regression test for #137: a domain name at
+// two sites is two domains.
+func TestDomainMembersBySite(t *testing.T) {
+	at := func(name, site string) cometv1alpha1.NetworkElement {
+		e := inFailureDomain(name, "rack-1")
+		e.Spec.Site = site
+
+		return e
+	}
+	elements := []cometv1alpha1.NetworkElement{at("element-1", "site-a"), at("element-2", "site-b"), at("element-3", "site-b")}
+	release := testRelease("release-1", 1, member("element-1"), member("element-2"), member("element-3"))
+	got := domainMembers(release, elements)
+	want := map[domainKey][]string{{"rack-1", "site-a"}: {"element-1"}, {"rack-1", "site-b"}: {"element-2", "element-3"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("members = %v, want %v", got, want)
+	}
+	domains := recordDomains(got)
+	if len(domains) != 2 || keyOf(&domains[0]) != (domainKey{"rack-1", "site-a"}) || keyOf(&domains[1]) != (domainKey{"rack-1", "site-b"}) {
+		t.Errorf("recorded = %+v, want rack-1 at site-a, then at site-b", domains)
+	}
+	// A member that moves to the other site changes both domains.
+	moved := []cometv1alpha1.NetworkElement{at("element-1", "site-a"), at("element-2", "site-a"), at("element-3", "site-b")}
+	wantReason(t, membershipChange(domains, domainMembers(release, moved)), cometv1alpha1.ReleaseReasonMembershipChanged)
 }
 
 func TestCheckDomainSizes(t *testing.T) {
@@ -81,17 +106,17 @@ func TestCheckDomainSizes(t *testing.T) {
 
 		return members
 	}
-	domains := func(count, size int) map[string][]string {
-		members := map[string][]string{}
+	domains := func(count, size int) map[domainKey][]string {
+		members := map[domainKey][]string{}
 		for i := range count {
 			name := fmt.Sprintf("rack-%d", i)
-			members[name] = names(name, size)
+			members[domainKey{name, "site-a"}] = names(name, size)
 		}
 
 		return members
 	}
 	for name, tc := range map[string]struct {
-		members map[string][]string
+		members map[domainKey][]string
 		reason  string
 	}{
 		"none":                  {nil, ""},
@@ -107,22 +132,27 @@ func TestCheckDomainSizes(t *testing.T) {
 
 func TestMembershipChange(t *testing.T) {
 	recorded := []cometv1alpha1.DomainStatus{
-		{Name: "rack-1", Phase: cometv1alpha1.DomainPhaseComplete, Members: []string{"element-1", "element-2"}},
-		{Name: "rack-2", Phase: cometv1alpha1.DomainPhasePending, Members: []string{"element-3", "element-4"}},
+		{Name: "rack-1", Site: "site-a", Phase: cometv1alpha1.DomainPhaseComplete, Members: []string{"element-1", "element-2"}},
+		{Name: "rack-2", Site: "site-a", Phase: cometv1alpha1.DomainPhasePending, Members: []string{"element-3", "element-4"}},
 	}
+	rack1, rack2, rack9 := domainKey{"rack-1", "site-a"}, domainKey{"rack-2", "site-a"}, domainKey{"rack-9", "site-a"}
 	for name, tc := range map[string]struct {
-		live   map[string][]string
+		live   map[domainKey][]string
 		reason string
 	}{
-		"same":                {map[string][]string{"rack-1": {"element-1", "element-2"}, "rack-2": {"element-3", "element-4"}}, ""},
-		"a started one moved": {map[string][]string{"rack-1": {"element-1"}, "rack-2": {"element-3", "element-4"}}, ""},
-		"one left":            {map[string][]string{"rack-1": {"element-1", "element-2"}, "rack-2": {"element-3"}}, cometv1alpha1.ReleaseReasonMembershipChanged},
+		"same":                {map[domainKey][]string{rack1: {"element-1", "element-2"}, rack2: {"element-3", "element-4"}}, ""},
+		"a started one moved": {map[domainKey][]string{rack1: {"element-1"}, rack2: {"element-3", "element-4"}}, ""},
+		"one left":            {map[domainKey][]string{rack1: {"element-1", "element-2"}, rack2: {"element-3"}}, cometv1alpha1.ReleaseReasonMembershipChanged},
 		"one joined": {
-			map[string][]string{"rack-1": {"element-1", "element-2"}, "rack-2": {"element-3", "element-4", "element-5"}},
+			map[domainKey][]string{rack1: {"element-1", "element-2"}, rack2: {"element-3", "element-4", "element-5"}},
 			cometv1alpha1.ReleaseReasonMembershipChanged,
 		},
 		"a target joined another": {
-			map[string][]string{"rack-1": {"element-1", "element-2"}, "rack-2": {"element-3", "element-4"}, "rack-9": {"element-9"}},
+			map[domainKey][]string{rack1: {"element-1", "element-2"}, rack2: {"element-3", "element-4"}, rack9: {"element-9"}},
+			cometv1alpha1.ReleaseReasonMembershipChanged,
+		},
+		"the pending one moved site": {
+			map[domainKey][]string{rack1: {"element-1", "element-2"}, {"rack-2", "site-b"}: {"element-3", "element-4"}},
 			cometv1alpha1.ReleaseReasonMembershipChanged,
 		},
 	} {
@@ -304,14 +334,14 @@ func TestDomainInProgress(t *testing.T) {
 	release := testRelease("release-1", 1, member("element-1"), member("element-2"))
 	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 	release.Status.Domains = []cometv1alpha1.DomainStatus{
-		{Name: "rack-1", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-1", "element-2"}},
-		{Name: "rack-2", Phase: cometv1alpha1.DomainPhasePending, Members: []string{"element-3"}},
+		{Name: "rack-1", Site: "site-a", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-1", "element-2"}},
+		{Name: "rack-2", Site: "site-a", Phase: cometv1alpha1.DomainPhasePending, Members: []string{"element-3"}},
 	}
 	withdrawal := testRelease("withdrawal-1", 2, member("element-1"))
 	withdrawal.Spec.Type = cometv1alpha1.ReleaseTypeEmergencyWithdrawal
 	withdrawal.Status = release.Status
 	all := []cometv1alpha1.ReleaseAuthorization{*withdrawal, *release}
-	if got, domain := domainInProgress("element-2", all); got == nil || got.Name != "release-1" || domain != "rack-1" {
+	if got, domain := domainInProgress("element-2", all); got == nil || got.Name != "release-1" || domain != (domainKey{"rack-1", "site-a"}) {
 		t.Errorf("in progress = %v %q, want release-1 rack-1", got, domain)
 	}
 	for _, name := range []string{"element-3", "element-4"} {

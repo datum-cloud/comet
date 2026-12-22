@@ -58,6 +58,9 @@ type applyEnv struct {
 	// onLost runs once, when the element's window next ends lost, and
 	// onOpened when one next opens.
 	onLost, onOpened map[types.NamespacedName]func()
+	// holdDowns counts the hold-downs started for each element's committed
+	// epoch, and seenHoldDowns those a test has waited for.
+	holdDowns, seenHoldDowns map[types.NamespacedName]int
 }
 
 // once sets a hook that runs once, on the element's next event.
@@ -178,6 +181,8 @@ func newApplyEnvWith(t *testing.T, commitConfirmed bool) *applyEnv {
 		cleanlyJudged: map[types.NamespacedName]int{},
 		onLost:        map[types.NamespacedName]func(){},
 		onOpened:      map[types.NamespacedName]func(){},
+		holdDowns:     map[types.NamespacedName]int{},
+		seenHoldDowns: map[types.NamespacedName]int{},
 	}
 	e.targetConfig = func(c *gnmitest.Config) {
 		// Neighbors are keyed by address, so their state is reported per leaf.
@@ -229,6 +234,11 @@ func (e *applyEnv) start(t *testing.T) (stop func()) {
 		},
 		lost:   func(key types.NamespacedName, _ int64) { e.fire(e.onLost, key) },
 		opened: func(key types.NamespacedName, _ int64) { e.fire(e.onOpened, key) },
+		holding: func(key types.NamespacedName) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.holdDowns[key]++
+		},
 		finished: func(key types.NamespacedName, epoch int64) {
 			e.mu.Lock()
 			ch := e.held[key]

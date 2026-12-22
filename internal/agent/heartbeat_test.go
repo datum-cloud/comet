@@ -66,6 +66,26 @@ func TestHeartbeatStamp(t *testing.T) {
 	}
 }
 
+// The applier's RequiresAgentRecovery patch carries a heartbeat too.
+func TestRecoveryReportHeartbeat(t *testing.T) {
+	r := newEpochRig(t)
+	d := r.deployment(t, 3, "release-3")
+	if err := r.client.Update(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	r.applier.heartbeats = newHeartbeats(r.clock, "v1.2.3", nil)
+	r.applier.reportRecovery(t.Context(), r.key, 3, nil, cometv1alpha1.DeploymentReasonNoEligibleRecovery, "the target is gone")
+	if err := r.client.Get(t.Context(), r.key, d); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionRequiresAgentRecovery); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("RequiresAgentRecovery = %+v, want True", c)
+	}
+	if hb := d.Status.HeartbeatTime; hb == nil || !hb.Time.Equal(r.clock.Now()) || d.Status.AgentVersion != "v1.2.3" {
+		t.Errorf("heartbeat = %v, %q, want %v, v1.2.3", hb, d.Status.AgentVersion, r.clock.Now())
+	}
+}
+
 // A deployment is queued every heartbeatInterval, also when no report
 // follows, as when its reconcile fails, and no more once it is forgotten.
 func TestHeartbeatQueue(t *testing.T) {

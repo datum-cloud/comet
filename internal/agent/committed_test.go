@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/pkg/gnmitest"
@@ -300,6 +301,35 @@ func TestCommittedEpoch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := committedEpoch(d, tc.journal) != nil; got != tc.want {
 				t.Errorf("committedEpoch = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReadyChanged checks that only a change of Ready queues a deployment for
+// its own status.
+func TestReadyChanged(t *testing.T) {
+	deployment := func(conditions ...metav1.Condition) *cometv1alpha1.ConfigDeployment {
+		return &cometv1alpha1.ConfigDeployment{Status: cometv1alpha1.ConfigDeploymentStatus{Conditions: conditions}}
+	}
+	ready := func(status metav1.ConditionStatus, reason string) metav1.Condition {
+		return metav1.Condition{Type: cometv1alpha1.DeploymentConditionReady, Status: status, Reason: reason, Message: reason, ObservedGeneration: 1}
+	}
+	staged := metav1.Condition{Type: cometv1alpha1.DeploymentConditionStaged, Status: metav1.ConditionTrue, Reason: "Staged"}
+	healthy := ready(metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	for _, tc := range []struct {
+		name          string
+		before, after *cometv1alpha1.ConfigDeployment
+		want          bool
+	}{
+		{"ready-changes", deployment(healthy), deployment(ready(metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)), true},
+		{"ready-appears", deployment(), deployment(healthy), true},
+		{"other-condition-changes", deployment(healthy), deployment(healthy, staged), false},
+		{"nothing-changes", deployment(healthy), deployment(healthy), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readyChanged().Update(event.UpdateEvent{ObjectOld: tc.before, ObjectNew: tc.after}); got != tc.want {
+				t.Errorf("readyChanged = %v, want %v", got, tc.want)
 			}
 		})
 	}

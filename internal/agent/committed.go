@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -16,7 +17,9 @@ import (
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -275,6 +278,30 @@ func noCommittedSession(spec committedSpec) outcome {
 	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoSession,
 		fmt.Sprintf("the agent holds no verified session to element %s, so it cannot judge the health of committed epoch %d: see the Reachable and IdentityVerified conditions of the NetworkElement",
 			spec.element, spec.epoch)}
+}
+
+// readyChanged passes a deployment update whose Ready condition changed. The
+// activation reconciler reads deployments from the cache, and a report skips
+// a patch that leaves the cached status as it is. After two quick changes of
+// what a watch sees, such as Unhealthy and back, the second report can read
+// a cache that does not hold the first one yet, find nothing to change, and
+// leave Ready as the first one wrote it. This queues the deployment once the
+// cache holds the write, so the report runs again on what it wrote.
+func readyChanged() predicate.TypedPredicate[client.Object] {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(*cometv1alpha1.ConfigDeployment)
+		after, ok2 := e.ObjectNew.(*cometv1alpha1.ConfigDeployment)
+		if !ok || !ok2 {
+			return false
+		}
+		was := meta.FindStatusCondition(before.Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+		is := meta.FindStatusCondition(after.Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+		if was == nil || is == nil {
+			return was != is
+		}
+
+		return was.Status != is.Status || was.Reason != is.Reason || was.Message != is.Message || was.ObservedGeneration != is.ObservedGeneration
+	}}
 }
 
 // unwatch ends the watch of a deployment's committed epoch, if there is one.

@@ -300,6 +300,7 @@ The controller sets `IntentResolved` on each `NetworkElement`. It checks in this
 | `False` | `PlatformNotReady` | The platform does not exist or is not ready |
 | `False` | `NotCovered` | An intent object sets a field the platform does not cover. The controller checks coverage again here, because an object's `Covered` condition can be out of date |
 | `False` | `ReferenceNotFound` | An intent object names an object or an interface that the element does not have |
+| `False` | `IntentContradiction` | Intent objects that are each valid contradict each other: a neighbor's keepalive is not less than the non-zero hold time it inherits from its peer group, or the reverse; two `Interface`s have the same `spec.name`; two `VLAN`s have the same `spec.vlanID`; or a policy term names a `CommunitySet` of the wrong `spec.type`. The message names every object involved |
 | `False` | `RevisionTooLarge` | The revision would exceed 1 MiB or 4096 objects |
 | `False` | `RevisionConflict` | A `ConfigRevision` with the expected name exists and holds something else. The controller does not change it, so this stays until the intent changes or that `ConfigRevision` is removed |
 | `True` | `Resolved` | `status.currentRevisionRef` names the revision of the element's intent |

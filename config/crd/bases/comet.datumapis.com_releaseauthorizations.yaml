@@ -501,6 +501,35 @@ spec:
               startedAt:
                 format: date-time
                 type: string
+              targetWait:
+                description: |-
+                  TargetWait is the target whose epoch the agent has not accepted yet,
+                  for a reason that can pass, and since when the controller has seen it
+                  wait. It sets TargetStuck once the wait passes the controller's
+                  --stuck-target-after, and is removed once the target moves on.
+                properties:
+                  deployment:
+                    description: Deployment is the ConfigDeployment's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  epoch:
+                    description: Epoch is the activation epoch that waits.
+                    format: int64
+                    maximum: 9007199254740991
+                    minimum: 1
+                    type: integer
+                  since:
+                    description: |-
+                      Since is when the controller first saw the epoch wait. A change of the
+                      agent's reason keeps it.
+                    format: date-time
+                    type: string
+                required:
+                - deployment
+                - epoch
+                - since
+                type: object
             type: object
             x-kubernetes-validations:
             - message: a started release records when it started

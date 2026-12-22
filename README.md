@@ -246,7 +246,10 @@ webhooks of `comet-controller` need a serving certificate and the
 `--writer-identity` flags before it can start (see
 [Admission](docs/design.md#admission)). It also needs `--leader-elect`, because
 only one replica may run releases, and leader election needs a namespace, which
-it takes from the pod it runs in. `comet-agent` needs `--site` and
+it takes from the pod it runs in. Its `--stuck-target-after` (default `10m`)
+is how long a promoted target may wait for the agent to accept its epoch
+before the release reports it stuck (see
+[Running a release](docs/design.md#running-a-release)). `comet-agent` needs `--site` and
 the TLS files for platform providers, `--provider-tls-cert`,
 `--provider-tls-key` and `--provider-ca` (see
 [Running providers](docs/design.md#running-providers)).

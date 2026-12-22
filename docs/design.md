@@ -671,6 +671,7 @@ The rollout manager reads everything it decides on from the API server, not from
 - **Staging.** A promotion waits until the agent has staged the target's revision for the deployment's current generation and reports `Staged=True` for it. The element can change after that. The agent then keeps `status.staged` and sets `Staged` to `Unknown` or `False`, and the release waits and shows that reason. The first promotion after a deployment moves to `Managed` must be staged as `NoChange`, because it has no recovery target. Any other class fails the target. Later promotions name the last committed revision as recovery target, unless the promotion retires the element, or that revision is the same, is gone, originates a revoked prefix or was made for replaced hardware.
 - **Outcome.** The rollout manager reads the outcome of an epoch from `status.appliedEpoch` and `status.epochs`. An epoch also fails if the agent refuses it with reason `PromotionRefused` or `DigestMismatch`. Every other reason can pass, so the target stays in progress. The first target that fails ends the release, and nothing more is promoted. In a failure domain of more than one member, the domain first returns the members that committed.
 - **A silent agent.** If the agent of the deployment in progress has not reported within `heartbeatTimeoutSeconds`, the release is `Unknown` until it reports. Nothing is promoted meanwhile, and nothing is counted as failed. For an agent that has never written a heartbeat, the time counts from the start of the release, and the outcome of the epoch still moves the release on.
+- **A stuck target.** A target the release has promoted can wait for the agent to accept its epoch for a reason that is not final, such as `EpochSpent`, `JournalMissing` or `RecoveryConflict`, or because the agent has reported no `Accepted` condition for the deployment's current generation (`NotReported`). The release records the deployment, the epoch and when it first saw the wait in `status.targetWait`, so the time survives a new leader, and keeps it while the reason changes. Once the wait passes `comet-controller`'s `--stuck-target-after` (default 10 minutes), the release sets `TargetStuck`, whose reason is the agent's and whose message names the deployment, and emits one `TargetStuck` event. Both, and the `comet_release_stuck_targets` gauge, clear when the epoch is accepted, commits, fails or is replaced, or the release ends. The only timer is a requeue at the deadline. A final refusal is no wait: it fails the target. While the agent is silent, the release keeps what it recorded. An agent without an `Applier` reports `ActivationNotSupported` for every epoch, so on such an agent every release reports its first target stuck once the threshold passes.
 - **After a failure.** A failed release holds back later releases, but not an `EmergencyWithdrawal`, until `recoveryVerified` is set. That happens once no target it promoted still needs a repair (see [Getting out of a failed release](#getting-out-of-a-failed-release)). It cannot be deleted before.
 
 #### Emergency withdrawals
@@ -946,11 +947,22 @@ Without the group, RBAC refuses the second command. With the group but another u
 
 **Metrics.**
 
-- Controller: revisions pending promotion, releases by phase, elements by source and readiness, deployments `Degraded` or `Drifted`.
+- Controller: revisions pending promotion, releases by phase, elements by source and readiness, deployments `Degraded`, `Drifted` or in `RecoveryConflict`, and stuck targets. They are gauges, counted from the controller's cache at each scrape, and every label value is always reported, so a gauge reads 0 once the last object it counted is gone. Only the leader exports them: a standby reports none of these series, so an alert must not read a missing series as 0. `Drifted` stays 0 until the agent reports drift.
+
+  | Gauge | Labels | Counts |
+  |---|---|---|
+  | `comet_revisions_pending_promotion` | | `Managed` deployments whose candidate is not their active revision |
+  | `comet_release_authorizations` | `type`, `phase` | Authorizations; phase `None` before the controller first sees one |
+  | `comet_release_authorizations_failed` | `type`, `recovery_verified` | `Failed` authorizations, with and without `recoveryVerified` |
+  | `comet_network_elements` | `source`, `ready` | Elements by their `Enrollment`'s source, `None` without one, and `Ready` |
+  | `comet_config_deployments_with_condition` | `condition` | Deployments with `Degraded`, `Drifted` or `RecoveryConflict` `True` |
+  | `comet_release_stuck_targets` | `reason` | Releases with `TargetStuck`, by the agent's reason; an unknown one counts as `Other` |
 - Agent: activations by stage and outcome, apply and stabilization durations, gNMI session state per element, subscription resyncs.
 - Fleet sync and Galactic module: time since last successful sync, objects written, mapping failures.
 
-**Alerts.** Any deployment `Degraded`, `RecoveryConflict` or `Drifted`. An element unreachable for 10 minutes. An agent heartbeat older than `heartbeatTimeoutSeconds`. A release `Failed` without `recoveryVerified`. `InventorySynced` stale past its threshold.
+**Events.** The rollout manager emits `events.k8s.io` events about each `ReleaseAuthorization`, and each note starts with the authorization's type, name and sequence: `ReleaseStarted`, `Promoted` (one per promotion, a return included, related to the deployment), `DomainStarted`, `DomainReturning` (a member failed and the domain returns), `DomainRolledBack`, `DomainSplit`, `TargetStuck`, `ReleaseCompleted`, `ReleaseFailed`, `ReleaseCancelled` and `RecoveryVerified`. They come from the change between the status read and the status written, and only a write that succeeds emits them, so a second reconcile, or a new leader, emits none again.
+
+**Alerts.** Any deployment `Degraded`, `RecoveryConflict` or `Drifted`. An element unreachable for 10 minutes. An agent heartbeat older than `heartbeatTimeoutSeconds`. A release `Failed` without `recoveryVerified`. A release target stuck past `--stuck-target-after`. `InventorySynced` stale past its threshold.
 
 **Rollback.**
 

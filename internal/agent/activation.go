@@ -92,6 +92,10 @@ type activationConfig struct {
 	// accepting runs right before the Accepted write. Tests hold it to make
 	// two agents race.
 	accepting func(types.NamespacedName)
+	// accepted runs right after the Accepted write and before Apply. Tests
+	// hold it to open the window in which another agent reads the epoch
+	// Accepted with no worker on it.
+	accepted func(types.NamespacedName)
 	// between runs between the two passes. Tests change objects there.
 	between func(types.NamespacedName)
 
@@ -600,6 +604,9 @@ func (r *activationReconciler) accept(ctx context.Context, p *promotion, rendere
 		}
 
 		return reconcile.Result{}, fmt.Errorf("record epoch %d as Accepted: %w", p.deployment.Spec.ActivationEpoch, err)
+	}
+	if r.config.accepted != nil {
+		r.config.accepted(key)
 	}
 	log.FromContext(ctx).Info("accepted an epoch", "epoch", p.deployment.Spec.ActivationEpoch, "revision", p.revision.Name)
 

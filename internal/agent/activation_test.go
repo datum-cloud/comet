@@ -881,3 +881,81 @@ func TestActivationRace(t *testing.T) {
 		t.Errorf("journal = %+v, want epoch 1 Accepted once", j.Spec)
 	}
 }
+
+// TestAcceptedBeforeApply holds the agent that wins the Accepted write
+// between the write and Apply, while the other agent reconciles the epoch.
+// The epoch is the winner's, which is live, so the other agent leaves it
+// Accepted. Each agent has an Applier of its own, as two processes would.
+func TestAcceptedBeforeApply(t *testing.T) {
+	appliers := []*recordingApplier{newRecordingApplier(), newRecordingApplier()}
+	var (
+		mu      sync.Mutex
+		arrived int
+		both    = make(chan struct{})
+		held    = make(chan struct{})
+		release = make(chan struct{})
+	)
+	// Both agents read the journal before either writes it.
+	accepting := func(types.NamespacedName) {
+		mu.Lock()
+		if arrived++; arrived == 2 {
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+		case <-time.After(waitTimeout):
+		}
+	}
+	accepted := func(types.NamespacedName) {
+		close(held)
+		<-release
+	}
+	env := newAgentsEnv(t,
+		activationConfig{applier: appliers[0], accepting: accepting, accepted: accepted},
+		activationConfig{applier: appliers[1], accepting: accepting, accepted: accepted})
+	f := activationElement(t, env, "window")
+	t.Cleanup(func() { wantNoSets(t, env, f) })
+	revision := f.activationRevision(t, 1500)
+	rendered := f.managed(t, revision)
+	f.waitJournal(t)
+	f.promote(t, revision, rendered, identity(f.release(t, "window", f.releaseTarget(t, revision))), "")
+
+	select {
+	case <-held:
+	case <-time.After(waitTimeout):
+		t.Fatal("no agent wrote Accepted")
+	}
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	// The winner is held before it reports, so a report of the epoch comes
+	// from the other agent's reconcile, after the Accepted write.
+	until(t, "the other agent reconciles the Accepted epoch", func() bool {
+		if e := journalEpoch(f.journal(t), 1); e != nil && e.Stage != cometv1alpha1.ActivationStageAccepted {
+			return true
+		}
+		d := f.deployment(t)
+		c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionProgrammed)
+
+		return c != nil && c.Reason == cometv1alpha1.DeploymentReasonApplying && c.ObservedGeneration == d.Generation
+	})
+	if e := journalEpoch(f.journal(t), 1); e == nil || e.Stage != cometv1alpha1.ActivationStageAccepted {
+		t.Fatalf("epoch 1 = %+v while its agent is between the Accepted write and Apply, want Accepted", e)
+	}
+	close(release)
+	released = true
+	until(t, "the winner applies the epoch", func() bool {
+		return len(appliers[0].epochs(f.key))+len(appliers[1].epochs(f.key)) == 1
+	})
+	f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
+	if e := journalEpoch(f.journal(t), 1); e == nil || e.Stage != cometv1alpha1.ActivationStageAccepted {
+		t.Errorf("epoch 1 = %+v after Apply, want Accepted", e)
+	}
+	if n := len(appliers[0].epochs(f.key)) + len(appliers[1].epochs(f.key)); n != 1 {
+		t.Errorf("the Appliers applied epoch 1 %d times, want once", n)
+	}
+}

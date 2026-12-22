@@ -154,7 +154,9 @@ const (
 	ActivationStageCommitted ActivationStage = "Committed"
 
 	// ActivationStageRecovered means a read confirmed the element is back
-	// on the recovery target.
+	// on the recovery target, or, for an epoch with notSent, that the agent
+	// sent the element nothing for the epoch, in its Set or in recovery, so
+	// it runs what it ran before the epoch.
 	ActivationStageRecovered ActivationStage = "Recovered"
 
 	// ActivationStageDegraded means the epoch failed and recovery could not

@@ -927,6 +927,10 @@ func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJo
 	case entry.Stage == cometv1alpha1.ActivationStageCommitted:
 		return outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted,
 			fmt.Sprintf("element %s runs ConfigRevision %s, committed at epoch %d after its health held", d.Name, entry.Revision, entry.Epoch)}, true
+	case entry.Stage == cometv1alpha1.ActivationStageRecovered && entry.NotSent:
+		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered,
+			fmt.Sprintf("epoch %d, ConfigRevision %s, failed before the agent sent it, so element %s still runs what it ran before: %s",
+				entry.Epoch, entry.Revision, d.Name, entry.Detail)}, true
 	case entry.Stage == cometv1alpha1.ActivationStageRecovered:
 		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered,
 			fmt.Sprintf("epoch %d, ConfigRevision %s, failed, and a read confirmed that element %s is back on ConfigRevision %s, its recovery target. The epoch failed because: %s",

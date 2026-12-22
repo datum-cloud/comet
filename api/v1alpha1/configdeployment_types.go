@@ -582,6 +582,14 @@ type EpochStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
 	Detail string `json:"detail,omitempty"`
+
+	// NotSent is the journal's notSent: true for an epoch that ended
+	// ApplyFailed before the agent sent its Set, so the element never held
+	// it. Recovery sends such an epoch nothing either, so a Recovered epoch
+	// with it changed nothing on the element, and the rollout manager reads
+	// it as it reads a refused one. Absent means the Set may have been sent.
+	// +optional
+	NotSent bool `json:"notSent,omitempty"`
 }
 
 // StagedRevision is a rendered, unapplied candidate. It is bounded: the

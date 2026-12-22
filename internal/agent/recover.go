@@ -152,6 +152,14 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 		(entry.Stage != cometv1alpha1.ActivationStageApplied && entry.Stage != cometv1alpha1.ActivationStageApplyFailed) {
 		return true, false
 	}
+	if entry.NotSent {
+		// The element never held the epoch, so it runs what it ran before:
+		// there is nothing to restore, not even a commit to cancel. Recovery
+		// sends nothing and reads nothing, and the comparison with the
+		// committed revision still reports a drift.
+		return a.settle(ctx, r, cometv1alpha1.ActivationStageRecovered,
+			fmt.Sprintf("%s. Recovery sent element %s nothing for it", entry.Detail, r.key.Name)), false
+	}
 	var d *cometv1alpha1.ConfigDeployment
 	var live cometv1alpha1.ConfigDeployment
 	if err := a.live.Get(ctx, r.key, &live); err == nil {

@@ -99,18 +99,21 @@ func writeProviderFiles(t *testing.T, issuer, trusted *gnmitest.CA) providerFile
 // providers returns an agent's providers that dial through the network.
 func (n *providerNet) providers(c clock.Clock) *providers {
 	p := newProviders(n.files, 9443, c)
-	p.dial = func(ctx context.Context, address string) (net.Conn, error) {
-		n.mu.Lock()
-		listener, ok := n.listeners[address]
-		n.mu.Unlock()
-		if !ok {
-			return nil, fmt.Errorf("nothing listens on %s", address)
-		}
-
-		return (&net.Dialer{}).DialContext(ctx, "tcp", listener)
-	}
+	p.dial = func(ctx context.Context, address string) (net.Conn, error) { return n.DialContext(ctx, "tcp", address) }
 
 	return p
+}
+
+// DialContext connects to the provider whose Service has the address.
+func (n *providerNet) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	n.mu.Lock()
+	listener, ok := n.listeners[address]
+	n.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("nothing listens on %s", address)
+	}
+
+	return (&net.Dialer{}).DialContext(ctx, network, listener)
 }
 
 // serve is serveProvider for a provider that only has declarations.

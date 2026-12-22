@@ -252,7 +252,15 @@ before the release reports it stuck (see
 [Running a release](docs/design.md#running-a-release)). `comet-agent` needs
 `--site` and the TLS files for platform providers, `--provider-tls-cert`,
 `--provider-tls-key` and `--provider-ca` (see
-[Running providers](docs/design.md#running-providers)).
+[Running providers](docs/design.md#running-providers)). It applies,
+health-checks, commits and recovers the epochs it accepts, so it writes config
+to elements. Three flags tune the health of a committed epoch (see
+[Applying an epoch](docs/design.md#applying-an-epoch)): `--hold-down` (default
+`30s`) is how long a failure must hold before `Ready` reports `Unhealthy`,
+and `--flap-count` (default `3`, at least `2`) failures within `--flap-window`
+(default `10m`) report it at once. A zero `--hold-down` or `--flap-window`
+means the default, and a negative value or a `--flap-count` below 2 stops the
+agent with exit code 2.
 `comet-ssh`'s code lives in `internal/sshtool`, and lint rules keep it apart
 from the rest of the module.
 

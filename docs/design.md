@@ -691,6 +691,9 @@ The `Applier` in `comet-agent` runs each accepted epoch in a goroutine of its ow
 | `SubscriptionPending` | `False` | The subscription has not synced yet |
 | `SubscriptionFailed` | `False` | The subscription ended. The agent subscribes again with backoff |
 | `NoSession` | `False` | The agent holds no verified session to the element |
+| `PlatformNotSupported` | `False` | The agent cannot build the health table's watches: the platform's declaration cannot be read or has no rule it can judge, or the element's `Platform` or the committed `ConfigRevision` does not exist. It holds no subscription |
+
+Only `Unhealthy` is a loss of health. The other `False` reasons mean the agent cannot see, and the rollout manager waits. The required peers after the commit are the journal's `establishedPeers` that the activation requires, and nothing else: a peer first seen `ESTABLISHED` after the commit is not required, so the verdict is the same after an agent restart.
 
 The watch covers only an epoch that the journal records as `Committed` under the bound deployment UID and that is still the active epoch. A new epoch, the deployment's deletion, a rebind and the loss of leadership end it. Only an agent with an `Applier` runs it.
 

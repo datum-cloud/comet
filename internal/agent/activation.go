@@ -655,6 +655,8 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 	if o, ok := programmed(d, j, applying); ok && declined == nil {
 		conditions[cometv1alpha1.DeploymentConditionProgrammed] = o
 		conditions[cometv1alpha1.DeploymentConditionReady] = o
+		// Reconcile ensures the watch before every report of a committed
+		// epoch. Without one, Ready stays Programmed.
 		if o.reason == cometv1alpha1.DeploymentReasonCommitted && r.config.committed != nil {
 			if health, ok := r.config.committed.health(client.ObjectKeyFromObject(d), d.UID, d.Spec.ActivationEpoch); ok {
 				conditions[cometv1alpha1.DeploymentConditionReady] = health

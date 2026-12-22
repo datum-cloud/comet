@@ -115,7 +115,9 @@ func (c *committedWatches) ensure(key types.NamespacedName, spec committedSpec, 
 		return
 	}
 	old := c.watches[key]
-	if old != nil && old.spec == spec && old.session == session && (session == nil || session.Err() == nil) {
+	if old != nil && old.spec == spec && old.session == session &&
+		(session == nil || session.Err() == nil || old.health.reason == cometv1alpha1.DeploymentReasonNoSession) {
+		// The same watch, or one whose session ended and that already says so.
 		return
 	}
 
@@ -340,9 +342,12 @@ func (r *activationReconciler) committedJudge(ctx context.Context, d *cometv1alp
 		return &healthJudge{broken: fmt.Sprintf("the health table of Platform %s cannot be read", platform.Name)}, nil
 	}
 	settings := ptr.Deref(d.Spec.Activation, cometv1alpha1.ActivationSettings{})
+	judge := newHealthJudge(details.GetHealth(), settings.RequiredInterfaces, requiredPeers(configured, settings.RequiredPeers),
+		j.Spec.EstablishedPeers)
+	// Only the peers the journal records are required after the commit.
+	judge.fixed = true
 
-	return newHealthJudge(details.GetHealth(), settings.RequiredInterfaces, requiredPeers(configured, settings.RequiredPeers),
-		j.Spec.EstablishedPeers), nil
+	return judge, nil
 }
 
 // committedEpoch returns the journal's commit if it is the deployment's

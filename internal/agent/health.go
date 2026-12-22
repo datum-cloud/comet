@@ -120,8 +120,12 @@ type healthJudge struct {
 	// means the element reported none.
 	state       map[string]string
 	established map[peer]bool
-	synced      bool
-	changed     string
+	// fixed keeps established to the journal's list: a judge after the
+	// commit requires no peer it first sees Established, so its verdict is
+	// the same after an agent restart.
+	fixed   bool
+	synced  bool
+	changed string
 }
 
 // newHealthJudge expands each rule of the table per required peer and
@@ -289,6 +293,9 @@ func (j *healthJudge) observe(l gnmi.Leaf) {
 	} else {
 		// A value the agent cannot read is not up.
 		j.state[key] = ""
+	}
+	if j.fixed {
+		return
 	}
 	// A peer is Established once every rule for it says so.
 	for _, w := range j.watches {

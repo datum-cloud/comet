@@ -118,6 +118,19 @@ const (
 	DeploymentReasonNothingCommitted = "NothingCommitted"
 )
 
+// Reasons of the Drifted condition. It is absent while the deployment is not
+// on Managed or has nothing committed, and until the agent has compared.
+const (
+	// DeploymentReasonOutOfBandChange means the element's owned config
+	// differs from the committed revision after a change the agent did not
+	// make. status.drift holds the paths and a redacted diff.
+	DeploymentReasonOutOfBandChange = "OutOfBandChange"
+
+	// DeploymentReasonMatchesCommitted means the element's owned config
+	// matches the committed revision.
+	DeploymentReasonMatchesCommitted = "MatchesCommitted"
+)
+
 // Reasons of the RequiresAgentRecovery condition, with NoEligibleRecovery
 // above. It is True when nothing but the agent can undo the active epoch on
 // the element.

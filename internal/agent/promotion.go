@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/revisions"
@@ -159,7 +158,7 @@ func checkAuthorization(d *cometv1alpha1.ConfigDeployment, authorization *cometv
 // counts (see usableCommit), so a deployment that committed nothing since it
 // last moved to Managed, or that was rebound, is never restored.
 func checkRestore(d *cometv1alpha1.ConfigDeployment, authorization *cometv1alpha1.ReleaseAuthorization, j *cometv1alpha1.ActivationJournal) string {
-	if !restoreSelects(authorization, d) {
+	if !authorization.Selects(d) {
 		return fmt.Sprintf("the deploymentSelector of DriftRestore %s does not select the deployment", authorization.Name)
 	}
 	c := usableCommit(j, d)
@@ -173,21 +172,6 @@ func checkRestore(d *cometv1alpha1.ConfigDeployment, authorization *cometv1alpha
 	}
 
 	return ""
-}
-
-// restoreSelects reports whether the DriftRestore's selector matches the
-// deployment. A selector that cannot be read selects nothing.
-func restoreSelects(authorization *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) bool {
-	s := authorization.Spec.DeploymentSelector
-	if s == nil {
-		return false
-	}
-	if s.LabelSelector == nil {
-		return slices.Contains(s.Names, d.Name)
-	}
-	selector, err := metav1.LabelSelectorAsSelector(s.LabelSelector)
-
-	return err == nil && !selector.Empty() && selector.Matches(labels.Set(d.Labels))
 }
 
 // returnsToPrevious reports whether the active epoch returns the element to

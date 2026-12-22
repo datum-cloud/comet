@@ -15,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,22 +98,6 @@ func deploymentLabels(stored, enrollment map[string]string) map[string]string {
 	return out
 }
 
-// restoreSelects reports whether the DriftRestore's selector matches the deployment,
-// by name or by the labels copied from its enrollment. A selector that cannot
-// be read selects nothing.
-func restoreSelects(a *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) bool {
-	s := a.Spec.DeploymentSelector
-	if s == nil {
-		return false
-	}
-	if s.LabelSelector == nil {
-		return slices.Contains(s.Names, d.Name)
-	}
-	selector, err := metav1.LabelSelectorAsSelector(s.LabelSelector)
-
-	return err == nil && !selector.Empty() && selector.Matches(labels.Set(d.Labels))
-}
-
 // restoreAuthorization returns the standing authorization that the policy
 // names for a restore of the deployment. It returns nil and no warning when
 // the policy only reports drift, and nil and a warning when the authorization
@@ -132,7 +115,7 @@ func restoreAuthorization(d *cometv1alpha1.ConfigDeployment, policy *cometv1alph
 		return nil, names + ", which does not exist"
 	case !restores(&authorizations[i]):
 		return nil, fmt.Sprintf("%s, which is a %s and not a DriftRestore", names, authorizations[i].Spec.Type)
-	case !restoreSelects(&authorizations[i], d):
+	case !authorizations[i].Selects(d):
 		return nil, fmt.Sprintf("%s, whose deploymentSelector does not select deployment %s", names, d.Name)
 	}
 

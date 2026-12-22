@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -67,6 +68,9 @@ type rollout struct {
 	// holdDowns receive one value each time a hold-down of the element's
 	// committed epoch starts.
 	holdDowns map[types.NamespacedName]chan struct{}
+	// gates hold each element's recovery until they close. An element
+	// without one recovers at once.
+	gates map[types.NamespacedName]chan struct{}
 }
 
 // TestRolloutEndToEnd runs releases from enrollment to commit, and through a
@@ -84,6 +88,7 @@ func TestRolloutEndToEnd(t *testing.T) {
 		clock:     clocktesting.NewFakeClock(time.Now()),
 		windows:   map[types.NamespacedName]chan int64{},
 		holdDowns: map[types.NamespacedName]chan struct{}{},
+		gates:     map[types.NamespacedName]chan struct{}{},
 	}
 	startController(t, env)
 	r.startAgent(t)
@@ -129,6 +134,20 @@ func (r *rollout) startAgent(t *testing.T) {
 			default:
 			}
 		},
+		recovering: func(ctx context.Context, key types.NamespacedName, _ int64) bool {
+			r.mu.Lock()
+			gate := r.gates[key]
+			r.mu.Unlock()
+			if gate == nil {
+				return true
+			}
+			select {
+			case <-gate:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		},
 	}
 	runAgentWith(t, mgr, r.sessions, r.net.providers(clock.RealClock{}), activationConfig{apply: apply}, false)
 }
@@ -141,6 +160,18 @@ func (r *rollout) windowOf(key types.NamespacedName) chan int64 {
 	}
 
 	return r.windows[key]
+}
+
+// holdRecovery keeps the element's recovery from starting until the returned
+// function runs, so a test sees why its epoch failed.
+func (r *rollout) holdRecovery(f *fixture) (release func()) {
+	gate := make(chan struct{})
+	r.mu.Lock()
+	r.gates[f.key] = gate
+	r.mu.Unlock()
+	var once sync.Once
+
+	return func() { once.Do(func() { close(gate) }) }
 }
 
 func (r *rollout) holdDownOf(key types.NamespacedName) chan struct{} {
@@ -683,8 +714,18 @@ func (r *rollout) testRolledBackInWindow(t *testing.T) {
 	r.commitNext(t, a)
 
 	// The second member's link goes down after its Set, inside its window.
+	resume := r.holdRecovery(b)
+	defer resume()
 	epochB := r.waitWindow(t, b)
 	setOperStatus(t, b, "DOWN")
+	// The window fails on the link, not on anything else.
+	f := &stagingFixture{fixture: b}
+	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonHealthCheckFailed)
+	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionProgrammed); !strings.Contains(c.Message, "required interface eth1 is not up") {
+		t.Errorf("Programmed message = %q, want the failed health check of eth1", c.Message)
+	}
+	r.waitStage(t, b, epochB, cometv1alpha1.ActivationStageApplied)
+	resume()
 	r.waitStage(t, b, epochB, cometv1alpha1.ActivationStageRecovered)
 	if b.target.CommitPending() {
 		t.Error("the second member's commit is still pending after its recovery")

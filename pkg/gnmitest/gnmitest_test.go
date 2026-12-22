@@ -182,6 +182,29 @@ func TestSetInvalidLastOperationLeavesTreeUnchanged(t *testing.T) {
 	}
 }
 
+// TestFailSets checks that every Set fails with the code, applying nothing,
+// until the fault is cleared.
+func TestFailSets(t *testing.T) {
+	f := start(t, Config{})
+	valid := &gpb.SetRequest{Update: []*gpb.Update{{Path: MustParsePath(descPath), Val: jsonVal(`"changed"`)}}}
+	f.target.FailSets(codes.Internal)
+	for range 2 {
+		_, err := f.client.Set(ctx(t), valid)
+		wantCode(t, err, codes.Internal)
+		wantTree(t, f, initialConfig)
+	}
+	f.target.FailSets(codes.OK)
+	if _, err := f.client.Set(ctx(t), valid); err != nil {
+		t.Fatal(err)
+	}
+	if got := getString(t, f, descPath); got != "changed" {
+		t.Fatalf("description = %q, want changed", got)
+	}
+	if n := len(f.target.SetRequests()); n != 3 {
+		t.Fatalf("recorded %d SetRequests, want 3", n)
+	}
+}
+
 // TestIdentityKeys checks that a key the path names without its module prefix
 // matches the prefixed identity in the value, and that another key does not.
 func TestIdentityKeys(t *testing.T) {

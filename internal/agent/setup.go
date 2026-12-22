@@ -170,6 +170,12 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 			return fmt.Errorf("add the applier: %w", err)
 		}
 		activation.applier = a
+		// Only an agent that applies can commit, so only it watches what it
+		// committed.
+		activation.committed = newCommittedWatches(activation.apply.clock, activation.apply.observed)
+		if err := mgr.Add(activation.committed); err != nil {
+			return fmt.Errorf("add the committed watches: %w", err)
+		}
 	}
 
 	return setupActivation(mgr, newActivationReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock, activation),
@@ -180,10 +186,19 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 // as for staging.
 func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.Source) error {
 	// A deployment and its journal have the element's name. The deployment's
-	// own status does not queue it.
-	err := ctrl.NewControllerManagedBy(mgr).
+	// own status queues it only for a change of Ready, and only when the agent
+	// watches committed epochs.
+	b := ctrl.NewControllerManagedBy(mgr)
+	changed := predicate.Predicate(predicate.GenerationChangedPredicate{})
+	if r.config.committed != nil {
+		b = b.WatchesRawSource(r.config.committed.source())
+		// Ready also follows a committed epoch's health, which can change and
+		// change back before the cache holds the first write.
+		changed = predicate.Or(changed, readyChanged())
+	}
+	err := b.
 		Named("configdeployment-activation").
-		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(changed)).
 		Watches(&cometv1alpha1.ActivationJournal{}, &handler.EnqueueRequestForObject{}).
 		Watches(&cometv1alpha1.ReleaseAuthorization{}, handler.EnqueueRequestsFromMapFunc(r.authorizedDeployments)).
 		Watches(&cometv1alpha1.NetworkElement{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(elementChanged())).

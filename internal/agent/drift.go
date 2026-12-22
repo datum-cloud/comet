@@ -175,19 +175,7 @@ func (r *activationReconciler) compareDrift(ctx context.Context, d *cometv1alpha
 		return wait, nil
 	}
 	next := &driftState{uid: d.UID, session: st.session, watch: watch, seen: seen, latest: latest.Epoch, committed: c.Epoch}
-	// A difference is drift only if someone else made it while the session
-	// was up.
-	var drift bool
-	switch {
-	case first:
-		// The session's comparison matched, so a difference came since.
-		drift = b.degraded == nil
-	case ended:
-		// A failed epoch and its recovery are the agent's own changes.
-		drift = latest.Stage == cometv1alpha1.ActivationStageCommitted
-	default:
-		drift = true
-	}
+	drift := othersChange(first, ended, b.degraded != nil, &latest)
 	if first && !drift {
 		// The element differed when the session was established, and still
 		// does unless a change arrives.
@@ -243,6 +231,25 @@ func (r *activationReconciler) compareDrift(ctx context.Context, d *cometv1alpha
 // anew, counts its changes from zero and saw none of the ones between.
 func (s *driftState) follows(uid types.UID, session *gnmi.Session, watch *configWatch) bool {
 	return s != nil && s.uid == uid && s.session == session && s.watch == watch
+}
+
+// othersChange reports whether a difference that a comparison finds is
+// drift: a change that someone else made while the session was up. first is
+// for the first comparison on a session or subscription, whose own comparison
+// differed or not, and ended for the first since the journal's latest epoch
+// ended.
+func othersChange(first, ended, differed bool, latest *cometv1alpha1.JournalEpoch) bool {
+	switch {
+	case first:
+		// If the session's comparison matched, a difference came since.
+		return !differed
+	case ended:
+		// A failed epoch and its recovery are the agent's own changes, unless
+		// the epoch was never sent: the agent then changed nothing.
+		return latest.Stage == cometv1alpha1.ActivationStageCommitted || latest.NotSent
+	default:
+		return true
+	}
 }
 
 // settleDrift records a comparison if the element's owned config did not

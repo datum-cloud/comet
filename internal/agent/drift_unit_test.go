@@ -323,6 +323,32 @@ func TestDriftFollows(t *testing.T) {
 	}
 }
 
+// TestOthersChange checks which differences are drift: not the one a session
+// starts with, and not what a failed epoch and its recovery leave, which the
+// agent sent itself.
+func TestOthersChange(t *testing.T) {
+	epoch := func(stage cometv1alpha1.ActivationStage, notSent bool) *cometv1alpha1.JournalEpoch {
+		return &cometv1alpha1.JournalEpoch{Epoch: 2, Stage: stage, NotSent: notSent}
+	}
+	for name, tc := range map[string]struct {
+		first, ended, differed bool
+		latest                 *cometv1alpha1.JournalEpoch
+		want                   bool
+	}{
+		"first on a session that matched":  {first: true, latest: epoch(cometv1alpha1.ActivationStageCommitted, false), want: true},
+		"first on a session that differed": {first: true, differed: true, latest: epoch(cometv1alpha1.ActivationStageCommitted, false)},
+		"after a commit":                   {ended: true, latest: epoch(cometv1alpha1.ActivationStageCommitted, false), want: true},
+		"after a recovery":                 {ended: true, latest: epoch(cometv1alpha1.ActivationStageRecovered, false)},
+		"after a Degraded epoch":           {ended: true, latest: epoch(cometv1alpha1.ActivationStageDegraded, false)},
+		"after an epoch never sent":        {ended: true, latest: epoch(cometv1alpha1.ActivationStageRecovered, true), want: true},
+		"a change on a session":            {differed: true, latest: epoch(cometv1alpha1.ActivationStageRecovered, false), want: true},
+	} {
+		if got := othersChange(tc.first, tc.ended, tc.differed, tc.latest); got != tc.want {
+			t.Errorf("%s: drift = %t, want %t", name, got, tc.want)
+		}
+	}
+}
+
 // TestDriftNote checks that the note of the event fits an event, whatever the
 // paths.
 func TestDriftNote(t *testing.T) {

@@ -306,6 +306,15 @@ func TestElementDiffErrors(t *testing.T) {
 			args:   []string{diffElement},
 			want:   "was replaced",
 		},
+		"no spec.serial and no --serial": {
+			change: func(f *diffFixture) { f.element.Spec.Serial = "" },
+			args:   []string{diffElement},
+			want:   "--serial",
+		},
+		"a --serial other than spec.serial": {
+			args: []string{diffElement, "--serial", "SN0002"},
+			want: `spec.serial "` + testSerial + `", but --serial names "SN0002"`,
+		},
 		"no element named":        {want: "accepts 1 arg(s), received 0"},
 		"a flag it does not have": {args: []string{diffElement, "--no-such-flag"}, want: "unknown flag"},
 	} {
@@ -323,6 +332,42 @@ func TestElementDiffErrors(t *testing.T) {
 			}
 			if got := f.target.Connections(); got != 0 {
 				t.Errorf("target connections = %d, want none", got)
+			}
+			wantNoSocketDir(t, parent)
+		})
+	}
+}
+
+// Diff compares an element that has no spec.serial once --serial names the
+// serial the target reports, and one that has a spec.serial with the same
+// --serial. A device that reports another serial than --serial names is
+// refused.
+func TestElementDiffSerial(t *testing.T) {
+	for name, tc := range map[string]struct {
+		specSerial string
+		serial     string
+		wantCode   int
+		wantErr    string
+	}{
+		"no spec.serial and a matching --serial": {"", testSerial, 0, ""},
+		"a spec.serial and the same --serial":    {testSerial, testSerial, 0, ""},
+		"no spec.serial and another --serial":    {"", "SN0002", 2, `reports serial "` + testSerial + `", want serial "SN0002"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDiffFixture(t)
+			parent := socketParent(t)
+			noKubeconfig(t)
+			f.element.Spec.Serial = tc.specSerial
+
+			code, stdout, stderr := f.run(t, diffElement, "--serial", tc.serial)
+			if code != tc.wantCode || stdout != "" {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want %d and no output", code, stdout, stderr, tc.wantCode)
+			}
+			if tc.wantErr == "" && stderr != "" || !strings.Contains(stderr, tc.wantErr) {
+				t.Errorf("stderr = %q, want %q", stderr, tc.wantErr)
+			}
+			if tc.wantCode == 0 && len(f.target.GetRequests()) == 0 {
+				t.Error("the target received no Get, want the element's config read")
 			}
 			wantNoSocketDir(t, parent)
 		})
@@ -359,7 +404,7 @@ func TestElementDiffSerialFlag(t *testing.T) {
 			if got.Serial != tc.want || got.Element != diffElement || got.Namespace != diffNamespace {
 				t.Errorf("target = serial %q, element %s/%s, want serial %q and element %s/%s", got.Serial, got.Namespace, got.Element, tc.want, diffNamespace, diffElement)
 			}
-			if got.offCluster() && tc.want == "" {
+			if got.offCluster() {
 				t.Error("the target reaches the element by flags, want by name")
 			}
 		})

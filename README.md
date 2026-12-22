@@ -62,9 +62,9 @@ gh attestation verify comet-ssh_<version>_linux_amd64.tar.gz --repo datum-cloud/
 
 ## comet CLI
 
-`comet` prints its version with `--version`. It has one command so far,
-`comet element export`; the [design](docs/design.md) describes the import, diff
-and drift commands it will have. If you run `comet exec` or `comet config`, it
+`comet` prints its version with `--version`. Its commands so far are
+`comet element export` and `comet element import`; the
+[design](docs/design.md) describes the diff and drift commands it will have. If you run `comet exec` or `comet config`, it
 exits with status 1 and an error naming the `comet-ssh` command to use instead.
 
 `comet element` commands read the cluster that your kubeconfig names
@@ -101,6 +101,45 @@ file is written with mode 0600 through a temporary file and a rename, so an
 interrupted export leaves the earlier file as it was. When no element
 qualifies, the command fails and writes nothing, so the last exported file
 stays usable.
+
+### Importing an element's config
+
+`comet element import <element>` reads the config an element holds under its
+`Platform`'s owned paths over gNMI and writes it as typed objects in YAML,
+ready to commit to the deployment repo:
+
+```sh
+comet element import leaf-1 --namespace network --output-dir network/leaf-1
+```
+
+The [enrollment guide](docs/enrollment.md) puts the command in context: the
+steps Baseline, import, Shadow and the first `NoChange` release, and importing
+again to keep a hands-on change.
+
+The command needs the [config file](#config-file) and runs the platform's
+[provider on your machine](#providers-on-a-workstation). It writes what the
+provider returns and filters nothing:
+
+- One object for each definition, whether or not anything refers to it, and
+  one `Interface` for each port whose config differs from the unused-port
+  config.
+- Each object has the element's namespace, the label
+  `comet.datumapis.com/managed-by: deployment-repo` and no status.
+- Objects are ordered by kind and then name, so two imports of the same config
+  write the same bytes.
+
+With `--output-dir`/`-o` each object goes to `<kind in lower case>-<name>.yaml`
+in that directory, through a temporary file and a rename. A file of the same
+name is replaced and every other file stays as it is. Without the flag the
+objects are one multi-document stream on standard output.
+
+If the provider cannot represent a leaf, the command prints each refused
+leaf's path and reason on standard error, sorted by path, and exits with
+status 1. It then creates no file and prints nothing on standard output.
+
+`--address` and `--platform-file` reach an element that is not in the cluster
+(with `--port` and `--tls-server-name` as needed). `--namespace` is then
+required.
 
 ### Config file
 

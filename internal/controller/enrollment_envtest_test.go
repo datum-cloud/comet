@@ -510,7 +510,7 @@ func testUnresolvedCandidate(t *testing.T, f *fixture) {
 		t.Errorf("candidate = %s while the intent does not resolve, want none", candidateName(d))
 	}
 
-	f.peerGroup(t)
+	f.peerGroup(t, nil)
 	f.waitIntent(t, cometv1alpha1.ReasonResolved)
 	d := f.waitDeployment(t, "a candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != "" })
 	if candidateName(d) == first.Name {

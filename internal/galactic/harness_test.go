@@ -81,7 +81,7 @@ func galacticCRDFiles(t *testing.T) []string {
 	t.Helper()
 	dir := galacticCRDs(t)
 	var files []string
-	for _, plural := range []string{"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles"} {
+	for _, plural := range []string{"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles", "bgppolicies", "bgppeers"} {
 		files = append(files, filepath.Join(dir, "galactic.datumapis.com_"+plural+".yaml"))
 	}
 

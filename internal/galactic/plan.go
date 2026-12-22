@@ -44,6 +44,8 @@ type namespaceInput struct {
 	routers    map[string]*galacticv1alpha1.BGPRouter
 	endpoints  []galacticv1alpha1.FabricEndpoint
 	profiles   map[string]*galacticv1alpha1.BGPPeerProfile
+	policies   map[string]bool
+	peers      []galacticv1alpha1.BGPPeer
 }
 
 // A session is the element side of one session between a member router and
@@ -56,30 +58,30 @@ type session struct {
 	group        *cometv1alpha1.BGPPeerGroup
 }
 
-// A missingProfile is a peer profile that a relationship names and the
-// namespace does not hold. The relationship generates nothing until it does.
-type missingProfile struct {
-	topology     *galacticv1alpha1.FabricTopology
-	relationship string
-	profile      string
-}
-
-// An invalidTopology is a topology with a selector that does not parse.
-type invalidTopology struct {
+// A planEvent is something to tell the operator about a topology that the
+// plan could not use, or only in part.
+type planEvent struct {
 	topology *galacticv1alpha1.FabricTopology
-	err      error
+	reason   string
+	note     string
 }
 
 // plan is what the topologies of one namespace want written.
 type plan struct {
-	sessions        []*session
-	missingProfiles []missingProfile
-	invalid         []invalidTopology
+	sessions []*session
+	events   []planEvent
 }
 
 // planNamespace computes the sessions of every topology in the namespace, in
 // order of topology name, then relationship order: mesh, then reflection,
 // each in the order the topology lists them.
+//
+// A topology that Galactic holds yields nothing, whatever the reason: a
+// selector that does not parse, a peer profile or policy that a relationship
+// names and the namespace lacks, or a router that would hold more sessions
+// than maxSessionsPerRouter allows. Galactic then leaves the node side as it
+// was, and an element side generated meanwhile would name policies and
+// profiles that the node side does not have yet.
 //
 // A session pairs an endpoint record that carries ElementAnnotation with the
 // record of a member router on the same transport. Galactic's generator writes
@@ -102,7 +104,10 @@ func planNamespace(in *namespaceInput) plan {
 	for _, topology := range topologies {
 		g := &generator{topology: topology, in: in, states: states, out: &out}
 		if err := g.run(); err != nil {
-			out.invalid = append(out.invalid, invalidTopology{topology: topology, err: err})
+			out.events = append(out.events, planEvent{
+				topology: topology, reason: ReasonInvalidTopology,
+				note: fmt.Sprintf("The topology generates no BGPNeighbor, because %v", err),
+			})
 		}
 	}
 
@@ -116,7 +121,6 @@ type generator struct {
 	out      *plan
 
 	members map[string]*galacticv1alpha1.BGPRouter
-	missing map[missingProfile]bool
 }
 
 func (g *generator) run() error {
@@ -125,7 +129,9 @@ func (g *generator) run() error {
 		return fmt.Errorf("spec.members: %w", err)
 	}
 	g.members = members
-	g.missing = map[missingProfile]bool{}
+	if held, err := g.held(); err != nil || held {
+		return err
+	}
 	spec := &g.topology.Spec
 	for i := range spec.Mesh {
 		if err := g.mesh(&spec.Mesh[i]); err != nil {
@@ -271,14 +277,8 @@ func (g *generator) pair(
 	}
 	var profile *galacticv1alpha1.BGPPeerProfile
 	if ref := settings.PeerProfileRef; ref != nil {
-		profile = g.in.profiles[ref.Name]
-		if profile == nil {
-			m := missingProfile{topology: g.topology, relationship: relationship, profile: ref.Name}
-			if !g.missing[m] {
-				g.missing[m] = true
-				g.out.missingProfiles = append(g.out.missingProfiles, m)
-			}
-
+		// held has checked that the profile exists.
+		if profile = g.in.profiles[ref.Name]; profile == nil {
 			return
 		}
 	}

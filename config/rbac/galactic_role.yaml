@@ -26,6 +26,8 @@ rules:
   - galactic.datumapis.com
   resources:
   - bgppeerprofiles
+  - bgppeers
+  - bgppolicies
   - bgprouters
   - fabricendpoints
   - fabrictopologies

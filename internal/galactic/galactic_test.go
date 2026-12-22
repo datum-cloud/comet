@@ -426,6 +426,119 @@ func TestMissingPeerProfile(t *testing.T) {
 	})
 }
 
+// Galactic holds a topology that names a policy the namespace lacks, and
+// writes none of its peers, so comet-galactic writes no element side either
+// until the policy exists.
+func TestMissingPolicy(t *testing.T) {
+	for _, direction := range []string{"import", "export"} {
+		t.Run(direction, func(t *testing.T) {
+			h := start(t)
+			meshFabric(h)
+			setting := galacticv1alpha1.BGPPeerFamilySettings{AFI: galacticv1alpha1.AFIIPv4, SAFI: galacticv1alpha1.SAFIUnicast}
+			ref := &galacticv1alpha1.LocalObjectRef{Name: "fabric-policy"}
+			if direction == "import" {
+				setting.ImportPolicyRef = ref
+			} else {
+				setting.ExportPolicyRef = ref
+			}
+			meshTopology(h, galacticv1alpha1.FabricSessionSettings{
+				FamilySettings: []galacticv1alpha1.BGPPeerFamilySettings{setting},
+			}, "")
+			h.waitEvent(ReasonPolicyNotFound, "FabricTopology", "topology", `"fabric-policy"`)
+			consistently(t, func() error {
+				got, err := h.neighbors()
+				if err == nil && len(got) != 0 {
+					err = fmt.Errorf("neighbors %v, want none", keys(got))
+				}
+
+				return err
+			})
+
+			h.create(&galacticv1alpha1.BGPPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "fabric-policy", Namespace: fabricNS},
+				Spec: galacticv1alpha1.BGPPolicySpec{Terms: []galacticv1alpha1.BGPPolicyTerm{{
+					Sequence: 1, Action: galacticv1alpha1.BGPPolicyActionPermit,
+					Match: galacticv1alpha1.BGPPolicyMatch{Any: true},
+				}}},
+			})
+			h.waitNeighbors(member1, member2)
+		})
+	}
+}
+
+// Galactic holds a topology that would give a router more sessions than
+// maxSessionsPerRouter, counting the peers it generated earlier and no longer
+// wants, and so does comet-galactic.
+func TestTooManySessions(t *testing.T) {
+	t.Run("sessions of the relationships", func(t *testing.T) {
+		h := start(t)
+		meshFabric(h)
+		// Each member peers with the other member and with the element.
+		topology := h.topology(func(s *galacticv1alpha1.FabricTopologySpec) {
+			s.MaxSessionsPerRouter = 1
+			s.Mesh = []galacticv1alpha1.FabricMeshRelationship{{
+				Name: "mesh", Transports: []string{transport}, Families: ipv4Only(), EndpointSelector: fabricSelector(),
+			}}
+		})
+		h.waitEvent(ReasonTooManySessions, "FabricTopology", "topology", "m1", "m2")
+		consistently(t, func() error {
+			got, err := h.neighbors()
+			if err == nil && len(got) != 0 {
+				err = fmt.Errorf("neighbors %v, want none", keys(got))
+			}
+
+			return err
+		})
+
+		eventually(t, func() error {
+			if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(topology), topology); err != nil {
+				return err
+			}
+			topology.Spec.MaxSessionsPerRouter = 2
+
+			return h.c.Update(t.Context(), topology)
+		})
+		h.waitNeighbors(member1, member2)
+	})
+
+	t.Run("retained peers", func(t *testing.T) {
+		h := start(t)
+		h.router("m1", member1, "", fabricLabels)
+		h.element("", fabricLabels)
+		topology := h.topology(func(s *galacticv1alpha1.FabricTopologySpec) {
+			s.Members.Routers = []galacticv1alpha1.LocalObjectRef{{Name: "m1"}}
+			s.MaxSessionsPerRouter = 2
+			s.Mesh = []galacticv1alpha1.FabricMeshRelationship{{
+				Name: "mesh", Transports: []string{transport}, Families: ipv4Only(), EndpointSelector: fabricSelector(),
+			}}
+		})
+		// One session toward the element is within the limit.
+		h.waitNeighbors(member1)
+
+		// Two peers the topology generated before, which no relationship
+		// wants now, make three.
+		for _, address := range []string{"203.0.113.9", "203.0.113.10"} {
+			h.create(&galacticv1alpha1.BGPPeer{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "retained-" + address, Namespace: fabricNS,
+					Labels: map[string]string{
+						galacticv1alpha1.LabelManagedBy:      galacticv1alpha1.ManagedByFabricTopology,
+						galacticv1alpha1.LabelFabricTopology: topology.Name,
+					},
+					Annotations: map[string]string{galacticv1alpha1.AnnotationFabricTopologyUID: string(topology.UID)},
+				},
+				Spec: galacticv1alpha1.BGPPeerSpec{
+					RouterTarget:    galacticv1alpha1.RouterTarget{RouterRef: &galacticv1alpha1.RouterRef{Name: "m1"}},
+					PeerASN:         65001,
+					Address:         address,
+					AddressFamilies: []galacticv1alpha1.AddressFamily{{AFI: galacticv1alpha1.AFIIPv4, SAFI: galacticv1alpha1.SAFIUnicast}},
+				},
+			})
+		}
+		h.waitEvent(ReasonTooManySessions, "FabricTopology", "topology", "m1")
+	})
+}
+
 // Acceptance, ownership: a neighbor of the same name that the deployment repo
 // owns is left unchanged and reported with an event.
 func TestOwnership(t *testing.T) {
@@ -534,7 +647,7 @@ func TestAccess(t *testing.T) {
 	}
 	// What it reads, it reads in every namespace.
 	for group, resources := range map[string][]string{
-		"galactic.datumapis.com": {"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles"},
+		"galactic.datumapis.com": {"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles", "bgppolicies", "bgppeers"},
 		"comet.datumapis.com":    {"networkelements", "bgpneighbors", "bgppeergroups"},
 	} {
 		for _, resource := range resources {

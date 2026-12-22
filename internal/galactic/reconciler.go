@@ -37,7 +37,7 @@ import (
 // with events about any object, so it also creates events in the namespaces of
 // Galactic's topologies.
 //
-// +kubebuilder:rbac:groups=galactic.datumapis.com,resources=fabrictopologies;fabricendpoints;bgprouters;bgppeerprofiles,verbs=get;list;watch
+// +kubebuilder:rbac:groups=galactic.datumapis.com,resources=fabrictopologies;fabricendpoints;bgprouters;bgppeerprofiles;bgppolicies;bgppeers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=networkelements;bgpneighbors;bgppeergroups,verbs=get;list;watch
 // +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors;bgppeergroups,verbs=create;update
 // +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors/status,verbs=patch
@@ -55,8 +55,17 @@ const (
 	ReasonElementNotFound = "ElementNotFound"
 
 	// ReasonPeerProfileNotFound is the event reason for a relationship that
-	// names a BGPPeerProfile the namespace does not hold.
+	// names a BGPPeerProfile the namespace does not hold. Like the next two
+	// reasons, it means Galactic holds the topology, and so does comet-galactic.
 	ReasonPeerProfileNotFound = "PeerProfileNotFound"
+
+	// ReasonPolicyNotFound is the event reason for a relationship that names a
+	// BGPPolicy the namespace does not hold.
+	ReasonPolicyNotFound = "PolicyNotFound"
+
+	// ReasonTooManySessions is the event reason for a topology that would give
+	// a router more sessions than its maxSessionsPerRouter.
+	ReasonTooManySessions = "TooManySessions"
 
 	// ReasonNotOwned is the event reason for an object that the module would
 	// write, and another writer owns.
@@ -131,6 +140,8 @@ func (r *reconciler) setup(mgr ctrl.Manager) error {
 		Watches(&galacticv1alpha1.FabricEndpoint{}, all, spec).
 		Watches(&galacticv1alpha1.BGPRouter{}, all, spec).
 		Watches(&galacticv1alpha1.BGPPeerProfile{}, all, spec).
+		Watches(&galacticv1alpha1.BGPPolicy{}, all, spec).
+		Watches(&galacticv1alpha1.BGPPeer{}, all, spec).
 		Watches(&cometv1alpha1.NetworkElement{}, all, spec).
 		Watches(&cometv1alpha1.BGPNeighbor{}, all, spec).
 		Watches(&cometv1alpha1.BGPPeerGroup{}, all, spec).
@@ -199,6 +210,7 @@ func (r *reconciler) read(ctx context.Context) (map[string]*namespaceInput, erro
 			in[t.Namespace] = &namespaceInput{
 				routers:  map[string]*galacticv1alpha1.BGPRouter{},
 				profiles: map[string]*galacticv1alpha1.BGPPeerProfile{},
+				policies: map[string]bool{},
 			}
 		}
 		in[t.Namespace].topologies = append(in[t.Namespace].topologies, t)
@@ -235,19 +247,32 @@ func (r *reconciler) read(ctx context.Context) (map[string]*namespaceInput, erro
 		}
 	}
 
+	var policies galacticv1alpha1.BGPPolicyList
+	if err := r.client.List(ctx, &policies); err != nil {
+		return nil, fmt.Errorf("list policies: %w", err)
+	}
+	for i := range policies.Items {
+		if n := in[policies.Items[i].Namespace]; n != nil {
+			n.policies[policies.Items[i].Name] = true
+		}
+	}
+	var peers galacticv1alpha1.BGPPeerList
+	if err := r.client.List(ctx, &peers); err != nil {
+		return nil, fmt.Errorf("list peers: %w", err)
+	}
+	for i := range peers.Items {
+		if n := in[peers.Items[i].Namespace]; n != nil {
+			n.peers = append(n.peers, peers.Items[i])
+		}
+	}
+
 	return in, nil
 }
 
 // report emits the events about what a plan could not generate.
 func (r *reconciler) report(p *plan) {
-	for _, m := range p.missingProfiles {
-		r.events.Eventf(m.topology, nil, corev1.EventTypeWarning, ReasonPeerProfileNotFound, action,
-			"BGPPeerProfile %q, which %s names, does not exist in namespace %q, so it generates no BGPNeighbor until the profile exists",
-			m.profile, m.relationship, m.topology.Namespace)
-	}
-	for _, i := range p.invalid {
-		r.events.Eventf(i.topology, nil, corev1.EventTypeWarning, ReasonInvalidTopology, action,
-			"The topology generates no BGPNeighbor, because %v", i.err)
+	for _, e := range p.events {
+		r.events.Eventf(e.topology, nil, corev1.EventTypeWarning, e.reason, action, "%s", e.note)
 	}
 }
 

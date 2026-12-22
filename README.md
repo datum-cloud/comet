@@ -64,8 +64,9 @@ gh attestation verify comet-ssh_<version>_linux_amd64.tar.gz --repo datum-cloud/
 
 `comet` prints its version with `--version`. Its commands so far are
 `comet element export` and `comet element import`; the
-[design](docs/design.md) describes the diff and drift commands it will have. If you run `comet exec` or `comet config`, it
-exits with status 1 and an error naming the `comet-ssh` command to use instead.
+[design](docs/design.md) describes the diff and drift commands it will have.
+If you run `comet exec` or `comet config`, it exits with status 1 and an error
+naming the `comet-ssh` command to use instead.
 
 `comet element` commands read the cluster that your kubeconfig names
 (`$KUBECONFIG`, then `~/.kube/config`). `--context` chooses a context other

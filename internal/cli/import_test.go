@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -233,7 +234,7 @@ func (p *peerGroupProvider) Import(_ context.Context, in *providerv1alpha1.Impor
 
 	return &providerv1alpha1.ImportResponse{Resources: []*providerv1alpha1.Resource{{
 		ApiVersion: version, Kind: "BGPPeerGroup", Name: "spare-peers",
-		Json: fmt.Appendf(nil, `{"apiVersion":%q,"kind":"BGPPeerGroup","metadata":{"name":"spare-peers"},"spec":{"networkElementRef":{"name":%q},"peerASN":64501},"status":{"conditions":[]}}`, version, importElement),
+		Json: fmt.Appendf(nil, `{"apiVersion":%q,"kind":"BGPPeerGroup","metadata":{"name":"spare-peers"},"spec":{"networkElementRef":{"name":%q},"peerASN":4200000000},"status":{"conditions":[]}}`, version, importElement),
 	}}}, nil
 }
 
@@ -285,8 +286,9 @@ func TestImportWritesUnreferencedPeerGroup(t *testing.T) {
 	if obj.GetKind() != "BGPPeerGroup" || obj.GetName() != "spare-peers" {
 		t.Errorf("object = %s %s, want BGPPeerGroup spare-peers", obj.GetKind(), obj.GetName())
 	}
-	if asn, _, _ := unstructured.NestedInt64(obj.Object, "spec", "peerASN"); asn != 64501 {
-		t.Errorf("spec.peerASN = %d, want 64501", asn)
+	// A four-byte AS number stays an integer.
+	if !strings.Contains(files[file], "peerASN: 4200000000\n") {
+		t.Errorf("%s does not hold peerASN: 4200000000:\n%s", file, files[file])
 	}
 }
 
@@ -432,6 +434,61 @@ func TestElementImportByFlagsNeedsNamespace(t *testing.T) {
 	}
 }
 
+// An element whose ports are all at the unused-port config, with no
+// definition, imports to no object. The command says so and writes nothing.
+func TestElementImportNothingToWrite(t *testing.T) {
+	f := newImportFixture(t, `{"interfaces": {"interface": [`+importUnusedPort+`]}}`)
+	dir := filepath.Join(t.TempDir(), "not-created")
+	for mode, extra := range map[string][]string{"directory": {"--output-dir", dir}, "standard output": nil} {
+		stdout, stderr, code := f.run(t, extra...)
+		if code != 0 || stdout != "" || !strings.Contains(stderr, "nothing written") || !strings.Contains(stderr, importElement) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 0 and a note that names the element", mode, code, stdout, stderr)
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the output directory was created (stat: %v)", err)
+	}
+}
+
+// Of the metadata a provider returns, only labels and annotations are kept.
+func TestImportedObjectMetadata(t *testing.T) {
+	obj, err := importedObject(&providerv1alpha1.Resource{
+		ApiVersion: cometv1alpha1.GroupVersion.String(), Kind: "Interface", Name: "leaf-1-eth1",
+		Json: []byte(`{"apiVersion":"other/v1","kind":"Other","metadata":{"name":"other","namespace":"elsewhere","uid":"1234","resourceVersion":"7",
+			"ownerReferences":[{"name":"owner"}],"labels":{"role":"uplink","comet.datumapis.com/managed-by":"comet-agent"},"annotations":{"note":"kept"}},
+			"spec":{"name":"eth1"},"status":{"conditions":[]}}`),
+	}, importNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"apiVersion": cometv1alpha1.GroupVersion.String(),
+		"kind":       "Interface",
+		"metadata": map[string]any{
+			"name": "leaf-1-eth1", "namespace": importNamespace,
+			"labels":      map[string]any{"role": "uplink", cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByDeploymentRepo},
+			"annotations": map[string]any{"note": "kept"},
+		},
+		"spec": map[string]any{"name": "eth1"},
+	}
+	if !reflect.DeepEqual(obj.Object, want) {
+		t.Errorf("object = %v\nwant     %v", obj.Object, want)
+	}
+}
+
+// A name too long for a file is refused before any file is written.
+func TestEmitImportRefusesLongName(t *testing.T) {
+	short := &unstructured.Unstructured{Object: map[string]any{"kind": "Interface", "metadata": map[string]any{"name": "a"}}}
+	long := &unstructured.Unstructured{Object: map[string]any{"kind": "Interface", "metadata": map[string]any{"name": strings.Repeat("b", 240)}}}
+	dir := t.TempDir()
+	if err := emitImport([]*unstructured.Unstructured{short, long}, dir, nil); err == nil {
+		t.Error("emitImport wrote an object whose file name is too long")
+	}
+	if got := readDir(t, dir); len(got) != 0 {
+		t.Errorf("the directory holds %v, want nothing", slices.Sorted(maps.Keys(got)))
+	}
+}
+
 func TestImportedObjectRefuses(t *testing.T) {
 	version := cometv1alpha1.GroupVersion.String()
 	for name, res := range map[string]*providerv1alpha1.Resource{
@@ -450,7 +507,7 @@ func TestImportedObjectRefuses(t *testing.T) {
 }
 
 func TestEscapeControls(t *testing.T) {
-	if got, want := escapeControls("/a[name=x\x1b[2K\n]/b"), `/a[name=x\u001b[2K\u000a]/b`; got != want {
+	if got, want := escapeControls("/a[name=x\x1b[2K\n\u202e]/b"), `/a[name=x\u001b[2K\u000a\u202e]/b`; got != want {
 		t.Errorf("escapeControls = %q, want %q", got, want)
 	}
 }

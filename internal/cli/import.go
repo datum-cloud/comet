@@ -130,7 +130,9 @@ func Import(ctx context.Context, src ImportSource) (*ImportResult, error) {
 		result.Refusals = append(result.Refusals, ImportRefusal{Path: path, Reason: r.GetReason()})
 	}
 	if len(result.Refusals) > 0 {
-		slices.SortStableFunc(result.Refusals, func(a, b ImportRefusal) int { return strings.Compare(a.Path, b.Path) })
+		slices.SortFunc(result.Refusals, func(a, b ImportRefusal) int {
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Reason, b.Reason))
+		})
 
 		return result, nil
 	}
@@ -206,20 +208,33 @@ func importedObject(res *providerv1alpha1.Resource, namespace string) (*unstruct
 	if obj.Object == nil {
 		return nil, fmt.Errorf("the provider returned %s with no content", what)
 	}
-	obj.SetAPIVersion(res.GetApiVersion())
-	obj.SetKind(res.GetKind())
-	obj.SetName(res.GetName())
-	obj.SetNamespace(namespace)
-	labels := obj.GetLabels()
+	// Of the provider's metadata only labels and annotations are kept: a
+	// UID, a resource version or an owner reference has no place in a file
+	// for the deployment repo.
+	labels, annotations := obj.GetLabels(), obj.GetAnnotations()
 	if labels == nil {
 		labels = map[string]string{}
 	}
 	labels[cometv1alpha1.ManagedByLabel] = cometv1alpha1.ManagedByDeploymentRepo
-	obj.SetLabels(labels)
+	delete(obj.Object, "metadata")
 	delete(obj.Object, "status")
+	obj.SetAPIVersion(res.GetApiVersion())
+	obj.SetKind(res.GetKind())
+	obj.SetName(res.GetName())
+	obj.SetNamespace(namespace)
+	obj.SetLabels(labels)
+	if len(annotations) > 0 {
+		obj.SetAnnotations(annotations)
+	}
 
 	return obj, nil
 }
+
+// maxImportFileName is the longest file name writeFile can write: a file name
+// holds 255 bytes on the file systems comet runs on, and the temporary file
+// beside it has up to 16 bytes more. A longer name is refused before any file
+// is written, not after some were.
+const maxImportFileName = 255 - 16
 
 // importedFile is one object as YAML and the name of its file.
 type importedFile struct {
@@ -239,6 +254,9 @@ func importedFiles(objects []*unstructured.Unstructured) ([]importedFile, error)
 		}
 		name := strings.ToLower(obj.GetKind()) + "-" + obj.GetName() + ".yaml"
 		id := obj.GetAPIVersion() + " " + obj.GetKind() + " " + obj.GetName()
+		if len(name) > maxImportFileName {
+			return nil, fmt.Errorf("the file name of %s is %d bytes long, and at most %d can be written", id, len(name), maxImportFileName)
+		}
 		if other, ok := names[name]; ok {
 			return nil, fmt.Errorf("%s and %s would both be written to %s", other, id, name)
 		}
@@ -263,7 +281,8 @@ func importStream(files []importedFile) []byte {
 // emitImport writes the objects as one file each into dir, which it creates
 // if needed, or as one stream on stdout when dir is empty. Every object is
 // encoded before anything is written. A file of the same name is replaced;
-// any other file stays as it is.
+// any other file stays as it is. Each file is replaced whole, but a write that
+// fails part way leaves the files before it new and the rest as they were.
 func emitImport(objects []*unstructured.Unstructured, dir string, stdout io.Writer) error {
 	files, err := importedFiles(objects)
 	if err != nil {
@@ -286,16 +305,22 @@ func emitImport(objects []*unstructured.Unstructured, dir string, stdout io.Writ
 	return nil
 }
 
-// escapeControls replaces each control character in s, which can be text
-// that an element sent, so it cannot move the cursor or hide a line of the
-// operator's terminal.
+// unprintable reports whether r is a control character, a format character
+// such as a bidirectional override, or a line or paragraph separator.
+func unprintable(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+// escapeControls replaces each control and format character in s, which can
+// be text that an element sent, so it cannot move the cursor, reorder or hide
+// a line of the operator's terminal.
 func escapeControls(s string) string {
-	if strings.IndexFunc(s, unicode.IsControl) < 0 {
+	if strings.IndexFunc(s, unprintable) < 0 {
 		return s
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if unprintable(r) {
 			_, _ = fmt.Fprintf(&b, "\\u%04x", r)
 
 			continue
@@ -373,6 +398,14 @@ bytes.`,
 				}
 
 				return fmt.Errorf("the provider of platform %s cannot represent %d of the leaves that element %s holds; nothing written", conn.Platform.Name, n, target.Element)
+			}
+
+			if len(result.Objects) == 0 {
+				// Not an error: an element can hold only unused ports. But
+				// owned paths that name nothing the element has look the same.
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "element %s holds no config to import under the owned paths of platform %s; nothing written\n", target.Element, conn.Platform.Name)
+
+				return nil
 			}
 
 			return emitImport(result.Objects, outputDir, cmd.OutOrStdout())

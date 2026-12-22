@@ -98,7 +98,7 @@ Error: the provider of platform router-os cannot represent 1 of the leaves that 
 ```
 
 It then writes nothing for the element: no file, and nothing on standard
-output. Objects without those leaves would remove them from the element on the
+output. Files already in the directory stay as they were. Objects without those leaves would remove them from the element on the
 first release.
 
 To go on, do one of these and import again:
@@ -163,11 +163,17 @@ incident, keeps the change by importing again:
 1. Set `paused: true` on the element's `Enrollment` and wait for Flux to apply
    it. Wait for any epoch in flight to commit or roll back.
 2. Make the change on the element.
-3. Run `comet element import` into the element's directory in the deployment
-   repo, as in [step 2](#2-import). The diff of the repo is the hands-on
-   change as intent.
-4. Have that change reviewed and released.
-5. Remove `paused` from the `Enrollment`.
+3. Delete the element's imported object files from its directory in the
+   deployment repo, then run `comet element import` into that directory, as
+   in [step 2](#2-import). The import never deletes a file, so without this a
+   definition you removed by hand would stay in the repo. The diff of the
+   repo is now the hands-on change as intent.
+4. Have that change reviewed and merged. The intent in the repo now matches
+   the element.
+5. Remove `paused` from the `Enrollment` and wait for Flux to apply it. A
+   release refuses a paused element, so this comes before the release. The
+   agent stages the new candidate, which is `NoChange`.
+6. Authorize the release of the change.
 
 Without the import, the next release replaces the owned subtrees with the
 intent in the repo, and the hands-on change is gone.

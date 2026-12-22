@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -523,6 +524,42 @@ func TestOutOfBandChangeReachesSubscriberOnce(t *testing.T) {
 	}
 	if n := len(f.target.SetRequests()); n != 0 {
 		t.Fatalf("out-of-band changes recorded %d SetRequests, want 0", n)
+	}
+}
+
+// TestReportedStateOutlivesSet replaces the node above a reported state leaf.
+// The leaf stays, as operational state does on an element, until the report
+// stops.
+func TestReportedStateOutlivesSet(t *testing.T) {
+	const statePath = "/interfaces/interface[name=port1]/state/oper-status"
+	f := start(t, Config{})
+	f.target.ReportState(statePath, "UP")
+	ch := subscribe(t, f, statePath)
+	if got := nextValue(t, ch); got != "UP" {
+		t.Fatalf("initial oper-status = %v, want UP", got)
+	}
+	wantSync(t, ch)
+
+	if _, err := f.client.Set(ctx(t), &gpb.SetRequest{Replace: []*gpb.Update{{
+		Path: MustParsePath("/interfaces/interface[name=port1]"),
+		Val:  jsonVal(`{"name":"port1","config":{"name":"port1","mtu":9000}}`),
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := getString(t, f, statePath); got != "UP" {
+		t.Fatalf("oper-status after the Set = %q, want UP", got)
+	}
+	if strings.Contains(string(f.target.TreeJSON()), "oper-status") {
+		t.Fatalf("tree = %s, want no reported state in it", f.target.TreeJSON())
+	}
+
+	f.target.ReportState(statePath, "DOWN")
+	if got := nextValue(t, ch); got != "DOWN" {
+		t.Fatalf("oper-status = %v, want DOWN", got)
+	}
+	f.target.ReportState(statePath, "")
+	if r := next(t, ch); len(r.GetUpdate().GetDelete()) != 1 {
+		t.Fatalf("response = %v, want one delete", r)
 	}
 }
 

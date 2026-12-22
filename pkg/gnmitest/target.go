@@ -87,6 +87,7 @@ type Target struct {
 	mu         sync.Mutex
 	tree       map[string]any
 	serial     string
+	state      map[string]string
 	sets       []*gpb.SetRequest
 	gets       []*gpb.GetRequest
 	refuseLast bool
@@ -357,6 +358,27 @@ func (t *Target) ReportSerial(serial string) {
 	t.changeLocked(func() { t.serial = serial })
 }
 
+// ReportState makes the target report value, a string, at the leaf at path,
+// on top of its config tree, as an element reports operational state that a
+// Set does not replace. A Set, ChangeOutOfBand and a commit-confirmed
+// rollback leave the leaf as it is. An empty value stops the report.
+// Subscribers see the change.
+func (t *Target) ReportState(path, value string) {
+	MustParsePath(path)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.changeLocked(func() {
+		if t.state == nil {
+			t.state = map[string]string{}
+		}
+		if value == "" {
+			delete(t.state, path)
+		} else {
+			t.state[path] = value
+		}
+	})
+}
+
 // ChangeOutOfBand applies req's operations as a change made on the element by
 // something other than a gNMI client: it is not recorded in SetRequests,
 // ignores faults and pending commits, and is applied all or nothing.
@@ -420,6 +442,9 @@ func (t *Target) viewLocked() map[string]any {
 	v = overlay(v, chassis+"serial-no", serial)
 	v = overlay(v, chassis+"model-name", t.cfg.Model)
 	v = overlay(v, "/system/state/software-version", t.cfg.SoftwareVersion)
+	for _, path := range slices.Sorted(maps.Keys(t.state)) {
+		v = overlay(v, path, t.state[path])
+	}
 	return v
 }
 

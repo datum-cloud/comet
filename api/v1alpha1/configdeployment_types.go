@@ -204,6 +204,8 @@ type ConfigDeployment struct {
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || self.activationEpoch == oldSelf.activationEpoch + 1",message="activationEpoch rises by one per promotion"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.activeRevisionRef) ? (has(oldSelf.activeRevisionRef) && self.activeRevisionRef == oldSelf.activeRevisionRef && self.activationDependencyDigest == oldSelf.activationDependencyDigest && self.renderedDigest == oldSelf.renderedDigest) : !has(oldSelf.activeRevisionRef))",message="the active revision and its digests change only with a new epoch"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.authorizationRef) ? (has(oldSelf.authorizationRef) && self.authorizationRef == oldSelf.authorizationRef) : !has(oldSelf.authorizationRef))",message="authorizationRef changes only with a new epoch"
+// +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.releaseSequence) ? (has(oldSelf.releaseSequence) && self.releaseSequence == oldSelf.releaseSequence) : !has(oldSelf.releaseSequence))",message="releaseSequence changes only with a new epoch"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.releaseSequence) || (has(self.releaseSequence) && self.releaseSequence >= oldSelf.releaseSequence)",message="releaseSequence never falls"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.activation) ? (has(oldSelf.activation) && self.activation == oldSelf.activation) : !has(oldSelf.activation))",message="activation changes only with a new epoch"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch != oldSelf.activationEpoch || (has(self.recovery) ? (has(oldSelf.recovery) && self.recovery == oldSelf.recovery) : !has(oldSelf.recovery))",message="recovery changes only with a new epoch"
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || (oldSelf.source == 'Managed' && self.source == 'Managed' && !(has(self.paused) && self.paused) && !(has(oldSelf.paused) && oldSelf.paused))",message="a promotion needs a deployment already on the Managed source, and not paused before or after the write"
@@ -288,6 +290,16 @@ type ConfigDeploymentSpec struct {
 	// promoted under.
 	// +optional
 	AuthorizationRef *ObjectIdentity `json:"authorizationRef,omitempty"`
+
+	// ReleaseSequence is the highest sequence of a Release or an
+	// EmergencyWithdrawal promoted here. Each such promotion raises it to its
+	// own sequence if that is higher, and it changes at no other time. A
+	// Release with a sequence at or below it cannot promote this deployment,
+	// unless it made the last promotion, even once the authorization that
+	// raised it is deleted. Unset means no release has promoted it.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	ReleaseSequence int64 `json:"releaseSequence,omitempty"`
 
 	// Activation holds the settings the agent applies the active epoch
 	// with, copied from the element's rollout policy at promotion so the

@@ -50,6 +50,7 @@ const (
 	eventDomainReturning  = "DomainReturning"
 	eventDomainRolledBack = "DomainRolledBack"
 	eventDomainSplit      = "DomainSplit"
+	eventDomainStopped    = "DomainStopped"
 	eventPromoted         = "Promoted"
 	eventTargetStuck      = "TargetStuck"
 )
@@ -83,7 +84,8 @@ func releaseEvents(before, after *cometv1alpha1.ReleaseAuthorization) []releaseE
 		if old.Phase == cometv1alpha1.DomainPhasePending && domain.Phase == cometv1alpha1.DomainPhaseInProgress {
 			add(corev1.EventTypeNormal, eventDomainStarted, "StartDomain", "failure domain %s started, members %s", domain.Name, joinCapped(domain.Members))
 		}
-		if old.FailedMember == "" && domain.FailedMember != "" {
+		// A repair that stops returns nothing.
+		if old.FailedMember == "" && domain.FailedMember != "" && domain.Phase != cometv1alpha1.DomainPhaseStopped {
 			add(corev1.EventTypeWarning, eventDomainReturning, "ReturnDomain",
 				"failure domain %s returns the members that committed, because %s failed", domain.Name, domain.FailedMember)
 		}
@@ -97,6 +99,9 @@ func releaseEvents(before, after *cometv1alpha1.ReleaseAuthorization) []releaseE
 					message = ": " + split.Message
 				}
 				add(corev1.EventTypeWarning, eventDomainSplit, "ReturnDomain", "failure domain %s is split%s", domain.Name, message)
+			case cometv1alpha1.DomainPhaseStopped:
+				add(corev1.EventTypeWarning, eventDomainStopped, "Repair",
+					"the repair stopped in failure domain %s at %s, which failed; it returns nothing and is not retried", domain.Name, domain.FailedMember)
 			}
 		}
 	}
@@ -116,7 +121,12 @@ func releaseEvents(before, after *cometv1alpha1.ReleaseAuthorization) []releaseE
 		}
 	}
 	if was.Phase == cometv1alpha1.ReleasePhaseFailed && is.Phase == cometv1alpha1.ReleasePhaseFailed && !was.RecoveryVerified && is.RecoveryVerified {
-		add(corev1.EventTypeNormal, eventRecoveryVerified, "VerifyRecovery", "recovery is verified, so the release holds back no other")
+		repaired := ""
+		if split := meta.FindStatusCondition(is.Conditions, cometv1alpha1.ReleaseConditionDomainSplit); split != nil && split.Status == metav1.ConditionFalse &&
+			meta.IsStatusConditionTrue(was.Conditions, cometv1alpha1.ReleaseConditionDomainSplit) {
+			repaired = "; " + split.Message
+		}
+		add(corev1.EventTypeNormal, eventRecoveryVerified, "VerifyRecovery", "recovery is verified, so the release holds back no other%s", repaired)
 	}
 
 	return out

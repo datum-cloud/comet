@@ -120,6 +120,7 @@ func TestDomainsInProgress(t *testing.T) {
 		"element-5": element("element-5", "rack-5", "site-a"),
 		"element-6": element("element-6", "rack-6", "site-b"),
 		"element-7": element("element-7", "rack-7", "site-a"),
+		"element-8": element("element-8", "rack-8", "site-a"),
 	}
 	release := testRelease("release-1", 2, member("element-1"))
 	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
@@ -143,6 +144,9 @@ func TestDomainsInProgress(t *testing.T) {
 	}
 	committed := inFlightUnder("element-7", withdrawal)
 	applied(committed)
+	over := testRelease("release-0", 1, member("element-8"))
+	over.Status.Phase = cometv1alpha1.ReleasePhaseFailed
+	over.Status.RecoveryVerified = true
 	deployments := map[string]*cometv1alpha1.ConfigDeployment{
 		// The withdrawal holds rack-5 while its epoch is in flight there.
 		"element-5": inFlightUnder("element-5", withdrawal),
@@ -150,8 +154,10 @@ func TestDomainsInProgress(t *testing.T) {
 		"element-6": inFlightUnder("element-6", withdrawal),
 		// A committed epoch holds nothing.
 		"element-7": committed,
+		// Nor does one whose authorization is over, though no outcome came.
+		"element-8": inFlightUnder("element-8", over),
 	}
-	busy := domainsInProgress(release, []cometv1alpha1.ReleaseAuthorization{*stale, *withdrawal}, deployments, elements)
+	busy := domainsInProgress(release, []cometv1alpha1.ReleaseAuthorization{*stale, *withdrawal, *over}, deployments, elements)
 	want := map[domainKey]bool{{"rack-1", "site-a"}: true, {"rack-5", "site-a"}: true, {"rack-6", "site-b"}: true}
 	if fmt.Sprint(busy) != fmt.Sprint(want) {
 		t.Errorf("in progress = %v, want %v", busy, want)
@@ -225,5 +231,29 @@ func wantProgress(t *testing.T, release *cometv1alpha1.ReleaseAuthorization, pha
 	c := meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing)
 	if release.Status.Phase != phase || c == nil || c.Reason != reason || !strings.Contains(c.Message, message) || c.Status == metav1.ConditionTrue {
 		t.Errorf("phase = %s, progressing = %+v, want %s %s saying %q", release.Status.Phase, c, phase, reason, message)
+	}
+}
+
+// TestRecordSites gives domains recorded before sites were the site of a
+// member, or unknown once none exists.
+func TestRecordSites(t *testing.T) {
+	e := inFailureDomain("element-1", "rack-1")
+	e.Spec.Site = "site-b"
+	w := newRollout(&e)
+	release := testRelease("release-1", 1)
+	release.Status.Domains = []cometv1alpha1.DomainStatus{
+		{Name: "rack-1", Members: []string{"element-9", "element-1"}},
+		{Name: "rack-2", Members: []string{"element-2"}},
+		{Name: "rack-3", Site: "site-c", Members: []string{"element-3"}},
+	}
+	if err := w.r.recordSites(t.Context(), release); err != nil {
+		t.Fatal(err)
+	}
+	var sites []string
+	for _, d := range release.Status.Domains {
+		sites = append(sites, d.Site)
+	}
+	if want := []string{"site-b", unknownSite, "site-c"}; !slices.Equal(sites, want) {
+		t.Errorf("sites = %v, want %v", sites, want)
 	}
 }

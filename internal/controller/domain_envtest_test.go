@@ -26,34 +26,36 @@ func TestFailureDomains(t *testing.T) {
 	env := startController(t)
 
 	for name, test := range map[string]func(*testing.T, *fixture, *controllerEnv){
-		"in name order":                              testDomainInOrder,
-		"not started, paused":                        testDomainNotStartedPaused,
-		"not started, not Ready":                     testDomainNotStartedNotReady,
-		"not started, not targeted":                  testDomainNotStartedNotTargeted,
-		"not started, not enrolled":                  testDomainNotStartedNotEnrolled,
-		"rolled back":                                testDomainRolledBack,
-		"committed member unhealthy":                 testCommittedMemberUnhealthy,
-		"split, failed return":                       testDomainSplitFailedReturn,
-		"split, no recovery target":                  testDomainSplitNoRecoveryTarget,
-		"membership changed":                         testMembershipChanged,
-		"withdrawal waits for the domain":            testWithdrawalWaitsForDomain,
-		"release finishes its domain":                testReleaseFinishesDomainBesideWithdrawal,
-		"silent agent in another domain":             testSilentAgentOtherDomain,
-		"policy conflict":                            testPolicyConflict,
-		"controller restarted between members":       testRestartBetweenMembers,
-		"split, failed member gone":                  testDomainSplitFailedMemberGone,
-		"target elsewhere fails":                     testTargetElsewhereFails,
-		"member left to a withdrawal":                testMemberLeftToWithdrawal,
-		"decommissioning element":                    testDecommissioningElement,
-		"withdrawal after the domain returns":        testWithdrawalAfterDomainReturns,
-		"return revokes a restored prefix":           testReturnRevokesRestoredPrefix,
-		"maxUnavailable 1, one domain at a time":     testBudgetOne,
-		"maxUnavailable 2, two domains at a time":    testBudgetTwo,
-		"sites have their own budgets":               testBudgetPerSite,
-		"a disruptive change names its domain":       testDomainNamed,
-		"a disruptive change staged after the start": testDomainNamedAfterStart,
-		"one domain name at two sites":               testSameNameTwoSites,
-		"a failure returns every domain in progress": testFailureReturnsEveryDomain,
+		"in name order":                                testDomainInOrder,
+		"not started, paused":                          testDomainNotStartedPaused,
+		"not started, not Ready":                       testDomainNotStartedNotReady,
+		"not started, not targeted":                    testDomainNotStartedNotTargeted,
+		"not started, not enrolled":                    testDomainNotStartedNotEnrolled,
+		"rolled back":                                  testDomainRolledBack,
+		"committed member unhealthy":                   testCommittedMemberUnhealthy,
+		"split, failed return":                         testDomainSplitFailedReturn,
+		"split, no recovery target":                    testDomainSplitNoRecoveryTarget,
+		"membership changed":                           testMembershipChanged,
+		"withdrawal waits for the domain":              testWithdrawalWaitsForDomain,
+		"release finishes its domain":                  testReleaseFinishesDomainBesideWithdrawal,
+		"silent agent in another domain":               testSilentAgentOtherDomain,
+		"policy conflict":                              testPolicyConflict,
+		"controller restarted between members":         testRestartBetweenMembers,
+		"split, failed member gone":                    testDomainSplitFailedMemberGone,
+		"target elsewhere fails":                       testTargetElsewhereFails,
+		"member left to a withdrawal":                  testMemberLeftToWithdrawal,
+		"decommissioning element":                      testDecommissioningElement,
+		"withdrawal after the domain returns":          testWithdrawalAfterDomainReturns,
+		"return revokes a restored prefix":             testReturnRevokesRestoredPrefix,
+		"maxUnavailable 1, one domain at a time":       testBudgetOne,
+		"maxUnavailable 2, two domains at a time":      testBudgetTwo,
+		"sites have their own budgets":                 testBudgetPerSite,
+		"a disruptive change names its domain":         testDomainNamed,
+		"a disruptive change staged after the start":   testDomainNamedAfterStart,
+		"one domain name at two sites":                 testSameNameTwoSites,
+		"a failure returns every domain in progress":   testFailureReturnsEveryDomain,
+		"a domain that is not ready holds up no other": testWaitingDomainHoldsNothing,
+		"a disruptive change staged mid-domain":        testDomainNamedMidDomain,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, env)
@@ -1103,7 +1105,8 @@ func testSameNameTwoSites(t *testing.T, f *fixture, _ *controllerEnv) {
 
 // testFailureReturnsEveryDomain runs two domains at one site at once. A
 // failure in one returns the members that committed in both before the
-// release fails, and the first failure names the reason.
+// release fails, and the failed domain names the reason even if the other is
+// over first.
 func testFailureReturnsEveryDomain(t *testing.T, f *fixture, _ *controllerEnv) {
 	previous := f.committedAt(t,
 		placement{"site-a", "rack-1", "element-1"}, placement{"site-a", "rack-1", "element-2"},
@@ -1117,30 +1120,66 @@ func testFailureReturnsEveryDomain(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.waitEpoch(t, "element-2", 2)
 	f.waitEpoch(t, "element-4", 2)
 
-	// element-2 fails while element-4 is still activating. rack-1 returns
-	// element-1 at once; rack-2 waits for element-4.
+	// element-2 fails while element-4 is still activating. rack-2 returns
+	// too, and is over first; the release still fails with rack-1's reason.
 	f.failMember(t, "element-2")
-	f.waitReturn(t, r, "element-1", previous["element-1"])
-	f.report(t, "element-1", applied)
-	f.waitDomainAt(t, r, "rack-1", "site-a", cometv1alpha1.DomainPhaseRolledBack)
-	var got cometv1alpha1.ReleaseAuthorization
-	if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Phase != cometv1alpha1.ReleasePhaseStarted || meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) == nil {
-		t.Errorf("status = %+v, want Started and Failing while rack-2 is in progress", got.Status)
-	}
-
 	f.report(t, "element-4", applied)
 	f.waitReturn(t, r, "element-4", previous["element-4"])
 	f.report(t, "element-4", applied)
 	f.waitReturn(t, r, "element-3", previous["element-3"])
 	f.report(t, "element-3", applied)
+	f.waitDomainAt(t, r, "rack-2", "site-a", cometv1alpha1.DomainPhaseRolledBack)
+	var got cometv1alpha1.ReleaseAuthorization
+	if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != cometv1alpha1.ReleasePhaseStarted || meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) == nil {
+		t.Errorf("status = %+v, want Started and Failing while rack-1 is in progress", got.Status)
+	}
+	f.waitReturn(t, r, "element-1", previous["element-1"])
+	f.report(t, "element-1", applied)
 	final := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
 	if c := meta.FindStatusCondition(final.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing); !strings.Contains(c.Message, "failure domain rack-1 at site site-a rolled back after element-2 failed") {
 		t.Errorf("message = %q, want rack-1's failure", c.Message)
 	}
-	if d := domainAt(final, "rack-2", "site-a"); d.Phase != cometv1alpha1.DomainPhaseRolledBack || !final.Status.RecoveryVerified {
-		t.Errorf("rack-2 = %+v, recovery verified %t, want RolledBack and verified", d, final.Status.RecoveryVerified)
+	if d := domainAt(final, "rack-1", "site-a"); d.Phase != cometv1alpha1.DomainPhaseRolledBack || !final.Status.RecoveryVerified {
+		t.Errorf("rack-1 = %+v, recovery verified %t, want RolledBack and verified", d, final.Status.RecoveryVerified)
 	}
+}
+
+// testWaitingDomainHoldsNothing has the first domain wait for a member that
+// is not Ready: the next one at the site starts in its place.
+func testWaitingDomainHoldsNothing(t *testing.T, f *fixture, _ *controllerEnv) {
+	f.member(t, "element-1")
+	f.member(t, "element-2")
+	f.setOutOfBandOf(t, "element-1", metav1.ConditionFalse, cometv1alpha1.ReasonManagementAddressNotFound, "no interface holds the address")
+	r := f.authorize(t, f.releaseOf(t, "release-1", 1, "element-1", "element-2"))
+	f.waitEpoch(t, "element-2", 1)
+	f.wantEpoch(t, "element-1", 0)
+	f.setOutOfBandOf(t, "element-1", metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand, "passed")
+	// element-1's domain waits for room until element-2's is complete.
+	f.report(t, "element-2", applied)
+	f.waitEpoch(t, "element-1", 1)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+// testDomainNamedMidDomain has the agent stage element-2's change again as
+// Disruptive while element-1 activates: element-2 is never promoted, and the
+// domain returns element-1, whose Disruptive return needs no named domain.
+func testDomainNamedMidDomain(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedPair(t)
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2"))
+	f.waitEpoch(t, "element-1", 2)
+	f.stageOn(t, "element-2", candidateName(f.deploymentOf(t, "element-2")), cometv1alpha1.ChangeClassDisruptive)
+	f.report(t, "element-1", applied)
+
+	f.waitDeploymentOf(t, "element-1", "candidate "+previous["element-1"], func(d *cometv1alpha1.ConfigDeployment) bool {
+		return candidateName(d) == previous["element-1"]
+	})
+	f.stageOn(t, "element-1", previous["element-1"], cometv1alpha1.ChangeClassDisruptive)
+	f.waitEpoch(t, "element-1", 3)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+	f.wantEpoch(t, "element-2", 1)
 }

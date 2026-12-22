@@ -122,6 +122,9 @@ func (r *releaseReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	}
 
 	before := release.DeepCopy()
+	if err := r.recordSites(ctx, release); err != nil {
+		return reconcile.Result{}, err
+	}
 	var result reconcile.Result
 	switch {
 	case release.Status.Phase == "":

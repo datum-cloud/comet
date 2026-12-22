@@ -44,6 +44,39 @@ func (r *releaseReconciler) domainMembers(ctx context.Context, release *cometv1a
 	return domainMembers(release, elements), nil
 }
 
+// unknownSite is the site recorded for a domain none of whose members exists
+// any more, so that its status entry stays valid.
+const unknownSite = "unknown"
+
+// recordSites gives each status.domains entry that a controller from before
+// domains had sites recorded without one the site of its first member that
+// still exists. Without it no status write of the release would pass the
+// schema, and a pending release would see its domains as changed.
+func (r *releaseReconciler) recordSites(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) error {
+	if !slices.ContainsFunc(release.Status.Domains, func(d cometv1alpha1.DomainStatus) bool { return d.Site == "" }) {
+		return nil
+	}
+	elements, err := r.elements(ctx, release.Namespace)
+	if err != nil {
+		return err
+	}
+	site := make(map[string]string, len(elements))
+	for i := range elements {
+		site[elements[i].Name] = elements[i].Spec.Site
+	}
+	for i := range release.Status.Domains {
+		d := &release.Status.Domains[i]
+		for _, member := range d.Members {
+			if d.Site == "" {
+				d.Site = site[member]
+			}
+		}
+		d.Site = cmp.Or(d.Site, unknownSite)
+	}
+
+	return nil
+}
+
 // checkDomains returns a targetError if a failure domain of a Release that is
 // to start can never start under it. A release whose domains were too large to
 // record when it was first seen records them now, if they fit.
@@ -117,9 +150,12 @@ func (r *releaseReconciler) advanceDomains(ctx context.Context, release *cometv1
 		if err != nil || stepped {
 			return true, reconcile.Result{}, err
 		}
-		// A domain that waits holds the later ones at its site, which start
-		// in name order.
-		held[domain.Site] = true
+		// A domain that waits for room at its site holds the later ones
+		// there, so they start in name order as room frees up. One that
+		// waits for its members does not.
+		if waits.budget {
+			held[domain.Site] = true
+		}
 		if why == "" {
 			reason, why = waits.reason, waits.message
 		}
@@ -141,8 +177,12 @@ func earliest(a, b reconcile.Result) reconcile.Result {
 	return a
 }
 
-// domainWait is what a pending failure domain waits for.
-type domainWait struct{ reason, message string }
+// domainWait is what a pending failure domain waits for. budget is set
+// when it waits for room at its site.
+type domainWait struct {
+	reason, message string
+	budget          bool
+}
 
 // startDomain starts a domain once every member can take the change and its
 // site has room under the rollout policy's maxUnavailable. It reports whether
@@ -153,7 +193,7 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 	elements []cometv1alpha1.NetworkElement, busy map[domainKey]bool, progress string) (bool, domainWait, error) {
 	// An emergency withdrawal goes first.
 	if withdrawal := outstandingWithdrawal(authorizations); withdrawal != nil {
-		return false, domainWait{cometv1alpha1.ReleaseReasonWaitingForRelease, "waiting for emergency withdrawal " + withdrawal.Name}, nil
+		return false, domainWait{reason: cometv1alpha1.ReleaseReasonWaitingForRelease, message: "waiting for emergency withdrawal " + withdrawal.Name}, nil
 	}
 
 	never := membershipChange(release.Status.Domains, domainMembers(release, elements))
@@ -211,7 +251,7 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 			why = fmt.Sprintf("failure domain %s cannot start: %s", keyOf(domain), why)
 		}
 
-		return false, domainWait{reason, why}, nil
+		return false, domainWait{reason: reason, message: why}, nil
 	}
 	if policies := policyConflict(enrollments); policies != "" {
 		return waits(cometv1alpha1.ReleaseReasonWaitingForDomain, "the enrollments in it name different rollout policies: "+policies)
@@ -235,8 +275,14 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 		}
 	}
 	if n, limit := inProgressAt(busy, domain.Site), maxUnavailable(policy); n >= limit {
-		return waits(cometv1alpha1.ReleaseReasonWaitingForDomain, fmt.Sprintf(
-			"site %s has %d failure domains in progress, and rollout policy %s allows %d", domain.Site, n, policy.Name, limit))
+		allows := "the default rollout policy allows"
+		if policy.Name != "" {
+			allows = fmt.Sprintf("rollout policy %s allows", policy.Name)
+		}
+		_, wait, err := waits(cometv1alpha1.ReleaseReasonWaitingForDomain, fmt.Sprintf("site %s has %d failure domains in progress, and %s %d", domain.Site, n, allows, limit))
+		wait.budget = true
+
+		return false, wait, err
 	}
 	if why != "" {
 		return waits(reason, why)
@@ -297,7 +343,7 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 
 	failed := func(member, why string) (bool, reconcile.Result, error) {
 		domain.FailedMember = member
-		returnOthers(release, domain, member)
+		r.failing(release, domain, deployments, targets[member])
 		promoting(release, fmt.Sprintf("%s; %s, so failure domain %s returns", progress, why, keyOf(domain)))
 
 		return true, reconcile.Result{}, nil
@@ -337,7 +383,7 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 					return
 				}
 				domain.FailedMember = member
-				returnOthers(release, domain, member)
+				r.failing(release, domain, deployments, targets[member])
 				promoting(release, fmt.Sprintf("%s; %s, so failure domain %s returns", progress, refused.message, keyOf(domain)))
 			})
 		}
@@ -543,6 +589,25 @@ func (r *releaseReconciler) stop(release *cometv1alpha1.ReleaseAuthorization, de
 	if split(release) {
 		release.Status.RecoveryVerified = false
 	}
+}
+
+// failing records that a member of a domain in progress failed. Every other
+// domain in progress returns too, and the Failing condition records the
+// reason the domain will end with, so that the release fails with it whichever
+// domain is over last.
+func (r *releaseReconciler) failing(release *cometv1alpha1.ReleaseAuthorization, domain *cometv1alpha1.DomainStatus,
+	deployments map[string]*cometv1alpha1.ConfigDeployment, target *cometv1alpha1.ReleaseTarget) {
+	if len(returnOthers(release, domain, domain.FailedMember)) == 0 ||
+		meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) != nil {
+		return
+	}
+	reason, message := cometv1alpha1.ReleaseReasonDomainRolledBack, fmt.Sprintf("failure domain %s rolled back after %s failed", keyOf(domain), domain.FailedMember)
+	if len(domain.Members) == 1 {
+		reason, message = cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(deployments[domain.FailedMember], target)
+	}
+	meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
+		Type: cometv1alpha1.ReleaseConditionFailing, Status: metav1.ConditionTrue, Reason: reason, Message: message, ObservedGeneration: release.Generation,
+	})
 }
 
 // returnOthers has every domain in progress but the one given return the

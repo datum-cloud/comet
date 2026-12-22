@@ -310,8 +310,8 @@ func stopping(release *cometv1alpha1.ReleaseAuthorization) bool {
 
 // domainsInProgress returns the failure domains in progress under any
 // authorization: those a running Release has InProgress, and those with a
-// member whose epoch is in flight under any authorization, such as an
-// emergency withdrawal. A withdrawal promotes one target at a time and
+// member whose epoch is in flight under an authorization that is not over,
+// such as an emergency withdrawal. A withdrawal promotes one target at a time and
 // returns none, so it holds a domain only while that target's epoch is in
 // flight. The release's own domains are read from release, which may be
 // newer than its copy in authorizations.
@@ -331,10 +331,10 @@ func domainsInProgress(release *cometv1alpha1.ReleaseAuthorization, authorizatio
 			}
 		}
 	}
-	for name, d := range deployments {
-		// An element with no failure domain is not Ready, so it has no
-		// epoch in flight to count.
-		if key := failureDomain(elements[name]); key != (domainKey{}) && d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight() {
+	// An epoch whose authorization is over holds nothing. An element with no
+	// failure domain is not Ready, so it has no epoch in flight to count.
+	for _, name := range inFlight(deployments, authorizations) {
+		if key := failureDomain(elements[name]); key != (domainKey{}) {
 			busy[key] = true
 		}
 	}

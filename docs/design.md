@@ -886,7 +886,23 @@ Every enrollment step and every pause is therefore a reviewed change in the depl
 
 ## Drift
 
-The agent keeps an `ON_CHANGE` subscription to every owned path. If a change arrives that the agent did not make, it compares the subscribed state with the committed revision and sets `Drifted=True` with a redacted diff.
+The agent keeps an `ON_CHANGE` subscription to every owned path. If a change arrives that the agent did not make, it compares the element with the committed revision and sets `Drifted=True` with a redacted diff.
+
+**Detecting drift.** Only an agent with an `Applier` compares, because only it commits.
+
+- **What is compared.** The agent reads the owned paths and renders the committed revision for the interfaces the element has now, as recovery does (see [Recovering an epoch](#recovering-an-epoch)), so a logical interface that someone added shows as a line that removes it. The provider normalizes both sides. The committed revision is the journal's `committed` entry, and counts only under the bound deployment UID and above `spec.managedFromEpoch` (see [State and recovery](#state-and-recovery)).
+- **When.** The agent compares when the subscription that staging keeps reports a change, when that subscription is in place again after it ended, and once when an epoch ends. It reads nothing on a timer. An element that keeps changing is compared less and less often, from 1 to 100 seconds apart, as for staging.
+- **When not.** Nothing is compared while the deployment is off `Managed` or has no such commit, and the deployment then has no `Drifted` condition and no `status.drift`. Nothing is compared either while an epoch is `Accepted`, `Applied` or `ApplyFailed`, or a worker of the agent holds one: the agent's own `Set` arrives then, and the stabilization window fails on anyone else's change. `Drifted` keeps its value until the epoch ends. A pause does not stop the comparison.
+- **Whose change it is.** A difference is drift when it follows a change on an owned path while the session is up.
+  - A difference found when a session is established is `Degraded` with reason `CommittedMismatch`, not drift. The first drift comparison on a session comes after that one. It can clear `Drifted`, and sets it only if the session's own comparison matched, so the change came since. After a session's comparison that differed, the next change on an owned path is compared and sets `Drifted`, and the report then holds every difference from the committed revision, the earlier ones too.
+  - The comparison after an epoch that ended `Recovered` or `Degraded` can clear `Drifted` and never sets it, because the agent made that change. The one after a commit can set it, and so can the one after an epoch journaled `notSent`, for which the agent sent the element nothing.
+  - A committed revision that no longer exists, has another digest or cannot be rendered for the element is not drift either. The session's comparison reports it as `Degraded`.
+- **The report.** `Drifted` is `True` with reason `OutOfBandChange`, and `status.drift` holds the changed paths and the diff that [staging](#staging-a-candidate) would show for the committed revision: up to 512 paths and 64 KiB, with `diffTruncated` set when anything was cut. A value shows only for a leaf that the committed revision's request sets. `detectedAt` is the time of the first difference and stays until the drift clears, also when the paths change. A comparison that finds the same report writes nothing.
+- **Clearing.** Once the element matches, `Drifted` is `False` with reason `MatchesCommitted` and `status.drift` is removed. Both are removed when the deployment leaves `Managed`.
+- **Events.** The agent records one `Warning` event, `Drifted`, on the deployment when drift starts, and one `Normal` event, `DriftCleared`, when it clears. The first names up to three paths and counts the rest. Neither holds a config value.
+- **After a restart.** The agent keeps its last comparison in memory. A new agent leaves `Drifted` and `status.drift` as they are until it has compared, which is after its first session's own comparison.
+
+Drift is not a loss of health: `Ready` stays as it is, and the rollout manager fails no domain for it.
 
 - **`driftAction: Report`**, the default, only alerts.
 - **`driftAction: Restore`** re-applies the committed revision as a new epoch under a standing authorization the policy names in `driftRestoreAuthorizationRef`. It is opt-in, and `Report` is the default.
@@ -1062,7 +1078,7 @@ Without the group, RBAC refuses the second command. With the group but another u
 
 **Events.** The rollout manager emits `events.k8s.io` events about each `ReleaseAuthorization`, and each note starts with the authorization's type, name and sequence: `ReleaseStarted`, `Promoted` (one per promotion, a return included, related to the deployment), `DomainStarted`, `DomainReturning` (a member failed and the domain returns), `DomainRolledBack`, `DomainSplit`, `DomainStopped` (a repair stopped at the member it names), `TargetStuck`, `ReleaseCompleted`, `ReleaseFailed`, `ReleaseCancelled` and `RecoveryVerified`, whose note also says when repairs have dealt with a split domain. They come from the change between the status read and the status written, and only a write that succeeds emits them, so a second reconcile, or a new leader, emits none again.
 
-The agent emits an event about the deployment for each journal write that moves an epoch on, and each note starts with the authorization and the epoch: `EpochAccepted`, `PromotionRefused` (with the refusal's reason), `EpochApplied`, `ApplyFailed`, `EpochCommitted`, `HealthCheckFailed`, `EpochRecovered` and `EpochDegraded`, as well as `RecoveryWaiting`. They come from the change between the journal read and the journal written, by the same rule.
+The agent emits an event about the deployment for each journal write that moves an epoch on, and each note starts with the authorization and the epoch: `EpochAccepted`, `PromotionRefused` (with the refusal's reason), `EpochApplied`, `ApplyFailed`, `EpochCommitted`, `HealthCheckFailed`, `EpochRecovered` and `EpochDegraded`, as well as `RecoveryWaiting`. They come from the change between the journal read and the journal written, by the same rule. It also emits `Drifted` and `DriftCleared` about the deployment, one for each time drift starts or clears, from the status before and after a patch that succeeded (see [Drift](#drift)).
 
 **Alerts.** Any deployment `Degraded`, `RecoveryConflict` or `Drifted`. An element unreachable for 10 minutes. An agent heartbeat older than `heartbeatTimeoutSeconds`. A release `Failed` without `recoveryVerified`. A release target stuck past `--stuck-target-after`. `InventorySynced` stale past its threshold.
 

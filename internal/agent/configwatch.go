@@ -32,6 +32,9 @@ type configWatches struct {
 	clock clock.Clock
 	// enqueue queues an element for staging after a delay.
 	enqueue func(key types.NamespacedName, after time.Duration)
+	// drift queues an element's deployment for the drift comparison after a
+	// delay. It is nil for an agent that compares none.
+	drift func(key types.NamespacedName, after time.Duration)
 	// metrics may be nil.
 	metrics *agentMetrics
 
@@ -57,8 +60,15 @@ type configWatch struct {
 	err error
 	// changes counts changes of owned config, and ends of the subscription.
 	changes uint64
+	// staging and drift are the two comparisons that follow the changes:
+	// of the candidate, and of the committed revision.
+	staging, drift follower
+}
+
+// follower is one comparison that follows a subscription's changes.
+type follower struct {
 	// settled is whether a comparison covers every change so far. Until one
-	// does, the element is queued or being staged already.
+	// does, the element is queued or being compared already.
 	settled   bool
 	settledAt time.Time
 	// backoff spaces out the comparisons of an element that keeps changing.
@@ -107,7 +117,8 @@ func (c *configWatches) ensure(key types.NamespacedName, session *gnmi.Session, 
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &configWatch{
 		owner: c, key: key, session: session, platform: platform,
-		cancel: cancel, done: make(chan struct{}), backoff: newBackoff(),
+		cancel: cancel, done: make(chan struct{}),
+		staging: follower{backoff: newBackoff()}, drift: follower{backoff: newBackoff()},
 	}
 	c.watches[key] = w
 	if old != nil {
@@ -201,32 +212,52 @@ func (w *configWatch) subscribe(ctx context.Context, owned, never []*gpb.Path) e
 func (w *configWatch) started() {
 	w.owner.mu.Lock()
 	defer w.owner.mu.Unlock()
-	w.synced, w.err, w.settled = true, nil, false
-	w.owner.enqueue(w.key, 0)
+	w.synced, w.err = true, nil
+	w.queueAll()
 }
 
 func (w *configWatch) ended(err error) {
 	w.owner.mu.Lock()
 	defer w.owner.mu.Unlock()
-	w.synced, w.err, w.settled = false, err, false
+	w.synced, w.err = false, err
 	w.changes++
-	w.owner.enqueue(w.key, 0)
+	w.queueAll()
 }
 
-// changed counts a change of owned config. It queues the element unless that
-// has happened already since the last comparison.
+// queueAll queues the element for both comparisons at once, for a caller
+// that holds the owner's mu.
+func (w *configWatch) queueAll() {
+	w.staging.settled, w.drift.settled = false, false
+	w.owner.enqueue(w.key, 0)
+	if w.owner.drift != nil {
+		w.owner.drift(w.key, 0)
+	}
+}
+
+// changed counts a change of owned config. It queues the element for each
+// comparison, unless that has happened already since that comparison last
+// covered every change.
 func (w *configWatch) changed() {
 	w.owner.mu.Lock()
 	defer w.owner.mu.Unlock()
 	w.changes++
-	if !w.settled {
+	w.staging.changed(w, w.owner.enqueue)
+	if w.owner.drift != nil {
+		w.drift.changed(w, w.owner.drift)
+	}
+}
+
+// changed queues the element for the follower's comparison, for a caller
+// that holds the owner's mu.
+func (f *follower) changed(w *configWatch, enqueue func(types.NamespacedName, time.Duration)) {
+	if !f.settled {
 		return
 	}
-	w.settled = false
-	if w.owner.clock.Since(w.settledAt) >= backoffMax {
-		w.backoff = newBackoff()
+	f.settled = false
+	if w.owner.clock.Since(f.settledAt) >= backoffMax {
+		f.backoff = newBackoff()
 	}
-	w.owner.enqueue(w.key, w.backoff.Step())
+	enqueue(w.key, f.backoff.Step())
 }
 
 // state returns whether the subscription is in place, and if not, why the
@@ -247,16 +278,37 @@ func (w *configWatch) begin() uint64 {
 	return w.changes
 }
 
-// settle reports whether nothing changed since begin returned count. If it
-// did, it returns how long to wait before the next comparison, which is
-// longer each time.
+// settle reports whether nothing changed since begin returned count, for
+// staging. If it did, it returns how long to wait before the next
+// comparison, which is longer each time.
 func (w *configWatch) settle(count uint64) (bool, time.Duration) {
+	return w.settleFor(&w.staging, count)
+}
+
+// settleDrift is settle for the drift comparison.
+func (w *configWatch) settleDrift(count uint64) (bool, time.Duration) {
+	return w.settleFor(&w.drift, count)
+}
+
+func (w *configWatch) settleFor(f *follower, count uint64) (bool, time.Duration) {
 	w.owner.mu.Lock()
 	defer w.owner.mu.Unlock()
 	if w.changes != count {
-		return false, w.backoff.Step()
+		return false, f.backoff.Step()
 	}
-	w.settled, w.settledAt = true, w.owner.clock.Now()
+	f.settled, f.settledAt = true, w.owner.clock.Now()
 
 	return true, 0
+}
+
+// on returns the subscription to the element at key if it is on the session,
+// or nil.
+func (c *configWatches) on(key types.NamespacedName, session *gnmi.Session) *configWatch {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if w := c.watches[key]; w != nil && w.session == session {
+		return w
+	}
+
+	return nil
 }

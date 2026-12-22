@@ -157,6 +157,25 @@ func (f *stagingFixture) waitAdopted(t *testing.T) *cometv1alpha1.ActivationJour
 	return j
 }
 
+// replaceElement deletes the element and creates another under its name, at
+// the same address and serial, and returns the old UID and the new one.
+func (f *stagingFixture) replaceElement(t *testing.T) (old, replacement string) {
+	t.Helper()
+	e := f.element(t)
+	if err := f.Delete(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the element is gone", func() bool {
+		return apierrors.IsNotFound(f.Get(t.Context(), f.key, &cometv1alpha1.NetworkElement{}))
+	})
+	f.createElement(t, e.Spec.Site, e.Spec.Serial, e.Status.Resolved, metav1.Condition{
+		Type: cometv1alpha1.NetworkElementReady, Status: metav1.ConditionTrue, Reason: cometv1alpha1.ReasonResolved, ObservedGeneration: 1,
+	})
+	f.updateStatus(t, func(s *cometv1alpha1.NetworkElementStatus) { s.ObservedGeneration = 1 })
+
+	return string(e.UID), string(f.element(t).UID)
+}
+
 // TestRecover fails epochs and loses journals with an agent that recovers,
 // against one API server and fake targets on one fake clock.
 func TestRecover(t *testing.T) {
@@ -181,6 +200,8 @@ func TestRecover(t *testing.T) {
 		{"baseline-error-does-not-block", testBaselineErrorDoesNotBlock},
 		{"degraded-flips", testDegradedFlips},
 		{"ready-after-recovery", testReadyAfterRecovery},
+		{"element-replaced-before-recovery", testRecoverReplacedElement},
+		{"element-replaced-before-adoption", testAdoptReplacedElement},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, recoverElement(t, env, tc.name))
@@ -592,6 +613,47 @@ func testReadyAfterRecovery(t *testing.T, env *applyEnv, f *stagingFixture) {
 	})
 }
 
+// testRecoverReplacedElement replaces the element while recovery waits. The
+// session reaches the new element under the old name, and recovery sends it
+// nothing.
+func testRecoverReplacedElement(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revA, _ := commitFirst(t, env, f)
+	release := env.holdRecovery(f)
+	defer release()
+	revB := f.applyRevision(t, 9000, bgpIntent()...)
+	epoch, _ := promoteNext(t, env, f, revB, recoveryTo(revA))
+	failHealth(t, f)
+	f.waitHealthCheckFailed(t, epoch, "changed")
+	old, replacement := f.replaceElement(t)
+
+	release()
+	entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageDegraded)
+	if !strings.Contains(entry.Detail, "was replaced") || !strings.Contains(entry.Detail, old) || !strings.Contains(entry.Detail, replacement) {
+		t.Errorf("detail = %q, want the replaced element and both UIDs", entry.Detail)
+	}
+	f.waitDegraded(t, cometv1alpha1.DeploymentReasonNoEligibleRecovery)
+	// Epochs 1 and 2 only: nothing reached the new element.
+	wantSets(t, f, 2)
+	stays(t, "nothing is sent to the new element", func() bool { return len(f.target.SetRequests()) == 2 })
+}
+
+// testAdoptReplacedElement loses the journal of a replaced element. The
+// deployment's status describes the old one, so the agent writes no journal.
+func testAdoptReplacedElement(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitFirst(t, env, f)
+	old, replacement := f.replaceElement(t)
+	f.deleteJournal(t)
+
+	d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonJournalMissing)
+	if c := acceptedCondition(d); !strings.Contains(c.Message, old) || !strings.Contains(c.Message, replacement) {
+		t.Errorf("Accepted message = %q, want both UIDs", c.Message)
+	}
+	stays(t, "no journal is written for the new element", func() bool {
+		return apierrors.IsNotFound(f.Get(t.Context(), f.key, &cometv1alpha1.ActivationJournal{}))
+	})
+	wantSets(t, f, 1)
+}
+
 // TestRecoverCommitConfirmed recovers epochs sent with the commit-confirmed
 // extension.
 func TestRecoverCommitConfirmed(t *testing.T) {
@@ -694,6 +756,51 @@ func TestRecoverCommitConfirmed(t *testing.T) {
 		// the element on the target.
 		wantCancelOnly(t, f, epoch)
 	})
+	t.Run("cancel-fails-until-the-deadline", func(t *testing.T) {
+		f := recoverElement(t, env, "cancel-fails")
+		release := env.holdRecovery(f)
+		defer release()
+		revA, _ := commitFirst(t, env, f)
+		revB := f.applyRevision(t, 9000, bgpIntent()...)
+		epoch, _ := promoteNext(t, env, f, revB, recoveryTo(revA))
+		failHealth(t, f)
+		f.waitHealthCheckFailed(t, epoch, "changed")
+		f.target.FailSets(codes.Internal)
+		defer f.target.FailSets(codes.OK)
+		onlyCancels := func() bool {
+			for _, s := range f.target.SetRequests()[2:] {
+				if s.GetExtension()[0].GetCommit().GetCancel() == nil || len(s.GetReplace())+len(s.GetDelete())+len(s.GetUpdate()) != 0 {
+					return false
+				}
+			}
+
+			return true
+		}
+
+		release()
+		// The cancel fails, so the commit may still be pending: recovery sends
+		// the cancel again with backoff, and nothing else, until the element's
+		// rollback deadline 90s after the commit.
+		for want := 3; want <= 5; want++ {
+			until(t, fmt.Sprintf("cancel %d is sent", want-2), func() bool { return len(f.target.SetRequests()) >= want })
+			env.clock.Step(5 * time.Second)
+		}
+		if !onlyCancels() {
+			t.Fatalf("Sets = %v, want cancels only after epoch 2", f.target.SetRequests()[2:])
+		}
+		if e := journalEpoch(f.journal(t), epoch); e.Stage == cometv1alpha1.ActivationStageRecovered {
+			t.Fatal("the epoch is Recovered while its commit may be pending")
+		}
+		// The deadline passes, and the element rolls epoch 2 back on its own.
+		env.clock.Step(90 * time.Second)
+		f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+		if f.target.CommitPending() || strings.Contains(string(f.target.TreeJSON()), `"mtu":9000`) {
+			t.Error("the element still holds epoch 2")
+		}
+		if !onlyCancels() {
+			t.Errorf("Sets = %v, want cancels only after epoch 2: the read found the element on the target", f.target.SetRequests()[2:])
+		}
+	})
 }
 
 // TestRecoverRestart stops the agent in the middle of an epoch. The agent
@@ -763,5 +870,38 @@ func TestRecoverRestart(t *testing.T) {
 		}
 		f.wantNotDegraded(t)
 		wantSets(t, f, 1)
+	})
+	t.Run("nothing-committed-survives-a-restart", func(t *testing.T) {
+		stop := env.start(t)
+		f := recoverElement(t, env, "nothing-committed")
+		revA, renderedA := managedWith(t, f, 1500)
+		stop()
+		// While no agent runs, the deployment is promoted on Managed and its
+		// journal is lost, so no commit is recorded.
+		f.promoteWith(t, revA, renderedA, identity(f.release(t, f.key.Name+"-1", f.releaseTarget(t, revA))), healthSettings, nil)
+		f.deleteJournal(t)
+		stop = env.start(t)
+		f.waitAdopted(t)
+		f.waitDegraded(t, cometv1alpha1.DeploymentReasonNothingCommitted)
+		stop()
+
+		// The next agent has compared nothing, and finds no commit to compare
+		// with: the condition stays once it holds a session again.
+		f.updateStatus(t, func(s *cometv1alpha1.NetworkElementStatus) {
+			meta.RemoveStatusCondition(&s.Conditions, cometv1alpha1.NetworkElementIdentityVerified)
+		})
+		env.start(t)
+		f.waitCondition(t, cometv1alpha1.NetworkElementIdentityVerified, metav1.ConditionTrue, cometv1alpha1.ReasonSerialMatches)
+		stays(t, "the deployment stays Degraded with NothingCommitted", func() bool {
+			c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionDegraded)
+
+			return c != nil && c.Status == metav1.ConditionTrue && c.Reason == cometv1alpha1.DeploymentReasonNothingCommitted
+		})
+		// A commit clears it.
+		epoch := f.releaseWith(t, f.key.Name+"-2", revA, renderedA, healthSettings)
+		env.waitWindow(t, f, epoch)
+		env.clock.Step(stabilization * time.Second)
+		f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+		f.wantNotDegraded(t)
 	})
 }

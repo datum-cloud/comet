@@ -7,11 +7,42 @@ package agent
 import (
 	"errors"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
+
+// TestRollbackDeadline checks that the deadline uses the epoch's own settings
+// only while the deployment holds them, and otherwise the longest allowed.
+func TestRollbackDeadline(t *testing.T) {
+	at := metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	entry := &cometv1alpha1.JournalEpoch{Epoch: 2, UpdatedAt: at}
+	at2 := func(epoch int64, uid string) *cometv1alpha1.ConfigDeployment {
+		return &cometv1alpha1.ConfigDeployment{
+			ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)},
+			Spec: cometv1alpha1.ConfigDeploymentSpec{ActivationEpoch: epoch, Activation: &cometv1alpha1.ActivationSettings{
+				StabilizationSeconds: 60, ApplyTimeoutSeconds: 30,
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		d    *cometv1alpha1.ConfigDeployment
+		want time.Duration
+	}{
+		{"at the epoch", at2(2, "a"), 91 * time.Second},
+		{"at a later epoch", at2(3, "a"), maxRollbackDuration + time.Second},
+		{"another deployment", at2(2, "b"), maxRollbackDuration + time.Second},
+		{"no deployment", nil, maxRollbackDuration + time.Second},
+	} {
+		if got := rollbackDeadline(entry, tc.d, "a").Sub(at.Time); got != tc.want {
+			t.Errorf("%s: deadline %s after the record, want %s", tc.name, got, tc.want)
+		}
+	}
+}
 
 func TestAdoptable(t *testing.T) {
 	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

@@ -249,7 +249,7 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		return reconcile.Result{}, err
 	}
 	if _, ok := r.config.applier.(recoverer); ok {
-		if baselineErr = r.compareBaseline(ctx, &d, &element, journal); baselineErr != nil {
+		if baselineErr = r.compareBaseline(ctx, &d, journal); baselineErr != nil {
 			log.FromContext(ctx).Info("could not compare the element with its committed revision", "error", baselineErr)
 		}
 	}

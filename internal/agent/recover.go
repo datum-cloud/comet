@@ -13,6 +13,7 @@ import (
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmi/proto/gnmi_ext"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -166,7 +167,13 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 	if !ok {
 		return true, false
 	}
-	platform, err := a.platformOf(ctx, r.key)
+	platform, elementUID, err := a.platformOf(ctx, r.key)
+	if why := replaced(r.key, j.Spec.NetworkElementRef.UID, elementUID); elementUID != "" && why != "" {
+		// The session reaches whatever now has the element's name: the target
+		// was made for another one.
+		return a.settle(ctx, r, cometv1alpha1.ActivationStageDegraded,
+			degradedDetail(cometv1alpha1.DeploymentReasonNoEligibleRecovery, fmt.Sprintf("%s, so the agent sent it nothing after epoch %d failed", why, r.epoch))), false
+	}
 	if err != nil {
 		logger.Info("could not read the element's platform to recover an epoch", "error", err)
 
@@ -194,13 +201,15 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 	if d != nil && d.Spec.Activation != nil {
 		timeout = seconds(d.Spec.Activation.ApplyTimeoutSeconds)
 	}
-	if platform.Spec.CommitConfirmed && !r.sent {
+	if platform.Spec.CommitConfirmed && !r.sent && a.config.clock.Now().Before(rollbackDeadline(entry, d, r.uid)) {
 		// A pending commit makes the element refuse any other Set. Cancelling
-		// it restores the config the element ran before. A refusal means
-		// none is pending: it was never sent, or the element rolled it back.
-		if failure, lost := a.send(ctx, st.session, cancelRequest(r.uid, r.epoch), timeout); lost || (failure != "" && failure != setRefused) {
-			// The cancel went unanswered: try again on this session or the
-			// next, before anything else is sent.
+		// it restores the config the element ran before. Only an answer that
+		// the element holds no such commit shows that none is pending: it was
+		// never sent, or the element rolled it back. After the deadline the
+		// element has rolled back any commit it still held, and a read decides.
+		if !a.cancelCommit(ctx, st.session, r, timeout) {
+			// Try again with backoff, on this session or the next, before
+			// anything else is sent.
 			return ctx.Err() != nil, false
 		}
 	}
@@ -248,6 +257,50 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 
 	// A read decides, whatever the Set's answer was.
 	return false, true
+}
+
+// cancelCommit cancels the epoch's commit, and reports whether no commit of
+// the epoch is pending now: the element cancelled it, or answered that it
+// holds no such commit.
+func (a *applier) cancelCommit(ctx context.Context, session *gnmi.Session, r *recovery, timeout time.Duration) bool {
+	call, cancel := a.withTimeout(ctx, timeout)
+	defer cancel()
+	err := session.Set(call, cancelRequest(r.uid, r.epoch))
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, gnmi.ErrNoAnswer) || errors.Is(context.Cause(call), errTimedOut):
+		log.FromContext(ctx).Info("the cancel of a pending commit went unanswered", "epoch", r.epoch)
+
+		return false
+	}
+	switch gnmi.Code(err) {
+	case codes.FailedPrecondition, codes.NotFound:
+		return true
+	}
+	log.FromContext(ctx).Info("the element refused the cancel of a pending commit", "epoch", r.epoch, "code", gnmi.Code(err).String())
+
+	return false
+}
+
+// maxRollbackDuration is the longest rollback duration the activation
+// settings allow.
+const maxRollbackDuration = (3600 + 900) * time.Second
+
+// rollbackDeadline is a time by which the element has rolled back any commit
+// of the epoch that it still holds: the rollback duration after the epoch's
+// stage was recorded, which is after its commit was sent. The deployment
+// holds the epoch's settings while it is at the epoch, because they change
+// only with a new one. Otherwise the longest rollback duration they allow
+// is used.
+func rollbackDeadline(entry *cometv1alpha1.JournalEpoch, d *cometv1alpha1.ConfigDeployment, uid string) time.Time {
+	duration := maxRollbackDuration
+	if d != nil && string(d.UID) == uid && d.Spec.ActivationEpoch == entry.Epoch && d.Spec.Activation != nil {
+		duration = rollbackDuration(*d.Spec.Activation)
+	}
+
+	// The recorded time keeps whole seconds only.
+	return entry.UpdatedAt.Add(duration + time.Second)
 }
 
 // settle journals the recovery's outcome. write gives up only when the
@@ -365,21 +418,31 @@ func (a *applier) waitState(ctx context.Context, key types.NamespacedName, w *ap
 }
 
 // platformOf reads the platform the element resolves to from the API server.
-func (a *applier) platformOf(ctx context.Context, key types.NamespacedName) (*cometv1alpha1.Platform, error) {
+func (a *applier) platformOf(ctx context.Context, key types.NamespacedName) (*cometv1alpha1.Platform, types.UID, error) {
 	var element cometv1alpha1.NetworkElement
 	if err := a.live.Get(ctx, key, &element); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	name := resolvedPlatform(&element)
 	if name == "" {
-		return nil, fmt.Errorf("element %s resolves to no platform", key.Name)
+		return nil, element.UID, fmt.Errorf("element %s resolves to no platform", key.Name)
 	}
 	var platform cometv1alpha1.Platform
 	if err := a.live.Get(ctx, types.NamespacedName{Namespace: key.Namespace, Name: name}, &platform); err != nil {
-		return nil, err
+		return nil, element.UID, err
 	}
 
-	return &platform, nil
+	return &platform, element.UID, nil
+}
+
+// replaced says that the element named key is not the one the journal was
+// made for, or "".
+func replaced(key types.NamespacedName, want string, got types.UID) string {
+	if want == "" || string(got) == want {
+		return ""
+	}
+
+	return fmt.Sprintf("element %s was replaced: the ActivationJournal was made for UID %s, and the element now has UID %s", key.Name, want, got)
 }
 
 // compare reads the element's owned config, renders the revision for the
@@ -634,6 +697,15 @@ func (r *activationReconciler) adopt(ctx context.Context, d *cometv1alpha1.Confi
 		return nil, missing("the agent has read the deployment as it is now"), nil
 	}
 	d = live
+	var element cometv1alpha1.NetworkElement
+	if err := r.live.Get(ctx, key, &element); err != nil {
+		return nil, missing("its NetworkElement can be read"), client.IgnoreNotFound(err)
+	}
+	if want := d.Spec.NetworkElementRef.UID; want != "" && string(element.UID) != want {
+		// The status describes the element the deployment was made for.
+		return nil, missing(fmt.Sprintf("its NetworkElement is the one deployment %s was made for: the deployment names UID %s, and the element has UID %s",
+			d.Name, want, element.UID)), nil
+	}
 	now := metav1.NewTime(r.clock.Now())
 	commit, ignored := adoptable(d, now)
 	record := &baseline{uid: d.UID}
@@ -648,10 +720,6 @@ func (r *activationReconciler) adopt(ctx context.Context, d *cometv1alpha1.Confi
 			"element %s lost its ActivationJournal after deployment %s was promoted on Managed, and no commit since is recorded, so the agent cannot tell what the element runs: return the element through Baseline",
 			d.Name, d.Name)}
 	case commit != nil:
-		var element cometv1alpha1.NetworkElement
-		if err := r.live.Get(ctx, key, &element); err != nil {
-			return nil, missing("its NetworkElement can be read"), client.IgnoreNotFound(err)
-		}
 		v, ok, err := r.view(ctx, &element)
 		if err != nil || !ok {
 			return nil, missing("the agent holds a verified session to it and a provider for its platform"), err
@@ -679,7 +747,7 @@ func (r *activationReconciler) adopt(ctx context.Context, d *cometv1alpha1.Confi
 // each session, while the deployment is on Managed and no epoch is pending,
 // so it finds a baseline reloaded while the session was down. A change while
 // the session is up is drift, which the drift check reports.
-func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1alpha1.ConfigDeployment, element *cometv1alpha1.NetworkElement, j *cometv1alpha1.ActivationJournal) error {
+func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal) error {
 	key := client.ObjectKeyFromObject(d)
 	if j == nil || j.Spec.DeploymentUID != string(d.UID) || d.Spec.Source != cometv1alpha1.ConfigSourceManaged || pendingEpoch(j) != nil ||
 		r.config.applier.Applying(key, d.Spec.ActivationEpoch) {
@@ -720,10 +788,29 @@ func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1al
 	} else {
 		epoch = 0
 	}
+	// The session reaches whatever has the element's name now: compare only
+	// the element the journal was made for.
+	element := &cometv1alpha1.NetworkElement{}
+	if err := r.live.Get(ctx, key, element); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if why := replaced(key, j.Spec.NetworkElementRef.UID, element.UID); why != "" {
+		log.FromContext(ctx).Info("the element is not compared with its committed revision", "reason", why)
+
+		return nil
+	}
 	if c == nil {
 		next := &baseline{uid: d.UID, session: st.session, recovered: recovered}
-		if prev != nil && prev.uid == d.UID && prev.committed == 0 {
-			next.degraded = prev.degraded
+		switch {
+		case prev != nil && prev.uid == d.UID:
+			if prev.committed == 0 {
+				next.degraded = prev.degraded
+			}
+		default:
+			// A restarted agent has no record of its own, and leaves the
+			// condition alone until it has compared: with no commit to compare
+			// with, NothingCommitted stays until a commit clears it.
+			next.degraded = nothingCommitted(d)
 		}
 		r.setBaseline(key, next)
 
@@ -743,6 +830,19 @@ func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1al
 	r.setBaseline(key, &baseline{uid: d.UID, session: st.session, committed: epoch, recovered: recovered, degraded: degraded})
 
 	return nil
+}
+
+// nothingCommitted is the deployment's NothingCommitted condition as status
+// holds it, or nil. Adoption sets it when no commit is recorded, and only a
+// commit since, which a comparison then judges, clears it: status keeps it
+// across a restart or a change of leader.
+func nothingCommitted(d *cometv1alpha1.ConfigDeployment) *outcome {
+	c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionDegraded)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != cometv1alpha1.DeploymentReasonNothingCommitted {
+		return nil
+	}
+
+	return &outcome{metav1.ConditionTrue, c.Reason, c.Message}
 }
 
 // degraded is the Degraded condition for the deployment: from the journal's

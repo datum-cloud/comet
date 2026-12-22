@@ -240,6 +240,10 @@ gnmi:
 | `gnmi.username` | Sent with every gNMI call, for an element that does not take the account from the certificate |
 | `gnmi.passwordFile` | A file that holds the password for `gnmi.username`. One trailing line ending is not part of the password |
 
+`comet` refuses a `gnmi.key` or `gnmi.passwordFile` that anyone but its owner
+can read, and names the file. Make each private, for example with
+`chmod 600`.
+
 A relative path is relative to the config file's directory. `~` is not
 expanded. The config file holds no secret itself: it names the files that do,
 so keep the key and the password file readable by you alone.
@@ -258,9 +262,29 @@ can read, and stops it and removes the directory when the command ends,
 including on Ctrl-C or `SIGTERM`. A provider binary must accept that flag, as
 `comet-provider-reference` does.
 
+A `comet` that is killed (`SIGKILL`) cleans up nothing itself:
+
+- On Linux the kernel kills the provider when `comet` dies.
+- On macOS and other systems the provider keeps running until you end it.
+- On Linux and macOS the next command that starts a provider removes the
+  socket directory that was left behind, so nothing can reach a provider that
+  is still running.
+
 Before it connects to the element, `comet` compares the provider's declaration
 for the `Platform`'s `spec.providerPlatform` with `spec.semanticsVersion`. It
 refuses a provider that makes no such declaration or declares another version.
+
+### Element identity
+
+`comet` checks that the device that answers is the element you named:
+
+- An element read from the cluster must report the serial in its
+  `spec.serial`. `comet` refuses another serial and names both. An element
+  without `spec.serial` is not checked.
+- With `--address`, pass `--serial` to name the serial the element must
+  report. Without it the serial is not checked.
+- An element whose `spec.lifecycle` is `Retired` is refused before `comet`
+  starts a provider or connects to it.
 
 ## comet-ssh
 

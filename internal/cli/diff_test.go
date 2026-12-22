@@ -79,7 +79,8 @@ func newDiffFixture(t *testing.T) *diffFixture {
 	}
 	f.element = &cometv1alpha1.NetworkElement{
 		ObjectMeta: metav1.ObjectMeta{Namespace: diffNamespace, Name: diffElement, UID: "uid-element"},
-		Spec:       cometv1alpha1.NetworkElementSpec{Site: "site-1"},
+		// The serial the fake target reports, which Connect checks.
+		Spec: cometv1alpha1.NetworkElementSpec{Site: "site-1", Serial: testSerial},
 		Status: cometv1alpha1.NetworkElementStatus{Resolved: &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{
 			PlatformRef: &cometv1alpha1.InventoryObjectReference{Name: f.platform.Name},
 			GNMI:        &cometv1alpha1.GNMIReach{Addresses: []string{f.host}, Port: f.port, TLSServerName: testServerName},
@@ -98,7 +99,7 @@ func newDiffFixture(t *testing.T) *diffFixture {
 	f.revision = &cometv1alpha1.ConfigRevision{
 		ObjectMeta: metav1.ObjectMeta{Namespace: diffNamespace, Name: diffElement + "-" + digest[:10]},
 		Spec: cometv1alpha1.ConfigRevisionSpec{
-			Target:                     cometv1alpha1.RevisionTarget{Name: diffElement, UID: string(f.element.UID)},
+			Target:                     cometv1alpha1.RevisionTarget{Name: diffElement, UID: string(f.element.UID), Serial: testSerial},
 			Platform:                   cometv1alpha1.RevisionPlatform{Name: f.platform.Name, UID: string(f.platform.UID), SemanticsVersion: referenceVersion},
 			Configuration:              runtime.RawExtension{Raw: raw},
 			SemanticsDigest:            digest,

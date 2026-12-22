@@ -26,6 +26,9 @@ const (
 	// testNamespace is the installation namespace.
 	testNamespace = "comet-system"
 
+	// testSite is the site the cluster serves.
+	testSite = "site-a"
+
 	// stranger is a ServiceAccount that is no writer.
 	stranger = "stranger"
 )
@@ -35,6 +38,7 @@ const (
 func testConfig() *Config {
 	c := &Config{
 		InstallationNamespace: testNamespace,
+		Site:                  testSite,
 		WriterIdentities:      map[string]string{},
 		NamespaceController:   "system:serviceaccount:kube-system:namespace-controller",
 		GarbageCollector:      "system:serviceaccount:kube-system:generic-garbage-collector",
@@ -161,6 +165,15 @@ func (c authoringClient) Create(ctx context.Context, obj client.Object, opts ...
 	setWriter(obj, deploymentRepo)
 
 	return c.Client.Create(ctx, obj, opts...)
+}
+
+// setOwner labels obj as writer's, and removes the reach that the Fleet sync
+// may not set.
+func setOwner(obj *unstructured.Unstructured, writer string) {
+	setWriter(obj, writer)
+	if writer == fleetSync && obj.GetKind() == "NetworkElement" {
+		unstructured.RemoveNestedField(obj.Object, "spec", "reach")
+	}
 }
 
 // setWriter labels obj as writer's, unless it has a writer.

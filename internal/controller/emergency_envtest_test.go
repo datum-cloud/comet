@@ -54,6 +54,8 @@ func TestEmergencyDeletes(t *testing.T) {
 		Spec:       f.element(t, func(*cometv1alpha1.NetworkElement) {}).Spec,
 	}
 	inventory.Spec.Serial = "SN-element-2"
+	// The Fleet sync may not set reach.
+	inventory.Spec.Reach = nil
 	f.createAs(t, fleetSync, inventory)
 	f.enroll(t, baseline)
 	d := f.waitDeployment(t, "Baseline", onSource(baseline))

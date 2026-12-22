@@ -90,6 +90,11 @@ type Config struct {
 	// that writes under it.
 	WriterIdentities map[string]string
 
+	// Site is the site this cluster serves. The Fleet sync may write only the
+	// network elements of this site, so it is required when the fleet-sync
+	// identity is set.
+	Site string
+
 	// NamespaceController and GarbageCollector are the usernames of the
 	// Kubernetes controllers that finish deletions. Both are the same user in
 	// a cluster whose controllers share one credential.
@@ -110,6 +115,9 @@ func (c *Config) BindFlags(fs *flag.FlagSet) {
 		"The username of the Kubernetes namespace controller, which may delete comet objects.")
 	fs.StringVar(&c.GarbageCollector, "garbage-collector-username", serviceAccountPrefix+"kube-system:generic-garbage-collector",
 		"The username of the Kubernetes garbage collector, which may remove its finalizers from comet objects being deleted.")
+	fs.StringVar(&c.Site, "site", "",
+		"The site this cluster serves. Admission refuses a network element of any other site from the fleet-sync writer. "+
+			"Required with --writer-identity=fleet-sync=...")
 	fs.Func("writer-identity",
 		fmt.Sprintf("A managed-by label value and the username that writes under it, as value=username. "+
 			"Repeat it for each writer. Required: %s. Optional: %s.",
@@ -153,6 +161,9 @@ func (c *Config) validate() error {
 	}
 	if c.StuckTargetAfter <= 0 {
 		errs = append(errs, fmt.Errorf("--stuck-target-after %s is not positive", c.StuckTargetAfter))
+	}
+	if _, ok := c.WriterIdentities[fleetSync]; ok && c.Site == "" {
+		errs = append(errs, errors.New("writer fleet-sync is set and --site is not"))
 	}
 	for _, value := range requiredWriters {
 		if _, ok := c.WriterIdentities[value]; !ok {

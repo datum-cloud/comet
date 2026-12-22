@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
+
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
@@ -59,6 +61,69 @@ func TestConnectByFlags(t *testing.T) {
 	case <-conn.Session.Done():
 	default:
 		t.Error("the session is open after cleanup")
+	}
+}
+
+// Connecting by flags with an expected serial that the element does not
+// report fails naming both serials. With the serial it reports, and with
+// none, it connects.
+func TestConnectByFlagsSerial(t *testing.T) {
+	f := newConnectFixture(t)
+	parent := socketParent(t)
+	noKubeconfig(t)
+	target := Target{Addresses: []string{f.host}, Port: f.port, PlatformFile: f.platformFile(t, referencePlatform, referenceVersion)}
+
+	t.Run("another serial", func(t *testing.T) {
+		target := target
+		target.Serial = "SN0002"
+		_, _, err := Connect(t.Context(), f.config(t), target)
+		if err == nil {
+			t.Fatal("Connect returned a session to an element that reports another serial")
+		}
+		for _, want := range []string{`"` + testSerial + `"`, `"SN0002"`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to name serial %s", err, want)
+			}
+		}
+		wantNoConnections(t, f.target)
+		wantNoSocketDir(t, parent)
+	})
+
+	for name, serial := range map[string]string{"matching serial": testSerial, "no serial": ""} {
+		t.Run(name, func(t *testing.T) {
+			target := target
+			target.Serial = serial
+			_, cleanup, err := Connect(t.Context(), f.config(t), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			if got := f.target.Connections(); got != 1 {
+				t.Errorf("target connections = %d, want 1", got)
+			}
+			cleanup()
+			wantNoConnections(t, f.target)
+			wantNoSocketDir(t, parent)
+		})
+	}
+}
+
+// The serial flag is registered beside the address flag, and belongs to an
+// element reached by flags.
+func TestSerialFlag(t *testing.T) {
+	var target Target
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	target.AddFlags(fs)
+	if err := fs.Parse([]string{"--serial", testSerial}); err != nil {
+		t.Fatal(err)
+	}
+	if target.Serial != testSerial {
+		t.Errorf("serial = %q, want %q", target.Serial, testSerial)
+	}
+	target.Element = "leaf-1"
+	_, _, err := Connect(t.Context(), &Config{}, target)
+	if err == nil || !strings.Contains(err.Error(), "--address") {
+		t.Errorf("error = %v, want --serial alone to need --address", err)
 	}
 }
 

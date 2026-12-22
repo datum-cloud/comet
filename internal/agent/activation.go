@@ -1,0 +1,610 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/clock"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/gnmi"
+	"go.datum.net/comet/internal/render"
+)
+
+// +kubebuilder:rbac:groups=comet.datumapis.com,resources=activationjournals,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups=comet.datumapis.com,resources=releaseauthorizations,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=namespaces,resourceNames=kube-system,verbs=get
+
+// maxActivations bounds the deployments checked at once.
+const maxActivations = 16
+
+// clusterNamespace is the namespace whose UID identifies the cluster, as in
+// Galactic.
+const clusterNamespace = "kube-system"
+
+// Applier applies an epoch that the agent has accepted. It is called once per
+// epoch, after the journal records the epoch as Accepted. An epoch whose
+// Accepted entry is in the journal is never passed to it again, also after a
+// restart, so it finishes or recovers an epoch from the journal itself.
+//
+// An agent that stops after the Accepted write and before Apply returns
+// leaves the epoch Accepted and never applied. Only resuming or recovering
+// it from the journal, which #54 adds, moves it on.
+//
+// An agent without an Applier still creates and binds each element's journal
+// while its deployment is at epoch zero, so a deployment promoted before the
+// agent can apply needs no adoption. It accepts no epoch and reports
+// ActivationNotSupported.
+type Applier interface {
+	Apply(ctx context.Context, a *Activation) error
+}
+
+// Activation is an accepted epoch and what it was checked with.
+type Activation struct {
+	// Deployment is the deployment as it was when the epoch was accepted.
+	Deployment *cometv1alpha1.ConfigDeployment
+	// Journal is the journal as written with the epoch Accepted.
+	Journal  *cometv1alpha1.ActivationJournal
+	Revision *cometv1alpha1.ConfigRevision
+	Platform *cometv1alpha1.Platform
+	// Rendered is the request the agent rendered, whose digest is the
+	// promoted one.
+	Rendered *render.Rendered
+	// Session is the verified session the checks ran on.
+	Session *gnmi.Session
+}
+
+// activationConfig is what the activation reconciler takes from setup.
+type activationConfig struct {
+	// applier is nil while the agent cannot apply.
+	applier Applier
+	// accepting runs right before the Accepted write. Tests hold it to make
+	// two agents race.
+	accepting func(types.NamespacedName)
+	// between runs between the two passes. Tests change objects there.
+	between func(types.NamespacedName)
+}
+
+// activationReconciler accepts each deployment's active epoch at the agent's
+// site, or records why not, and hands an accepted one to the Applier. It
+// writes the ActivationJournal, and in the deployment's status the journal's
+// fields and the Accepted and RecoveryConflict conditions.
+//
+// It checks a promotion twice, on reads from the API server: before it reads
+// the element, renders and checks out-of-band management, and again before
+// it writes Accepted. The write is an update of the journal it read, so two
+// agents never both accept one epoch.
+type activationReconciler struct {
+	elements  networkElementReconciler
+	live      client.Reader
+	providers *providers
+	clock     clock.Clock
+	config    activationConfig
+	// check is checkOutOfBand, except in tests.
+	check func(context.Context, managedElement, []string) (outcome, error)
+
+	mu      sync.Mutex
+	cluster string
+}
+
+func newActivationReconciler(elements networkElementReconciler, live client.Reader, providers *providers, c clock.Clock, config activationConfig) *activationReconciler {
+	return &activationReconciler{elements: elements, live: live, providers: providers, clock: c, config: config, check: checkOutOfBand}
+}
+
+func (*activationReconciler) options() controller.Options {
+	return controller.Options{
+		MaxConcurrentReconciles: maxActivations,
+		RateLimiter:             workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](backoffMin, backoffMax),
+	}
+}
+
+// promotion is what an active epoch was checked with.
+type promotion struct {
+	deployment    *cometv1alpha1.ConfigDeployment
+	element       *cometv1alpha1.NetworkElement
+	journal       *cometv1alpha1.ActivationJournal
+	revision      *cometv1alpha1.ConfigRevision
+	platform      *cometv1alpha1.Platform
+	authorization *cometv1alpha1.ReleaseAuthorization
+	st            state
+	opened        settings
+}
+
+// Reconcile accepts one deployment's active epoch, or records why it does not.
+func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	key := req.NamespacedName
+	var d cometv1alpha1.ConfigDeployment
+	if err := r.elements.client.Get(ctx, key, &d); err != nil {
+		return reconcile.Result{}, client.IgnoreNotFound(err)
+	}
+	var element cometv1alpha1.NetworkElement
+	if err := r.elements.client.Get(ctx, key, &element); client.IgnoreNotFound(err) != nil {
+		return reconcile.Result{}, err
+	} else if err != nil || !r.elements.holds(&element) {
+		return reconcile.Result{}, nil
+	}
+	// The journal is bound first, also by an agent that cannot apply, so a
+	// deployment promoted later has one. Binding reads and writes only the
+	// API server, never the element.
+	journal, conflict, err := r.bind(ctx, &d)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	if r.config.applier == nil {
+		return reconcile.Result{}, r.report(ctx, &d, journal, waiting(cometv1alpha1.DeploymentReasonActivationNotSupported,
+			"this agent cannot apply a revision yet, so it accepts no epoch of deployment %s", d.Name), conflict)
+	}
+	if conflict != nil {
+		// Without a journal there is no binding to report.
+		return reconcile.Result{}, r.report(ctx, &d, journal, conflict, conflict)
+	}
+	entry, v := journalVerdict(journal, &d)
+	if entry != nil {
+		return reconcile.Result{}, r.report(ctx, &d, journal, nil, nil)
+	}
+	if v != nil {
+		return reconcile.Result{}, r.decline(ctx, &d, journal, v)
+	}
+
+	p := &promotion{deployment: &d, element: &element, journal: journal}
+	first, err := r.checkLive(ctx, p)
+	if err != nil {
+		return reconcile.Result{}, errors.Join(err, r.decline(ctx, &d, journal, first))
+	}
+	var rendered *render.Rendered
+	byElement := first == nil
+	if byElement {
+		rendered, first, err = r.checkElement(ctx, p)
+		if p.st.session != nil && p.st.session.Err() != nil {
+			// Sessions queues the element again.
+			return reconcile.Result{}, nil
+		}
+		if err != nil {
+			return reconcile.Result{}, errors.Join(err, r.decline(ctx, &d, journal, first))
+		}
+	}
+	if first != nil && !first.final {
+		return reconcile.Result{}, r.decline(ctx, &d, journal, first)
+	}
+
+	// Everything read from the API server can have changed meanwhile. A
+	// final verdict is recorded, like an acceptance, only if the second pass
+	// agrees with it.
+	if r.config.between != nil {
+		r.config.between(key)
+	}
+	again := &promotion{element: &element, journal: journal}
+	if changed, err := r.unchanged(ctx, p, again); err != nil || changed {
+		// The change queues the deployment.
+		return reconcile.Result{}, err
+	}
+	second, err := r.checkLive(ctx, again)
+	if err != nil || second != nil {
+		return reconcile.Result{}, errors.Join(err, r.decline(ctx, again.deployment, journal, second))
+	}
+	if first != nil {
+		if !byElement {
+			// The first pass refused what the second pass permits, so a
+			// change it did not see, such as to the authorization, queues the
+			// deployment.
+			return reconcile.Result{}, nil
+		}
+
+		return reconcile.Result{}, r.decline(ctx, again.deployment, journal, first)
+	}
+
+	return r.accept(ctx, again, rendered)
+}
+
+// bind returns the element's journal bound to the deployment, after creating
+// or rebinding it if it may. It returns nil and a verdict for a journal the
+// agent may not create, and the journal and a verdict for one bound elsewhere.
+func (r *activationReconciler) bind(ctx context.Context, d *cometv1alpha1.ConfigDeployment) (*cometv1alpha1.ActivationJournal, *verdict, error) {
+	cluster, err := r.clusterID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var j cometv1alpha1.ActivationJournal
+	err = r.live.Get(ctx, client.ObjectKeyFromObject(d), &j)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, nil, fmt.Errorf("get the activation journal: %w", err)
+	}
+	if err != nil {
+		if d.Spec.ActivationEpoch != 0 {
+			// An empty journal would accept a spent epoch again.
+			return nil, waiting(cometv1alpha1.DeploymentReasonJournalMissing,
+				"element %s has no ActivationJournal, and deployment %s is at epoch %d: the agent accepts no epoch until the element is adopted, which compares it with the revision it should run",
+				d.Name, d.Name, d.Spec.ActivationEpoch), nil
+		}
+		created := newJournal(d, cluster)
+		if err := r.elements.client.Create(ctx, created); err != nil {
+			// Another agent can have created it. The next attempt reads it.
+			return nil, nil, fmt.Errorf("create the activation journal: %w", err)
+		}
+
+		return created, nil, nil
+	}
+
+	switch {
+	case j.Spec.ClusterID != cluster:
+		return &j, conflicted("ActivationJournal %s is bound to cluster %s, and this is cluster %s: the agent accepts no epoch of deployment %s. Delete the journal only if the element runs no revision from that cluster",
+			j.Name, j.Spec.ClusterID, cluster, d.Name), nil
+	case j.Spec.DeploymentUID == string(d.UID):
+		return &j, nil, nil
+	case d.Spec.Rebind == nil || d.Spec.Rebind.FromDeploymentUID != j.Spec.DeploymentUID:
+		return &j, conflicted("ActivationJournal %s is bound to deployment UID %s, and deployment %s has UID %s: set rebind.fromDeploymentUID to %s in the element's Enrollment once the old deployment is gone for good",
+			j.Name, j.Spec.DeploymentUID, d.Name, d.UID, j.Spec.DeploymentUID), nil
+	}
+	if e := pendingEpoch(&j); e != nil {
+		return &j, conflicted("ActivationJournal %s is bound to deployment UID %s, whose epoch %d is pending (%s): the agent rebinds it to deployment %s once that epoch has an outcome",
+			j.Name, j.Spec.DeploymentUID, e.Epoch, e.Stage, d.Name), nil
+	}
+	next := rebound(&j, d)
+	if err := r.elements.client.Update(ctx, next); err != nil {
+		return nil, nil, fmt.Errorf("rebind the activation journal: %w", err)
+	}
+
+	return next, nil, nil
+}
+
+func conflicted(format string, args ...any) *verdict {
+	return waiting(cometv1alpha1.DeploymentReasonRecoveryConflict, format, args...)
+}
+
+// clusterID returns the UID of the cluster's kube-system namespace, which
+// never changes.
+func (r *activationReconciler) clusterID(ctx context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cluster != "" {
+		return r.cluster, nil
+	}
+	var ns corev1.Namespace
+	if err := r.live.Get(ctx, types.NamespacedName{Name: clusterNamespace}, &ns); err != nil {
+		return "", fmt.Errorf("get the cluster ID: %w", err)
+	}
+	r.cluster = string(ns.UID)
+
+	return r.cluster, nil
+}
+
+// checkLive checks the promotion against the authorization and the revision,
+// read from the API server. It fills in p.
+func (r *activationReconciler) checkLive(ctx context.Context, p *promotion) (*verdict, error) {
+	d := p.deployment
+	var authorization cometv1alpha1.ReleaseAuthorization
+	err := r.live.Get(ctx, types.NamespacedName{Namespace: d.Namespace, Name: d.Spec.AuthorizationRef.Name}, &authorization)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("get the authorization: %w", err)
+	}
+	p.authorization = &authorization
+	if err != nil {
+		p.authorization = nil
+	}
+	if v := checkAuthorization(d, p.authorization, p.journal); v != nil {
+		return v, nil
+	}
+
+	if d.Spec.NetworkElementRef.UID != string(p.element.UID) {
+		return waiting(cometv1alpha1.DeploymentReasonElementNotReady,
+			"deployment %s names an earlier NetworkElement %s, which was deleted: the agent accepts no epoch of it", d.Name, p.element.Name), nil
+	}
+	p.platform = &cometv1alpha1.Platform{}
+	name := resolvedPlatform(p.element)
+	err = r.live.Get(ctx, types.NamespacedName{Namespace: d.Namespace, Name: name}, p.platform)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("get the platform: %w", err)
+	}
+	if name == "" || err != nil {
+		return waiting(cometv1alpha1.DeploymentReasonPlatformNotSupported,
+			"element %s has no Platform that exists: set platformRef on the NetworkElement or its binding to one that does", p.element.Name), nil
+	}
+
+	name = d.Spec.ActiveRevisionRef.Name
+	p.revision = &cometv1alpha1.ConfigRevision{}
+	err = r.live.Get(ctx, types.NamespacedName{Namespace: d.Namespace, Name: name}, p.revision)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("get the active revision: %w", err)
+	}
+	if err != nil {
+		return waiting(cometv1alpha1.DeploymentReasonRevisionNotFound,
+			"the active ConfigRevision %s of deployment %s does not exist: the controller creates it again from the element's intent, and the agent retries", name, d.Name), nil
+	}
+
+	return checkRevision(d, p.revision, p.element, p.platform), nil
+}
+
+// checkElement checks out-of-band management on the live session, renders
+// the active revision for the element as it is, and matches the promoted
+// rendered digest. The check ran once for the session already, but
+// management can have moved in band without ending it.
+func (r *activationReconciler) checkElement(ctx context.Context, p *promotion) (*render.Rendered, *verdict, error) {
+	d, element, platform := p.deployment, p.element, p.platform
+	st, opened, open := r.elements.sessions.verified(client.ObjectKeyFromObject(element))
+	p.st, p.opened = st, opened
+	if !open {
+		p.st.session = nil
+
+		return nil, waiting(cometv1alpha1.DeploymentReasonNoSession,
+			"the agent holds no verified session to element %s: see the Reachable and IdentityVerified conditions of the NetworkElement", element.Name), nil
+	}
+	if current, err := r.elements.current(ctx, element, &opened); err != nil || !current {
+		return nil, noCurrentSession(element), err
+	}
+	if supported := platformSupported(platform, st.identity.OSVersion, st.session.Redact); supported.status != metav1.ConditionTrue {
+		return nil, waiting(cometv1alpha1.DeploymentReasonPlatformNotSupported,
+			"element %s cannot be rendered on Platform %s: %s", element.Name, platform.Name, supported.message), nil
+	}
+	provider, ok := r.providers.live(platform)
+	if !ok {
+		return nil, waiting(cometv1alpha1.DeploymentReasonProviderUnavailable,
+			"the agent has no connection to provider %s of Platform %s that serves semantics version %s: the agent keeps trying to connect",
+			platform.Spec.Provider, platform.Name, platform.Spec.SemanticsVersion), nil
+	}
+	details, err := declarationDetails(platform.Status.Declaration)
+	if err != nil {
+		return nil, nil, err
+	}
+	owned, never, err := ownedPaths(platform)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Before the render: an element that moved in band waits, and its
+	// changed config never counts as a final digest mismatch.
+	result, err := runCheck(ctx, r.clock, r.check, st.session, platform.Spec.NeverOwnedPaths)
+	if err != nil {
+		return nil, waiting(cometv1alpha1.DeploymentReasonReadFailed,
+			"the agent could not read the interfaces of element %s to check that it is managed out of band: the agent retries", element.Name), fmt.Errorf("check %s: %w", element.Name, err)
+	}
+	if result.status != metav1.ConditionTrue {
+		return nil, waiting(cometv1alpha1.DeploymentReasonInBandManagement,
+			"element %s is not managed out of band: %s: the agent accepts epoch %d once it is", element.Name, result.message, d.Spec.ActivationEpoch), nil
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
+	config, err := st.session.ReadOwned(readCtx, owned, never)
+	cancel()
+	if err != nil {
+		// The error can hold the element's own text.
+		return nil, waiting(cometv1alpha1.DeploymentReasonReadFailed,
+			"the agent could not read the owned config of element %s: the agent retries", element.Name), fmt.Errorf("read the owned config of %s: %w", element.Name, err)
+	}
+	rendered, err := render.Render(ctx, bounded{provider}, render.Input{
+		Revision: p.revision, Platform: platform, UnusedPort: details.GetUnusedPort(),
+		OSTrain: st.identity.OSVersion, Interfaces: config.Interfaces,
+	})
+	if refused, ok := errors.AsType[*render.RefusedError](err); ok {
+		reason := cometv1alpha1.DeploymentReasonRequestRefused
+		if refused.ByProvider {
+			reason = cometv1alpha1.DeploymentReasonCompileRefused
+		}
+		lines := refused.Reasons
+		if n := len(lines) - maxShownRefusals; n > 0 {
+			lines = append(slices.Clone(lines[:maxShownRefusals]), fmt.Sprintf("and %d more", n))
+		}
+		for i := range lines {
+			lines[i] = st.session.RedactAll(lines[i])
+		}
+
+		return nil, waiting(reason, "ConfigRevision %s cannot be rendered for element %s as it is now:\n- %s\nThe agent accepts epoch %d once it can",
+			p.revision.Name, element.Name, strings.Join(lines, "\n- "), d.Spec.ActivationEpoch), nil
+	}
+	if err != nil {
+		return nil, waiting(cometv1alpha1.DeploymentReasonProviderUnavailable,
+			"a call to provider %s of Platform %s failed: the agent retries", platform.Spec.Provider, platform.Name), fmt.Errorf("render %s: %w", p.revision.Name, err)
+	}
+	if rendered.Digest != d.Spec.RenderedDigest {
+		return nil, refusedFor(cometv1alpha1.DeploymentReasonDigestMismatch,
+			"epoch %d of deployment %s promotes rendered digest %s, and ConfigRevision %s renders for element %s as %s now: the agent never applies it. A new release promotes the revision as it renders now",
+			d.Spec.ActivationEpoch, d.Name, d.Spec.RenderedDigest, p.revision.Name, element.Name, rendered.Digest), nil
+	}
+
+	return rendered, nil, nil
+}
+
+func noCurrentSession(element *cometv1alpha1.NetworkElement) *verdict {
+	return waiting(cometv1alpha1.DeploymentReasonNoSession,
+		"the agent has no session yet that was opened with the current settings of element %s: see the Reachable condition of the NetworkElement", element.Name)
+}
+
+// unchanged reads the deployment, the element and the platform again from
+// the API server into again. It reports changed when one is not as p checked
+// it, or the session is not the one the checks ran on. The first pass can
+// have stopped before it read the platform or the session; then only what it
+// read is compared.
+func (r *activationReconciler) unchanged(ctx context.Context, p, again *promotion) (changed bool, err error) {
+	key := client.ObjectKeyFromObject(p.deployment)
+	var d cometv1alpha1.ConfigDeployment
+	if err := r.live.Get(ctx, key, &d); err != nil {
+		return true, client.IgnoreNotFound(err)
+	}
+	if d.UID != p.deployment.UID || d.Generation != p.deployment.Generation {
+		return true, nil
+	}
+	var element cometv1alpha1.NetworkElement
+	if err := r.live.Get(ctx, key, &element); err != nil {
+		return true, client.IgnoreNotFound(err)
+	}
+	if element.UID != p.element.UID || element.Generation != p.element.Generation || !r.elements.holds(&element) ||
+		!equality.Semantic.DeepEqual(element.Status.Resolved, p.element.Status.Resolved) {
+		return true, nil
+	}
+	if p.platform != nil {
+		var platform cometv1alpha1.Platform
+		if err := r.live.Get(ctx, client.ObjectKeyFromObject(p.platform), &platform); err != nil {
+			return true, client.IgnoreNotFound(err)
+		}
+		if platform.UID != p.platform.UID || platform.ResourceVersion != p.platform.ResourceVersion {
+			return true, nil
+		}
+	}
+	if p.st.session != nil {
+		if current, err := r.elements.current(ctx, &element, &p.opened); err != nil || !current {
+			return true, err
+		}
+		if session, ok := r.elements.sessions.Get(key); !ok || session != p.st.session {
+			return true, nil
+		}
+	}
+	again.deployment, again.element = &d, &element
+
+	return false, nil
+}
+
+// accept records the epoch as Accepted and hands it to the Applier. The
+// update fails if another agent wrote the journal since it was read.
+func (r *activationReconciler) accept(ctx context.Context, p *promotion, rendered *render.Rendered) (reconcile.Result, error) {
+	key := client.ObjectKeyFromObject(p.deployment)
+	if r.config.accepting != nil {
+		r.config.accepting(key)
+	}
+	next := accepted(p.journal, p.deployment, rendered.Digest, metav1.NewTime(r.clock.Now()))
+	if err := r.elements.client.Update(ctx, next); err != nil {
+		if apierrors.IsConflict(err) {
+			// The other writer's update queues the deployment, and the next
+			// attempt reads what it recorded.
+			return reconcile.Result{}, nil
+		}
+
+		return reconcile.Result{}, fmt.Errorf("record epoch %d as Accepted: %w", p.deployment.Spec.ActivationEpoch, err)
+	}
+	log.FromContext(ctx).Info("accepted an epoch", "epoch", p.deployment.Spec.ActivationEpoch, "revision", p.revision.Name)
+
+	err := r.config.applier.Apply(ctx, &Activation{
+		Deployment: p.deployment, Journal: next, Revision: p.revision, Platform: p.platform, Rendered: rendered, Session: p.st.session,
+	})
+
+	return reconcile.Result{}, errors.Join(err, r.report(ctx, p.deployment, next, nil, nil))
+}
+
+// decline reports a verdict, after recording a final one in the journal. The
+// record and the raised high-water mark come first, so the epoch is never
+// reported as refused for good while the journal could still accept it.
+func (r *activationReconciler) decline(ctx context.Context, d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal, v *verdict) error {
+	if v == nil {
+		return nil
+	}
+	if v.final && !v.recorded {
+		next := refused(j, d, v, metav1.NewTime(r.clock.Now()))
+		if err := r.elements.client.Update(ctx, next); err != nil {
+			return fmt.Errorf("record epoch %d as refused: %w", d.Spec.ActivationEpoch, err)
+		}
+		j = next
+		v.message = next.Spec.Refused.Detail
+	}
+
+	return r.report(ctx, d, j, v, nil)
+}
+
+// maxReportAttempts bounds the status patches of one report. Staging writes
+// the same status, so a patch can lose the lock to it.
+const maxReportAttempts = 5
+
+// report writes the journal's fields and the conditions to the deployment's
+// status, if that changes it. declined is nil when the journal holds the
+// active epoch, and conflict when the journal is bound to this deployment.
+//
+// The patch is locked, so it never pairs a verdict with a spec it was not
+// decided for. When it loses the lock, report reads the deployment again and
+// retries only while its spec is the one decided for.
+func (r *activationReconciler) report(ctx context.Context, d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal, declined, conflict *verdict) error {
+	for attempt := 1; ; attempt++ {
+		err := r.patchReport(ctx, d, j, declined, conflict)
+		if !apierrors.IsConflict(err) || attempt == maxReportAttempts {
+			return err
+		}
+		var latest cometv1alpha1.ConfigDeployment
+		if err := r.live.Get(ctx, client.ObjectKeyFromObject(d), &latest); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if latest.UID != d.UID || latest.Generation != d.Generation {
+			// The change queues the deployment.
+			return nil
+		}
+		d = &latest
+	}
+}
+
+func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal, declined, conflict *verdict) error {
+	before := d.DeepCopy()
+	reportJournal(&d.Status, d, j)
+
+	acceptance := outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonAccepted, ""}
+	if declined != nil {
+		acceptance = declined.outcome
+	} else if entry := journalEpoch(j, d.Spec.ActivationEpoch); entry != nil {
+		acceptance.message = fmt.Sprintf("the agent accepted epoch %d of deployment %s, ConfigRevision %s, and journaled it as %s", entry.Epoch, d.Name, entry.Revision, entry.Stage)
+	}
+	recovery := outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonJournalBound,
+		fmt.Sprintf("the element's ActivationJournal is bound to deployment %s in this cluster", d.Name)}
+	if conflict != nil {
+		recovery = outcome{metav1.ConditionTrue, conflict.reason, conflict.message}
+	}
+	for conditionType, o := range map[string]outcome{
+		cometv1alpha1.DeploymentConditionAccepted:         acceptance,
+		cometv1alpha1.DeploymentConditionRecoveryConflict: recovery,
+	} {
+		if conditionType == cometv1alpha1.DeploymentConditionRecoveryConflict && j == nil {
+			continue
+		}
+		meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
+			Type: conditionType, Status: o.status, Reason: o.reason,
+			Message:            fmt.Sprintf("%.*s", maxConditionMessage, o.message),
+			ObservedGeneration: d.Generation,
+		})
+	}
+	if equality.Semantic.DeepEqual(before.Status, d.Status) {
+		return nil
+	}
+
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := r.elements.client.Status().Patch(ctx, d, patch); err != nil {
+		return client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
+	}
+
+	return nil
+}
+
+// authorizedDeployments maps an authorization to the deployments it names,
+// and to those whose active epoch names it.
+func (r *activationReconciler) authorizedDeployments(ctx context.Context, obj client.Object) []reconcile.Request {
+	var requests []reconcile.Request
+	if authorization, ok := obj.(*cometv1alpha1.ReleaseAuthorization); ok {
+		for _, target := range authorization.Spec.Deployments {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: target.Deployment}})
+		}
+	}
+	var deployments cometv1alpha1.ConfigDeploymentList
+	if err := r.elements.client.List(ctx, &deployments, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "list deployments for an authorization", "authorization", obj.GetName())
+
+		return requests
+	}
+	for i := range deployments.Items {
+		if ref := deployments.Items[i].Spec.AuthorizationRef; ref != nil && ref.Name == obj.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&deployments.Items[i])})
+		}
+	}
+
+	return requests
+}

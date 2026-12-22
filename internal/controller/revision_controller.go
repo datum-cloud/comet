@@ -393,6 +393,10 @@ func releaseRevisions(release *cometv1alpha1.ReleaseAuthorization) []string {
 	for _, target := range release.Spec.Deployments {
 		out = append(out, target.Revision)
 	}
+	// The revision a repair takes a member back to.
+	for _, member := range release.Status.LeftBehind {
+		out = append(out, member.Revision)
+	}
 
 	return out
 }

@@ -191,10 +191,10 @@ func (f *fixture) waitVerified(t *testing.T, r *cometv1alpha1.ReleaseAuthorizati
 	return got
 }
 
-// consistently fails if check fails within the duration.
-func consistently(t *testing.T, d time.Duration, check func() error) {
+// consistently fails if check fails within a second.
+func consistently(t *testing.T, check func() error) {
 	t.Helper()
-	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if err := check(); err != nil {
 			t.Fatal(err)
 		}
@@ -204,7 +204,7 @@ func consistently(t *testing.T, d time.Duration, check func() error) {
 // staysUnverified fails if the release gets recoveryVerified within a second.
 func (f *fixture) staysUnverified(t *testing.T, r *cometv1alpha1.ReleaseAuthorization) {
 	t.Helper()
-	consistently(t, time.Second, func() error {
+	consistently(t, func() error {
 		var got cometv1alpha1.ReleaseAuthorization
 		if err := f.Get(t.Context(), client.ObjectKeyFromObject(r), &got); err != nil {
 			return err
@@ -585,7 +585,7 @@ func testRepairFirstFails(t *testing.T, f *fixture) {
 		t.Errorf("domain = %+v, want Stopped at element-1", domain)
 	}
 	// Nothing more is promoted, and nothing is retried.
-	consistently(t, time.Second, func() error {
+	consistently(t, func() error {
 		for element, epoch := range map[string]int64{"element-1": 4, "element-2": 2} {
 			if got := f.deploymentOf(t, element).Spec.ActivationEpoch; got != epoch {
 				return fmt.Errorf("epoch of %s = %d, want %d", element, got, epoch)

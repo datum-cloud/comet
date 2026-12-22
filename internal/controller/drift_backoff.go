@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -45,7 +46,7 @@ const (
 
 // restoreDelay returns how long after the last of count restores in a row the
 // next one may start: nothing before the first restore, then 5, 10, 20 and 40
-// minutes, and an hour from the fifth on.
+// minutes, and an hour once five are counted.
 func restoreDelay(count int32) time.Duration {
 	if count <= 0 {
 		return 0
@@ -82,7 +83,9 @@ func countRestore(d *cometv1alpha1.ConfigDeployment, restored bool, now time.Tim
 	record := d.Status.DriftRestore
 	if epoch := d.Spec.ActivationEpoch; restored && epoch > 0 && (record == nil || epoch > record.Epoch) {
 		next := &cometv1alpha1.DriftRestoreRecord{Count: 1, Epoch: epoch, LastPromotedAt: metav1.NewTime(now.Truncate(time.Second))}
-		if record != nil {
+		// A release that committed between the last restore counted and this
+		// one has reset the count, also if the controller did not see it then.
+		if c := committed(d); record != nil && (c == nil || c.epoch <= record.Epoch || c.epoch >= epoch) {
 			// More restores than reach the ceiling all wait the same.
 			next.Count = min(record.Count, 1<<20) + 1
 		}
@@ -114,6 +117,9 @@ func countRestore(d *cometv1alpha1.ConfigDeployment, restored bool, now time.Tim
 // countRestores brings every deployment's status.driftRestore up to date, and
 // returns how long until the first reset window ends, or 0. A deployment it
 // writes is left as the API server returned it, so the run goes on with it.
+// One that changed since it was read is left as it was read: nothing is
+// promoted there from a stale read, and its change runs the authorization
+// again.
 func (r *releaseReconciler) countRestores(ctx context.Context, authorizations []cometv1alpha1.ReleaseAuthorization,
 	deployments map[string]*cometv1alpha1.ConfigDeployment) (time.Duration, error) {
 	var wait time.Duration
@@ -127,7 +133,13 @@ func (r *releaseReconciler) countRestores(ctx context.Context, authorizations []
 		}
 		before := d.DeepCopy()
 		d.Status.DriftRestore = record
-		if err := patchStatus(ctx, r.client, before, d); err != nil {
+		err := patchStatus(ctx, r.client, before, d)
+		if apierrors.IsConflict(err) {
+			d.Status.DriftRestore = before.Status.DriftRestore
+
+			continue
+		}
+		if err != nil {
 			return 0, err
 		}
 	}

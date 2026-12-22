@@ -88,9 +88,14 @@ func TestCountRestore(t *testing.T) {
 		want     *cometv1alpha1.DriftRestoreRecord
 		wait     time.Duration
 	}{
-		"the restore already counted":                {func(dep) {}, true, record(2, 2, last), 0},
-		"its commit":                                 {applied, true, record(2, 2, last), 0},
-		"the next restore":                           {func(d dep) { d.Spec.ActivationEpoch = 3 }, true, record(3, 3, now), 0},
+		"the restore already counted": {func(dep) {}, true, record(2, 2, last), 0},
+		"its commit":                  {applied, true, record(2, 2, last), 0},
+		"the next restore":            {func(d dep) { d.Spec.ActivationEpoch = 3 }, true, record(3, 3, now), 0},
+		"the next restore, after an unseen release": {func(d dep) {
+			d.Spec.ActivationEpoch = 3
+			applied(d)
+			d.Spec.ActivationEpoch = 4
+		}, true, record(1, 4, now), 0},
 		"the first restore":                          {func(d dep) { d.Status.DriftRestore = nil }, true, record(1, 2, now), 0},
 		"the first restore after a reset":            {func(d dep) { d.Status.DriftRestore = record(0, 1, last) }, true, record(1, 2, now), 0},
 		"no record and no restore":                   {func(d dep) { d.Status.DriftRestore = nil }, false, nil, 0},

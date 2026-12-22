@@ -187,7 +187,7 @@ func (f *fixture) commitRestore(t *testing.T, element string, at time.Time) {
 // staysAt fails if the deployment leaves this epoch within a second.
 func (f *fixture) staysAt(t *testing.T, epoch int64, elements ...string) {
 	t.Helper()
-	consistently(t, time.Second, func() error {
+	consistently(t, func() error {
 		for _, element := range elements {
 			if got := f.deploymentOf(t, element).Spec.ActivationEpoch; got != epoch {
 				return fmt.Errorf("epoch of %s = %d, want it to stay %d", element, got, epoch)

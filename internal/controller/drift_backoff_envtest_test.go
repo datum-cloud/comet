@@ -29,12 +29,12 @@ func (f *fixture) clearDriftAt(t *testing.T, element string, at time.Time) {
 	})
 }
 
-// heartbeat has the agent report at this time. The controller's own timer
-// runs on the real clock, so after a step of the fake one this report is what
-// runs the authorization again.
-func (f *fixture) heartbeat(t *testing.T, element string, at time.Time) {
+// heartbeat has element-1's agent report at this time. The controller's own
+// timer runs on the real clock, so after a step of the fake one this report
+// is what runs the authorization again.
+func (f *fixture) heartbeat(t *testing.T, at time.Time) {
 	t.Helper()
-	f.report(t, element, func(d *cometv1alpha1.ConfigDeployment) { d.Status.HeartbeatTime = &metav1.Time{Time: at} })
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { d.Status.HeartbeatTime = &metav1.Time{Time: at} })
 }
 
 // waitRecord waits until the controller's record of the deployment's drift
@@ -105,7 +105,7 @@ func TestDriftRestoreBackoff(t *testing.T) {
 		// started.
 		f.waitRestoreCandidate(t, "element-1", committed["element-1"])
 		clk.Step(delay - time.Second)
-		f.heartbeat(t, "element-1", clk.Now())
+		f.heartbeat(t, clk.Now())
 		f.staysAt(t, epoch, "element-1")
 		if d := f.deploymentOf(t, "element-1"); !drifted(d) || d.Status.Drift == nil || !d.Status.Drift.DetectedAt.Time.Equal(at) {
 			t.Errorf("wait %d: Drifted = %t with report %+v, want the drift still reported since %s", i+1, drifted(d), d.Status.Drift, at.UTC())
@@ -125,7 +125,7 @@ func TestDriftRestoreBackoff(t *testing.T) {
 		}
 
 		clk.Step(time.Second)
-		f.heartbeat(t, "element-1", clk.Now())
+		f.heartbeat(t, clk.Now())
 		epoch++
 		f.waitRestore(t, a, "element-1", committed["element-1"], epoch)
 		wantRecordedNow(f.waitRecord(t, "element-1", int32(i+2), epoch))
@@ -140,7 +140,7 @@ func TestDriftRestoreBackoff(t *testing.T) {
 		return candidateName(d) != committed["element-1"]
 	})
 	f.stageOn(t, "element-1", candidateName(current), cometv1alpha1.ChangeClassNonDisruptive)
-	released := f.nextRelease(t, "release-1", 2, "element-1", next())
+	released := f.nextRelease(t, "release-8", 2, "element-1", next())
 	f.waitRecord(t, "element-1", 0, epoch)
 	epoch += 2
 	f.drift(t, "element-1", next())
@@ -152,8 +152,8 @@ func TestDriftRestoreBackoff(t *testing.T) {
 	f.commitRestore(t, "element-1", next())
 	f.clearDriftAt(t, "element-1", clk.Now())
 	clk.Step(restoreResetWindow - time.Second)
-	f.heartbeat(t, "element-1", clk.Now())
-	consistently(t, time.Second, func() error {
+	f.heartbeat(t, clk.Now())
+	consistently(t, func() error {
 		if record := f.deploymentOf(t, "element-1").Status.DriftRestore; record == nil || record.Count != 1 {
 			return fmt.Errorf("record = %+v, want the count left at 1", record)
 		}
@@ -161,7 +161,7 @@ func TestDriftRestoreBackoff(t *testing.T) {
 		return nil
 	})
 	clk.Step(time.Second)
-	f.heartbeat(t, "element-1", clk.Now())
+	f.heartbeat(t, clk.Now())
 	f.waitRecord(t, "element-1", 0, epoch)
 	f.drift(t, "element-1", next())
 	f.waitRestore(t, a, "element-1", released, epoch+1)

@@ -255,7 +255,8 @@ func TestOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if want := (Options{Site: "value", ProviderCert: "value", ProviderKey: "value", ProviderCA: "value", ProviderPort: 9443}); opts != want {
+	if want := (Options{Site: "value", ProviderCert: "value", ProviderKey: "value", ProviderCA: "value", ProviderPort: 9443,
+		HoldDown: 30 * time.Second, FlapCount: 3, FlapWindow: 10 * time.Minute}); opts != want {
 		t.Errorf("options = %+v, want %+v", opts, want)
 	}
 	if err := opts.Check(); err != nil {

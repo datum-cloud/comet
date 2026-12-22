@@ -348,6 +348,19 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 		phases[i] = memberPhaseOf(deployments[member], release, targets[member], authorizations)
 	}
 	if domain.FailedMember != "" {
+		// A member's own failure replaces a cause taken from another domain or
+		// target, so that the domain names the member that failed in it, and a
+		// Degraded one is left to a repair rather than splitting the domain.
+		if !slices.Contains(domain.Members, domain.FailedMember) {
+			for i, member := range domain.Members {
+				if phases[i] == memberFailed || phases[i] == memberLost {
+					domain.FailedMember = member
+
+					break
+				}
+			}
+		}
+
 		return r.returnDomain(ctx, release, domain, phases, deployments, authorizations, progress)
 	}
 

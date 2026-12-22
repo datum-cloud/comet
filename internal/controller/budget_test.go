@@ -314,3 +314,44 @@ func TestStopRepair(t *testing.T) {
 		}
 	})
 }
+
+// TestOwnFailureReplacesCause has a member of a domain that returns after
+// another domain's failure end Degraded: the domain names it, rolls back and
+// leaves it to a repair, and the release keeps the first failure.
+func TestOwnFailureReplacesCause(t *testing.T) {
+	r := &releaseReconciler{clock: testingclock.NewFakeClock(time.Unix(1700000000, 0))}
+	objects := []*targetObjects{member("element-1"), member("element-2"), member("element-3"), member("element-4")}
+	release := inPhase(testRelease("release-1", 2, objects...), cometv1alpha1.ReleasePhaseStarted)
+	deployments := map[string]*cometv1alpha1.ConfigDeployment{}
+	for _, o := range objects {
+		deployments[o.deployment.Name] = o.deployment
+	}
+	for _, name := range []string{"element-1", "element-3"} {
+		o := objects[slices.IndexFunc(objects, func(o *targetObjects) bool { return o.deployment.Name == name })]
+		activate(o.deployment, o.revision, 2, string(release.UID))
+		reportStage(o.deployment, cometv1alpha1.ActivationStageDegraded)
+	}
+	first := "failure domain rack-1 at site site-a rolled back after element-1 failed"
+	meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
+		Type: cometv1alpha1.ReleaseConditionFailing, Status: metav1.ConditionTrue, Reason: cometv1alpha1.ReleaseReasonDomainRolledBack, Message: first,
+	})
+	release.Status.Domains = []cometv1alpha1.DomainStatus{
+		{Name: "rack-1", Site: "site-a", Phase: cometv1alpha1.DomainPhaseRolledBack, Members: []string{"element-1", "element-2"}, FailedMember: "element-1"},
+		// rack-1's failure made rack-2 return; then element-3 ended Degraded.
+		{Name: "rack-2", Site: "site-a", Phase: cometv1alpha1.DomainPhaseInProgress, Members: []string{"element-3", "element-4"}, FailedMember: "element-1"},
+	}
+
+	if _, _, err := r.runDomain(t.Context(), release, &release.Status.Domains[1], deployments, nil, "release-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := release.Status.Domains[1]; got.Phase != cometv1alpha1.DomainPhaseRolledBack || got.FailedMember != "element-3" {
+		t.Errorf("rack-2 = %s/%q, want RolledBack/element-3", got.Phase, got.FailedMember)
+	}
+	wantProgress(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack, first)
+	if got := entryOf(release, "element-3"); got == nil || got.Cause != cometv1alpha1.LeftBehindDegraded {
+		t.Errorf("element-3 left behind = %+v, want Degraded", got)
+	}
+	if meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionDomainSplit) != nil {
+		t.Error("rack-2 split")
+	}
+}

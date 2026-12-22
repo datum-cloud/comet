@@ -54,6 +54,7 @@ func TestFailureDomains(t *testing.T) {
 		"a disruptive change staged after the start":   testDomainNamedAfterStart,
 		"one domain name at two sites":                 testSameNameTwoSites,
 		"a failure returns every domain in progress":   testFailureReturnsEveryDomain,
+		"a second failure in a returning domain":       testSecondFailure,
 		"a domain that is not ready holds up no other": testWaitingDomainHoldsNothing,
 		"a disruptive change staged mid-domain":        testDomainNamedMidDomain,
 		"events, complete":                             testEventsComplete,
@@ -1148,6 +1149,40 @@ func testFailureReturnsEveryDomain(t *testing.T, f *fixture, _ *controllerEnv) {
 	}
 	if d := domainAt(final, "rack-1", "site-a"); d.Phase != cometv1alpha1.DomainPhaseRolledBack || !final.Status.RecoveryVerified {
 		t.Errorf("rack-1 = %+v, recovery verified %t, want RolledBack and verified", d, final.Status.RecoveryVerified)
+	}
+}
+
+// testSecondFailure has element-4 end Degraded after rack-1's failure made
+// rack-2 return: rack-2 names element-4, rolls back and leaves it to a repair,
+// and the release keeps rack-1's failure.
+func testSecondFailure(t *testing.T, f *fixture, _ *controllerEnv) {
+	previous := f.committedAt(t,
+		placement{"site-a", "rack-1", "element-1"}, placement{"site-a", "rack-1", "element-2"},
+		placement{"site-a", "rack-2", "element-3"}, placement{"site-a", "rack-2", "element-4"})
+	f.setMaxUnavailable(t, 2)
+	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2", "element-3", "element-4"))
+	f.waitEpoch(t, "element-1", 2)
+	f.waitEpoch(t, "element-3", 2)
+	f.report(t, "element-1", applied)
+	f.report(t, "element-3", applied)
+	f.waitEpoch(t, "element-2", 2)
+	f.waitEpoch(t, "element-4", 2)
+
+	f.failMember(t, "element-2")
+	f.report(t, "element-4", func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageDegraded) })
+	f.waitReturn(t, r, "element-3", previous["element-3"])
+	f.report(t, "element-3", applied)
+	f.waitReturn(t, r, "element-1", previous["element-1"])
+	f.report(t, "element-1", applied)
+	final := f.waitRelease(t, r, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack)
+	if c := meta.FindStatusCondition(final.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing); !strings.Contains(c.Message, "failure domain rack-1 at site site-a rolled back after element-2 failed") {
+		t.Errorf("message = %q, want rack-1's failure", c.Message)
+	}
+	if d := domainAt(final, "rack-2", "site-a"); d.Phase != cometv1alpha1.DomainPhaseRolledBack || d.FailedMember != "element-4" {
+		t.Errorf("rack-2 = %+v, want RolledBack after element-4 failed", d)
+	}
+	if got := entryOf(final, "element-4"); got == nil || got.Cause != cometv1alpha1.LeftBehindDegraded {
+		t.Errorf("element-4 left behind = %+v, want Degraded", got)
 	}
 }
 

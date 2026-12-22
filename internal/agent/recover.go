@@ -652,7 +652,7 @@ func (r *activationReconciler) view(ctx context.Context, element *cometv1alpha1.
 func (r *activationReconciler) differs(ctx context.Context, d *cometv1alpha1.ConfigDeployment, v *elementView, c *cometv1alpha1.JournalCommit) (*outcome, error) {
 	mismatch := func(what string) *outcome {
 		return &outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommittedMismatch, what +
-			": the agent does not trust the element's config until a release reactivates the committed revision"}
+			": the agent does not trust the element's config until it matches the committed revision again or a release reactivates that revision"}
 	}
 	difference, incomparable, err := r.committedDifference(ctx, d, v, c)
 	if err != nil {
@@ -781,7 +781,8 @@ func (r *activationReconciler) adopt(ctx context.Context, d *cometv1alpha1.Confi
 // compareBaseline compares the element with its committed revision once for
 // each session, while the deployment is on Managed and no epoch is pending,
 // so it finds a baseline reloaded while the session was down. A change while
-// the session is up is drift, which compareDrift reports.
+// the session is up is drift, which compareDrift reports. compareDrift also
+// clears a mismatch found here, once the element matches again.
 func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal) error {
 	key := client.ObjectKeyFromObject(d)
 	if j == nil || j.Spec.DeploymentUID != string(d.UID) || d.Spec.Source != cometv1alpha1.ConfigSourceManaged || pendingEpoch(j) != nil ||

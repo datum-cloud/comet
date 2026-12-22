@@ -63,10 +63,11 @@ func byNames(names ...string) *cometv1alpha1.DeploymentSelector {
 	return &cometv1alpha1.DeploymentSelector{Names: names}
 }
 
-// standing authorizes a DriftRestore and waits until the controller has
-// started it.
-func (f *fixture) standing(t *testing.T, name string, sequence int64, selector *cometv1alpha1.DeploymentSelector) *cometv1alpha1.ReleaseAuthorization {
+// standing authorizes a DriftRestore named restore and waits until the
+// controller has started it.
+func (f *fixture) standing(t *testing.T, sequence int64, selector *cometv1alpha1.DeploymentSelector) *cometv1alpha1.ReleaseAuthorization {
 	t.Helper()
+	const name = "restore"
 	a := f.authorize(t, &cometv1alpha1.ReleaseAuthorization{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: name},
 		Spec:       cometv1alpha1.ReleaseAuthorizationSpec{Type: cometv1alpha1.ReleaseTypeDriftRestore, ReleaseID: name, Sequence: sequence, DeploymentSelector: selector},
@@ -126,9 +127,10 @@ func (f *fixture) drift(t *testing.T, element string, at time.Time) {
 	})
 }
 
-func (f *fixture) clearDrift(t *testing.T, element string) {
+// clearDrift reports that element-1 matches its committed revision again.
+func (f *fixture) clearDrift(t *testing.T) {
 	t.Helper()
-	f.report(t, element, func(d *cometv1alpha1.ConfigDeployment) {
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) {
 		meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
 			Type: cometv1alpha1.DeploymentConditionDrifted, Status: metav1.ConditionFalse, Reason: "InSync", ObservedGeneration: d.Generation,
 		})
@@ -258,7 +260,7 @@ func testRestoreByName(t *testing.T, f *fixture, _ *controllerEnv) {
 	if current == committed {
 		t.Fatal("the candidate is the committed revision, want a newer one")
 	}
-	a := f.standing(t, "restore", 1, byNames("element-1"))
+	a := f.standing(t, 1, byNames("element-1"))
 	f.restoreUnder(t, a.Name)
 	f.staysAt(t, 1, "element-1")
 
@@ -270,7 +272,7 @@ func testRestoreByName(t *testing.T, f *fixture, _ *controllerEnv) {
 	// once.
 	f.stageOn(t, "element-1", committed, cometv1alpha1.ChangeClassNonDisruptive)
 	f.staysAt(t, 2, "element-1")
-	f.clearDrift(t, "element-1")
+	f.clearDrift(t)
 	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreStarted: 1, eventRestoreCommitted: 1}, map[string][]string{
 		eventRestoreStarted:   {"DriftRestore restore ", "epoch 2", committed},
 		eventRestoreCommitted: {"DriftRestore restore ", "epoch 2"},
@@ -284,7 +286,7 @@ func testRestoreByLabel(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	committed := f.committedMembers(t, times, own("element-1"), own("element-2"))
 	selector := &cometv1alpha1.DeploymentSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": "leaf"}}}
-	a := f.standing(t, "restore", 1, selector)
+	a := f.standing(t, 1, selector)
 	f.restoreUnder(t, a.Name)
 
 	var one cometv1alpha1.Enrollment
@@ -312,7 +314,7 @@ func testRestoreByLabel(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.drift(t, "element-2", times.drifted)
 	f.waitRestore(t, a, "element-1", committed["element-1"], 2)
 	f.commitRestore(t, "element-1", times.restored)
-	f.clearDrift(t, "element-1")
+	f.clearDrift(t)
 	// The selector does not match element-2, whose enrollment has no label.
 	f.stageOn(t, "element-2", committed["element-2"], cometv1alpha1.ChangeClassNonDisruptive)
 	f.staysAt(t, 1, "element-2")
@@ -335,7 +337,7 @@ func testRestoreNotAuthorized(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreNotAuthorized: 1}, map[string][]string{eventRestoreNotAuthorized: {"ReleaseAuthorization missing, which does not exist"}})
 	f.restoreUnder(t, "release-0")
 	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreNotAuthorized: 2}, map[string][]string{eventRestoreNotAuthorized: {"release-0, which is a Release and not a DriftRestore"}})
-	a := f.standing(t, "restore", 1, byNames("element-9"))
+	a := f.standing(t, 1, byNames("element-9"))
 	f.restoreUnder(t, a.Name)
 	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreNotAuthorized: 3}, map[string][]string{eventRestoreNotAuthorized: {"does not select deployment element-1"}})
 
@@ -349,7 +351,7 @@ func testRestoreNotAuthorized(t *testing.T, f *fixture, _ *controllerEnv) {
 func testRestorePaused(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	committed := f.committedMembers(t, times, own("element-1"))["element-1"]
-	a := f.standing(t, "restore", 1, byNames("element-1"))
+	a := f.standing(t, 1, byNames("element-1"))
 	f.restoreUnder(t, a.Name)
 	var e cometv1alpha1.Enrollment
 	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: "element-1"}, &e); err != nil {
@@ -398,7 +400,7 @@ func testRestoreRebound(t *testing.T, f *fixture, _ *controllerEnv) {
 			s.Epochs = nil
 		})
 	}
-	a := f.standing(t, "restore", 1, byNames("element-1"))
+	a := f.standing(t, 1, byNames("element-1"))
 	f.restoreUnder(t, a.Name)
 	f.drift(t, "element-1", times.drifted)
 	f.stageOn(t, "element-1", committed, cometv1alpha1.ChangeClassNonDisruptive)
@@ -407,7 +409,7 @@ func testRestoreRebound(t *testing.T, f *fixture, _ *controllerEnv) {
 	// The release overwrites the drift, and the agent finds a new one later.
 	f.stageOn(t, "element-1", candidateName(f.deploymentOf(t, "element-1")), cometv1alpha1.ChangeClassNonDisruptive)
 	second := f.nextRelease(t, "release-1", 2, "element-1", times.drifted.Add(time.Minute))
-	f.clearDrift(t, "element-1")
+	f.clearDrift(t)
 	f.staysAt(t, 2, "element-1")
 	f.drift(t, "element-1", times.drifted.Add(2*time.Minute))
 	f.waitRestore(t, a, "element-1", second, 3)
@@ -418,14 +420,14 @@ func testRestoreRebound(t *testing.T, f *fixture, _ *controllerEnv) {
 func testRestoreThroughBaseline(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	committed := f.committedMembers(t, times, own("element-1"))["element-1"]
-	a := f.standing(t, "restore", 1, byNames("element-1"))
+	a := f.standing(t, 1, byNames("element-1"))
 	f.restoreUnder(t, a.Name)
 	var e cometv1alpha1.Enrollment
 	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: "element-1"}, &e); err != nil {
 		t.Fatal(err)
 	}
 	f.patch(t, &e, func() { e.Spec.Source, e.Spec.SourceHandoff = baseline, handoff })
-	f.waitDeploymentOf(t, "element-1", "Baseline", onSource(baseline))
+	f.waitDeploymentOf(t, "element-1", "Baseline", func(d *cometv1alpha1.ConfigDeployment) bool { return d.Spec.Source == baseline })
 	f.patch(t, &e, func() { e.Spec.Source, e.Spec.SourceHandoff = shadow, nil })
 	f.toManaged(t, &e)
 	if got := f.deploymentOf(t, "element-1").Spec.ManagedFromEpoch; got != 1 {
@@ -442,7 +444,7 @@ func testRestoreThroughBaseline(t *testing.T, f *fixture, _ *controllerEnv) {
 	// The first promotion after the baseline changes nothing.
 	f.stageOn(t, "element-1", candidateName(f.deploymentOf(t, "element-1")), cometv1alpha1.ChangeClassNoChange)
 	second := f.nextRelease(t, "release-1", 2, "element-1", times.drifted.Add(time.Minute))
-	f.clearDrift(t, "element-1")
+	f.clearDrift(t)
 	f.drift(t, "element-1", times.drifted.Add(2*time.Minute))
 	f.waitRestore(t, a, "element-1", second, 3)
 }
@@ -454,7 +456,7 @@ func testRestorePair(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	elements := []string{"element-1", "element-2", "element-3"}
 	committed := f.committedMembers(t, times, placement{"site-a", pairDomain, "element-1"}, placement{"site-a", pairDomain, "element-2"}, placement{"site-a", "rack-2", "element-3"})
-	a := f.standing(t, "restore", 1, byNames(elements...))
+	a := f.standing(t, 1, byNames(elements...))
 	f.restoreUnder(t, a.Name)
 	for _, element := range elements {
 		f.drift(t, element, times.drifted)
@@ -481,7 +483,7 @@ func testRestorePair(t *testing.T, f *fixture, _ *controllerEnv) {
 func testRestorePartnerDegraded(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	committed := f.committedMembers(t, times, placement{"site-a", pairDomain, "element-1"}, placement{"site-a", pairDomain, "element-2"})
-	a := f.standing(t, "restore", 1, byNames("element-1", "element-2"))
+	a := f.standing(t, 1, byNames("element-1", "element-2"))
 	f.restoreUnder(t, a.Name)
 	degraded := func(status metav1.ConditionStatus) {
 		f.report(t, "element-2", func(d *cometv1alpha1.ConfigDeployment) {
@@ -504,7 +506,7 @@ func testRestorePartnerDegraded(t *testing.T, f *fixture, _ *controllerEnv) {
 func testRestoreReleaseTarget(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	f.committedMembers(t, times, placement{"site-a", pairDomain, "element-1"}, placement{"site-a", pairDomain, "element-2"})
-	a := f.standing(t, "restore", 1, byNames("element-1", "element-2"))
+	a := f.standing(t, 1, byNames("element-1", "element-2"))
 	f.restoreUnder(t, a.Name)
 	next := candidateName(f.deploymentOf(t, "element-2"))
 	r := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1", "element-2"))
@@ -530,7 +532,7 @@ func testRestoreReleaseTarget(t *testing.T, f *fixture, _ *controllerEnv) {
 func testReleaseWaitsForRestore(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	committed := f.committedMembers(t, times, placement{"site-a", pairDomain, "element-1"}, placement{"site-a", pairDomain, "element-2"})
-	a := f.standing(t, "restore", 1, byNames("element-1", "element-2"))
+	a := f.standing(t, 1, byNames("element-1", "element-2"))
 	f.restoreUnder(t, a.Name)
 	release := f.releaseOf(t, "release-1", 2, "element-1", "element-2")
 	next := release.Spec.Deployments[0].Revision
@@ -560,7 +562,7 @@ func testRestoreNotRetried(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
 	elements := []string{"element-1", "element-2", "element-3"}
 	committed := f.committedMembers(t, times, own("element-1"), own("element-2"), own("element-3"))
-	a := f.standing(t, "restore", 1, byNames(elements...))
+	a := f.standing(t, 1, byNames(elements...))
 	f.restoreUnder(t, a.Name)
 	for _, element := range elements {
 		f.drift(t, element, times.drifted)
@@ -593,7 +595,7 @@ func testRestoreNotRetried(t *testing.T, f *fixture, _ *controllerEnv) {
 // the releases around it. They complete, and it stays Started.
 func testRestoreSequenceIgnored(t *testing.T, f *fixture, _ *controllerEnv) {
 	times := newRestoreTimes()
-	a := f.standing(t, "restore", 9, byNames("element-1"))
+	a := f.standing(t, 9, byNames("element-1"))
 	f.restoreUnder(t, a.Name)
 	// release-0 has sequence 1.
 	committed := f.committedMembers(t, times, own("element-1"))["element-1"]
@@ -602,7 +604,7 @@ func testRestoreSequenceIgnored(t *testing.T, f *fixture, _ *controllerEnv) {
 		t.Errorf("release sequence = %d, want 1", d.Spec.ReleaseSequence)
 	}
 	f.commitRestore(t, "element-1", times.restored)
-	f.clearDrift(t, "element-1")
+	f.clearDrift(t)
 	f.waitRelease(t, a, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonStanding)
 
 	current := f.waitDeploymentOf(t, "element-1", "a newer candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != committed })
@@ -615,7 +617,7 @@ func testRestoreSequenceIgnored(t *testing.T, f *fixture, _ *controllerEnv) {
 func testRestoreRestart(t *testing.T, f *fixture, env *controllerEnv) {
 	times := newRestoreTimes()
 	committed := f.committedMembers(t, times, own("element-1"))["element-1"]
-	a := f.standing(t, "restore", 1, byNames("element-1"))
+	a := f.standing(t, 1, byNames("element-1"))
 	f.restoreUnder(t, a.Name)
 	f.drift(t, "element-1", times.drifted)
 	f.waitRestore(t, a, "element-1", committed, 2)

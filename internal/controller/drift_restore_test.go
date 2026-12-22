@@ -28,9 +28,9 @@ func TestDeploymentLabels(t *testing.T) {
 	}
 }
 
-// standingRestore is a started DriftRestore with the selector.
-func standingRestore(name string, selector *cometv1alpha1.DeploymentSelector) *cometv1alpha1.ReleaseAuthorization {
-	a := testRelease(name, 1)
+// standingRestore is a started DriftRestore named restore with the selector.
+func standingRestore(selector *cometv1alpha1.DeploymentSelector) *cometv1alpha1.ReleaseAuthorization {
+	a := testRelease("restore", 1)
 	a.Spec.Type, a.Spec.DeploymentSelector = cometv1alpha1.ReleaseTypeDriftRestore, selector
 	a.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 
@@ -51,7 +51,7 @@ func TestRestoreAuthorization(t *testing.T) {
 	byLabel := func(value string) *cometv1alpha1.DeploymentSelector {
 		return &cometv1alpha1.DeploymentSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": value}}}
 	}
-	deleted := standingRestore("restore", byNames("element-1"))
+	deleted := standingRestore(byNames("element-1"))
 	deleted.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 	for name, tc := range map[string]struct {
 		policy        *cometv1alpha1.RolloutPolicy
@@ -59,20 +59,20 @@ func TestRestoreAuthorization(t *testing.T) {
 		found         bool
 		warning       string
 	}{
-		"by name":             {policy: restorePolicy("restore"), authorization: standingRestore("restore", byNames("element-2", "element-1")), found: true},
-		"by label":            {policy: restorePolicy("restore"), authorization: standingRestore("restore", byLabel("leaf")), found: true},
-		"no policy":           {authorization: standingRestore("restore", byNames("element-1"))},
-		"policy reports":      {policy: testPolicy(), authorization: standingRestore("restore", byNames("element-1"))},
-		"missing":             {policy: restorePolicy("other"), authorization: standingRestore("restore", byNames("element-1")), warning: "ReleaseAuthorization other, which does not exist"},
+		"by name":             {policy: restorePolicy("restore"), authorization: standingRestore(byNames("element-2", "element-1")), found: true},
+		"by label":            {policy: restorePolicy("restore"), authorization: standingRestore(byLabel("leaf")), found: true},
+		"no policy":           {authorization: standingRestore(byNames("element-1"))},
+		"policy reports":      {policy: testPolicy(), authorization: standingRestore(byNames("element-1"))},
+		"missing":             {policy: restorePolicy("other"), authorization: standingRestore(byNames("element-1")), warning: "ReleaseAuthorization other, which does not exist"},
 		"being deleted":       {policy: restorePolicy("restore"), authorization: deleted, warning: "which does not exist"},
 		"a Release":           {policy: restorePolicy("restore"), authorization: testRelease("restore", 1, m), warning: "which is a Release and not a DriftRestore"},
-		"another name":        {policy: restorePolicy("restore"), authorization: standingRestore("restore", byNames("element-2")), warning: "does not select deployment element-1"},
-		"another label":       {policy: restorePolicy("restore"), authorization: standingRestore("restore", byLabel("spine")), warning: "does not select deployment element-1"},
-		"no selector":         {policy: restorePolicy("restore"), authorization: standingRestore("restore", nil), warning: "does not select deployment element-1"},
-		"an unreadable label": {policy: restorePolicy("restore"), authorization: standingRestore("restore", byLabel("not a value!")), warning: "does not select deployment element-1"},
+		"another name":        {policy: restorePolicy("restore"), authorization: standingRestore(byNames("element-2")), warning: "does not select deployment element-1"},
+		"another label":       {policy: restorePolicy("restore"), authorization: standingRestore(byLabel("spine")), warning: "does not select deployment element-1"},
+		"no selector":         {policy: restorePolicy("restore"), authorization: standingRestore(nil), warning: "does not select deployment element-1"},
+		"an unreadable label": {policy: restorePolicy("restore"), authorization: standingRestore(byLabel("not a value!")), warning: "does not select deployment element-1"},
 		"an empty selector": {
 			policy:        restorePolicy("restore"),
-			authorization: standingRestore("restore", &cometv1alpha1.DeploymentSelector{LabelSelector: &metav1.LabelSelector{}}), warning: "does not select deployment element-1",
+			authorization: standingRestore(&cometv1alpha1.DeploymentSelector{LabelSelector: &metav1.LabelSelector{}}), warning: "does not select deployment element-1",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -291,7 +291,7 @@ func driftedPartner() *targetObjects {
 }
 
 func TestRestoreHeld(t *testing.T) {
-	restore := standingRestore("restore", byNames("element-1"))
+	restore := standingRestore(byNames("element-1"))
 	release := testRelease("release-1", 2)
 	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 	authorizations := []cometv1alpha1.ReleaseAuthorization{*release, *restore}

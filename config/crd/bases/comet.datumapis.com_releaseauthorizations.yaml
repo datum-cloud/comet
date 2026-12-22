@@ -252,7 +252,8 @@ spec:
               sequence:
                 description: |-
                   Sequence orders releases in the installation. It only rises: a Release
-                  is cancelled if one with the same or a higher sequence has started. An
+                  is cancelled if one with the same or a higher sequence has started, or
+                  if a target's deployment has a releaseSequence at or above it. An
                   EmergencyWithdrawal is not, but later releases must exceed its sequence.
                 format: int64
                 minimum: 1

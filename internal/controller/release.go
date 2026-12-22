@@ -186,7 +186,7 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 		return wait, nil
 	}
 
-	err = r.checkRelease(ctx, release)
+	err = r.checkRelease(ctx, release, authorizations)
 	if err == nil && !withdraws(release) {
 		err = r.checkDomains(ctx, release)
 	}
@@ -272,7 +272,7 @@ func outstandingWithdrawal(authorizations []cometv1alpha1.ReleaseAuthorization) 
 
 // checkRelease returns a targetError if a target cannot be promoted, and a
 // missingPolicyError if one has no rollout policy.
-func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) error {
+func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) error {
 	var revisions []*cometv1alpha1.ConfigRevision
 	var missing error
 	for _, target := range sortedTargets(release) {
@@ -281,6 +281,9 @@ func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1al
 			return err
 		}
 		if err := checkTarget(release, target, objects); err != nil {
+			return err
+		}
+		if err := checkSequence(objects.deployment, release, authorizations); err != nil {
 			return err
 		}
 		revisions = append(revisions, objects.revision)
@@ -364,7 +367,7 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		refused := func(refused *targetError) { fail(release, r.clock.Now(), deployments, refused.reason, refused.message) }
 		busy := inFlight(deployments, authorizations)
 		if !withdraws(release) {
-			return r.next(ctx, release, waiting, busy, progress, refused)
+			return r.next(ctx, release, waiting, authorizations, busy, progress, refused)
 		}
 		if other, domain := domainInProgress(waiting.Deployment, authorizations); other != nil {
 			waiter(release, progress)(cometv1alpha1.ReleaseReasonWaitingForActivation,
@@ -376,7 +379,7 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		result, err := r.next(ctx, release, waiting, busy, progress, refused)
+		result, err := r.next(ctx, release, waiting, authorizations, busy, progress, refused)
 		// The withdrawal passes a deployment elsewhere once its agent is
 		// silent, which no event reports.
 		if len(busy) > 0 && wake > 0 && (result.RequeueAfter == 0 || wake < result.RequeueAfter) {
@@ -433,7 +436,7 @@ func waiter(release *cometv1alpha1.ReleaseAuthorization, progress string) func(r
 // deployments with an epoch in flight. refused handles a target that can
 // never be promoted.
 func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
-	busy []string, progress string, refused func(*targetError)) (reconcile.Result, error) {
+	authorizations []cometv1alpha1.ReleaseAuthorization, busy []string, progress string, refused func(*targetError)) (reconcile.Result, error) {
 	waitFor := waiter(release, progress)
 
 	var result reconcile.Result
@@ -442,6 +445,9 @@ func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.Rel
 		return reconcile.Result{}, err
 	}
 	err = checkTarget(release, target, objects)
+	if err == nil {
+		err = checkSequence(objects.deployment, release, authorizations)
+	}
 	if err == nil {
 		result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, busy, waitFor)
 	}

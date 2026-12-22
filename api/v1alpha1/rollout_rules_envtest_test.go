@@ -65,6 +65,8 @@ func rolloutRuleCases() []ruleCase {
 		msgAuthEpoch      = "authorizationRef changes only with a new epoch"
 		msgActivation     = "activation changes only with a new epoch"
 		msgRecoveryEpoch  = "recovery changes only with a new epoch"
+		msgSequenceEpoch  = "releaseSequence changes only with a new epoch"
+		msgSequenceFalls  = "releaseSequence never falls"
 		msgPromotion      = "a promotion needs a deployment already on the Managed source"
 		msgRetired        = "a retired element is not promoted"
 		msgThroughShadow  = "an element reaches Managed only through Shadow"
@@ -401,6 +403,48 @@ func rolloutRuleCases() []ruleCase {
 			dep := promoted(ctx, t, c, n)
 			promoteTo(dep, digestB)
 			dep.Spec.Recovery = recoveryTo(n, digestA)
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "release sequence rises without a new epoch", want: msgSequenceEpoch, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := promoted(ctx, t, c, n)
+			dep.Spec.ReleaseSequence = 5
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "release sequence rises with a new epoch", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := promoted(ctx, t, c, n)
+			promoteTo(dep, digestB)
+			dep.Spec.ReleaseSequence = 5
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "release sequence falls with a new epoch", want: msgSequenceFalls, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.ReleaseSequence = 5
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
+			dep.Spec.ReleaseSequence = 4
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "release sequence is removed with a new epoch", want: msgSequenceFalls, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.ReleaseSequence = 5
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
+			dep.Spec.ReleaseSequence = 0
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "release sequence stays with a new epoch", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.ReleaseSequence = 5
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
 
 			return c.Update(ctx, dep)
 		}},

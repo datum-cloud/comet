@@ -30,6 +30,7 @@ func TestReleases(t *testing.T) {
 		"paused after the start":       testPausedAfterStart,
 		"element returned to Managed":  testReturnedToManaged,
 		"rollout policy created later": testPolicyCreatedLater,
+		"sequence after a deletion":    testSequenceAfterDeletion,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, env)
@@ -326,4 +327,51 @@ func testPolicyCreatedLater(t *testing.T, f *fixture) {
 	f.waitRelease(t, r, cometv1alpha1.ReleasePhasePending, cometv1alpha1.ReleaseReasonWaitingForPolicy)
 	f.policy(t)
 	f.waitEpoch(t, "element-1", 1)
+}
+
+// reactivating asks for a new epoch at every target, so that a release of the
+// committed revision promotes it again.
+func reactivating(r *cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.ReleaseAuthorization {
+	for i := range r.Spec.Deployments {
+		r.Spec.Deployments[i].Reactivate = true
+	}
+
+	return r
+}
+
+// wantSequence fails unless the deployment has this release sequence now.
+func (f *fixture) wantSequence(t *testing.T, element string, sequence int64) {
+	t.Helper()
+	if got := f.deploymentOf(t, element).Spec.ReleaseSequence; got != sequence {
+		t.Errorf("releaseSequence of %s = %d, want %d", element, got, sequence)
+	}
+}
+
+// testSequenceAfterDeletion applies an older release again once the newer one
+// is deleted.
+func testSequenceAfterDeletion(t *testing.T, f *fixture) {
+	f.policy(t)
+	f.member(t, "element-1")
+	fifth := f.authorize(t, f.releaseOf(t, "release-5", 5, "element-1"))
+	f.waitEpoch(t, "element-1", 1)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, fifth, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	f.wantSequence(t, "element-1", 5)
+	f.remove(t, fifth)
+	// The promotion changed the generation that the revision was staged for.
+	f.stageOn(t, "element-1", candidateName(f.deploymentOf(t, "element-1")), cometv1alpha1.ChangeClassNoChange)
+
+	fourth := f.waitRelease(t, f.authorize(t, reactivating(f.releaseOf(t, "release-4", 4, "element-1"))),
+		cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonSuperseded)
+	message := meta.FindStatusCondition(fourth.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing).Message
+	if want := "sequence 5, at or above this release's 4"; !strings.Contains(message, want) {
+		t.Errorf("message = %q, want it to contain %q", message, want)
+	}
+	f.wantEpoch(t, "element-1", 1)
+
+	sixth := f.authorize(t, reactivating(f.releaseOf(t, "release-6", 6, "element-1")))
+	f.waitEpoch(t, "element-1", 2)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, sixth, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	f.wantSequence(t, "element-1", 6)
 }

@@ -190,7 +190,7 @@ func (r *releaseReconciler) runDomain(ctx context.Context, release *cometv1alpha
 		case memberActivating:
 			return r.watchAgent(ctx, release, deployments[member], progress)
 		case memberWaiting:
-			return r.next(ctx, release, targets[member], inFlight(deployments, authorizations), progress, func(refused *targetError) {
+			return r.next(ctx, release, targets[member], authorizations, inFlight(deployments, authorizations), progress, func(refused *targetError) {
 				// A domain of one fails as a single target does.
 				if len(domain.Members) == 1 {
 					domain.Phase = cometv1alpha1.DomainPhaseRolledBack
@@ -287,6 +287,9 @@ func (r *releaseReconciler) nextReturn(ctx context.Context, release *cometv1alph
 	plain := release.DeepCopy()
 	plain.Spec.InputManifest = nil
 	err = checkTarget(plain, back, objects)
+	if err == nil {
+		err = checkSequence(objects.deployment, release, authorizations)
+	}
 	var result reconcile.Result
 	if err == nil {
 		result.RequeueAfter, err = r.promoteNext(ctx, release, back, objects, inFlight(deployments, authorizations), waitFor)

@@ -6,9 +6,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -46,6 +48,9 @@ type diffFixture struct {
 	platform *cometv1alpha1.Platform
 	revision *cometv1alpha1.ConfigRevision
 	journal  *cometv1alpha1.ActivationJournal
+
+	// connect replaces Connect in the command, when set.
+	connect func(context.Context, *Config, Target) (*Connection, func(), error)
 }
 
 func newDiffFixture(t *testing.T) *diffFixture {
@@ -153,7 +158,7 @@ func (f *diffFixture) run(t *testing.T, args ...string) (code int, stdout, stder
 	// replaced.
 	root := &cobra.Command{Use: "comet", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().String(configFlag, "", "")
-	root.AddCommand(newElementDiffCommand(&elementCommand{cluster: &clusterOptions{namespace: diffNamespace}, reader: reader}))
+	root.AddCommand(newElementDiffCommand(&elementCommand{cluster: &clusterOptions{namespace: diffNamespace}, reader: reader, connect: f.connect}))
 
 	var out, errOut bytes.Buffer
 	code = runCommand(t.Context(), root, append([]string{"diff", "--config", f.configFile}, args...), &out, &errOut)
@@ -320,6 +325,43 @@ func TestElementDiffErrors(t *testing.T) {
 				t.Errorf("target connections = %d, want none", got)
 			}
 			wantNoSocketDir(t, parent)
+		})
+	}
+}
+
+// The --serial flag reaches Connect as the serial the element must report,
+// with the element still named, and without it no serial is passed.
+func TestElementDiffSerialFlag(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"with --serial": {[]string{diffElement, "--serial", "SN0009"}, "SN0009"},
+		"without":       {[]string{diffElement}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDiffFixture(t)
+			noKubeconfig(t)
+			var got *Target
+			f.connect = func(_ context.Context, _ *Config, target Target) (*Connection, func(), error) {
+				got = &target
+
+				return nil, nil, errors.New("stopped by the test")
+			}
+
+			code, _, stderr := f.run(t, tc.args...)
+			if code != 2 || !strings.Contains(stderr, "stopped by the test") {
+				t.Fatalf("exit %d, stderr %q, want 2 and the test's error", code, stderr)
+			}
+			if got == nil {
+				t.Fatal("diff did not connect")
+			}
+			if got.Serial != tc.want || got.Element != diffElement || got.Namespace != diffNamespace {
+				t.Errorf("target = serial %q, element %s/%s, want serial %q and element %s/%s", got.Serial, got.Namespace, got.Element, tc.want, diffNamespace, diffElement)
+			}
+			if got.offCluster() && tc.want == "" {
+				t.Error("the target reaches the element by flags, want by name")
+			}
 		})
 	}
 }

@@ -40,6 +40,9 @@ type elementCommand struct {
 	// reader replaces the cluster client, for tests. The namespace is then
 	// cluster.namespace.
 	reader client.Reader
+
+	// connect replaces Connect, for tests.
+	connect func(context.Context, *Config, Target) (*Connection, func(), error)
 }
 
 // client returns the client and the namespace the command reads.
@@ -52,6 +55,7 @@ func (o *elementCommand) client() (client.Reader, string, error) {
 }
 
 func newElementDiffCommand(o *elementCommand) *cobra.Command {
+	var serial string
 	failed := func(err error) error {
 		if err == nil {
 			return nil
@@ -81,12 +85,15 @@ One line is printed per leaf that differs, sorted by path:
 A value is shown only for a leaf that the revision sets.
 
 The exit status is 0 when nothing differs, with no output, 1 when something
-does, and 2 on an error.`,
+does, and 2 on an error.
+
+The element must report the serial in its spec.serial. --serial names the
+serial to expect of an element that has none.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			return failed(cobra.ExactArgs(1)(cmd, args))
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			differs, err := o.diff(cmd, args[0])
+			differs, err := o.diff(cmd, args[0], serial)
 			if err != nil {
 				return failed(err)
 			}
@@ -97,6 +104,9 @@ does, and 2 on an error.`,
 			return nil
 		},
 	}
+	// The element is reached by name only, so of the flags Target.AddFlags
+	// registers only the serial applies.
+	cmd.Flags().StringVar(&serial, "serial", "", "Serial the element must report (default: the element's spec.serial)")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return failed(err) })
 
 	return cmd
@@ -105,7 +115,7 @@ does, and 2 on an error.`,
 // diff prints how the element differs from its committed revision, and
 // reports whether it does. It reads the journal and the revision before it
 // starts a provider or opens a gNMI connection.
-func (o *elementCommand) diff(cmd *cobra.Command, name string) (bool, error) {
+func (o *elementCommand) diff(cmd *cobra.Command, name, serial string) (bool, error) {
 	ctx := cmd.Context()
 	cfg, err := ConfigFromCommand(cmd)
 	if err != nil {
@@ -120,7 +130,11 @@ func (o *elementCommand) diff(cmd *cobra.Command, name string) (bool, error) {
 		return false, err
 	}
 
-	conn, cleanup, err := Connect(ctx, cfg, Target{Element: name, Namespace: namespace, Context: o.cluster.context, Reader: reader})
+	connect := o.connect
+	if connect == nil {
+		connect = Connect
+	}
+	conn, cleanup, err := connect(ctx, cfg, Target{Element: name, Namespace: namespace, Context: o.cluster.context, Serial: serial, Reader: reader})
 	if err != nil {
 		return false, err
 	}

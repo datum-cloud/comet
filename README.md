@@ -146,8 +146,16 @@ other leaf is the element's alone and is printed as `(value withheld)`.
 An element with nothing committed fails with status 2 before `comet` starts a
 provider or connects to the element: one with no `ActivationJournal`, or whose
 journal records no commit. So does one whose committed revision no longer
-exists or no longer has the committed digest. The command reaches the element
-by name only, so it takes no `--address`.
+exists or no longer has the committed digest.
+
+The command reaches the element by name only, so it takes no `--address`. It
+checks the [element's identity](#element-identity) as every command that
+reaches an element does, and takes `--serial` to name the serial an element
+without `spec.serial` must report:
+
+```sh
+comet element diff leaf1 --namespace network --serial SN0001
+```
 
 ### Showing an element
 

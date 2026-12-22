@@ -50,7 +50,7 @@ func TestApplySeed(t *testing.T) {
 	}{
 		{"set-breaks-a-seeded-peer", testSeedBroken},
 		{"seeded-peer-resets-and-returns", testSeedReturns},
-		{"seeded-peer-returns-and-drops", testSeedReturnsAndDrops},
+		{"seeded-peer-flaps-after-the-set", testSeedFlaps},
 		{"revision-removes-a-peer", testSeedRemoved},
 		{"health-never-syncs", testSeedNeverSyncs},
 		{"health-subscription-ends", testSeedResubscribes},
@@ -89,7 +89,7 @@ func testSeedBroken(t *testing.T, env *applyEnv, f *stagingFixture) {
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
 
 	env.clock.Step(time.Duration(healthSettings.ApplyTimeoutSeconds) * time.Second)
-	f.waitHealthCheckFailed(t, epoch, fmt.Sprintf("required peer %s was Established before the Set of epoch %d and not again within 1m30s of applying it", seededPeer, epoch))
+	f.waitHealthCheckFailed(t, epoch, fmt.Sprintf("required peer %s was Established before the Set of epoch %d and is not Established 1m30s after applying it", seededPeer, epoch))
 	if c := f.journal(t).Spec.Committed; c != nil {
 		t.Errorf("committed = %+v, want nothing committed", c)
 	}
@@ -113,40 +113,68 @@ func testSeedReturns(t *testing.T, env *applyEnv, f *stagingFixture) {
 	wantSets(t, f, 1)
 }
 
-// testSeedReturnsAndDrops resets a seeded peer's session with the Set. It
-// comes back in the window and drops again, which fails the epoch at once.
-func testSeedReturnsAndDrops(t *testing.T, env *applyEnv, f *stagingFixture) {
-	epoch := breakSeeded(t, env, f)
-	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
-	env.waitJudged(t, f, peerState(seededPeer), "ESTABLISHED")
-	f.target.ReportState(peerState(seededPeer), "ACTIVE")
-	f.waitHealthCheckFailed(t, epoch, "required peer "+seededPeer+" is not Established")
-	if c := f.journal(t).Spec.Committed; c != nil {
-		t.Errorf("committed = %+v, want nothing committed", c)
-	}
-	wantSets(t, f, 1)
+// reportSeeded reports the seeded peer's state and waits until the window's
+// judge has taken it, so the test steps the clock only after.
+func reportSeeded(t *testing.T, env *applyEnv, f *stagingFixture, state string) {
+	t.Helper()
+	n := env.judgedCount(f)
+	f.target.ReportState(peerState(seededPeer), state)
+	env.waitJudgedMore(t, f, n)
 }
 
-// testSeedSessionEnds drops the session while the agent reads the peers before
-// the Set. It reads them again on the next session, after the out-of-band
-// check, and sends the one Set there.
-func testSeedSessionEnds(t *testing.T, env *applyEnv, f *stagingFixture) {
-	revision, rendered := managedWith(t, f, 1500, seededPeer)
-	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
-	subscriptions := f.target.Subscriptions()
-	f.target.StallSubscriptions()
-	epoch := f.releaseWith(t, f.key.Name, revision, rendered, healthSettings)
-	until(t, "the agent subscribes to the health table", func() bool { return f.target.Subscriptions() > subscriptions })
-	f.target.DropConnections()
-	f.target.ReleaseSubscriptions()
-
-	env.waitWindow(t, f, epoch)
+// testSeedFlaps resets a seeded peer's session with the Set, and BGP resets
+// it once more after it came back: it is down when the window's timer ends.
+// The window does not fail on the drop, and ends healthy once the peer is
+// Established again.
+func testSeedFlaps(t *testing.T, env *applyEnv, f *stagingFixture) {
+	epoch := breakSeeded(t, env, f)
+	reportSeeded(t, env, f, "ESTABLISHED")
+	reportSeeded(t, env, f, "ACTIVE")
 	env.clock.Step(stabilization * time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
 	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: seededPeer}) {
 		t.Errorf("established peers = %v, want the seeded peer", peers)
 	}
 	wantSets(t, f, 1)
+}
+
+// newOSVersion is the OS version an element comes back on after a reload.
+const newOSVersion = "2.0.0"
+
+// testSeedSessionEnds drops the session while the agent reads the peers before
+// the Set, and the element comes back on another OS version. The epoch was
+// checked and rendered on the session that ended, so it fails without its Set.
+func testSeedSessionEnds(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, seededPeer)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	subscriptions := f.target.Subscriptions()
+	f.target.StallSubscriptions()
+	defer f.target.ReleaseSubscriptions()
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, healthSettings)
+	until(t, "the agent subscribes to the health table", func() bool { return f.target.Subscriptions() > subscriptions })
+	f.target.ReportState("/system/state/software-version", newOSVersion)
+	f.target.DropConnections()
+
+	entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
+	for _, want := range []string{
+		"the session to element " + f.key.Name + " that epoch " + fmt.Sprint(epoch) + " was checked on ended before its Set",
+		"so the agent sent nothing to the element",
+	} {
+		if !strings.Contains(entry.Detail, want) {
+			t.Errorf("detail = %q, want %q", entry.Detail, want)
+		}
+	}
+	until(t, "the element is back on "+newOSVersion, func() bool {
+		o := f.element(t).Status.Observed
+
+		return o != nil && o.OSVersion == newOSVersion
+	})
+	f.target.ReleaseSubscriptions()
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
+	wantSets(t, f, 0)
 }
 
 // testSeedRemoved commits an epoch with two peers Established, then one whose
@@ -334,4 +362,115 @@ func TestApplySeedRestart(t *testing.T) {
 	env.waitHeldUnhealthy(t, f, "required peer "+seededPeer+" is not Established")
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	wantSets(t, f, 1)
+}
+
+// TestApplySeedRecovery fails epochs before their Set, with recovery on.
+// The element still runs the recovery target, so recovery reads it, finds it
+// unchanged and records Recovered without sending the target. The epoch with
+// too many peers fails on the same path, but needs more required peers than
+// the schema allows, so TestTooManyPeers covers its reason instead.
+func TestApplySeedRecovery(t *testing.T) {
+	t.Run("without-commit-confirmed", func(t *testing.T) {
+		env := newRecoverEnv(t, false)
+		env.start(t)
+		for _, tc := range []struct {
+			name string
+			fail func(*testing.T, *applyEnv, *stagingFixture, func() int64) int64
+			why  string
+		}{
+			{"health-never-syncs", unsyncedBeforeSet, "did not sync within the apply timeout of 30s"},
+			{"session-ends", sessionEndsBeforeSet, "was checked on ended before its Set"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := recoverElement(t, env, "unsent-"+tc.name)
+				epoch := failUnsent(t, env, f, tc.fail)
+				entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+				for _, want := range []string{tc.why, "so the agent sent nothing to the element"} {
+					if !strings.Contains(entry.Detail, want) {
+						t.Errorf("detail = %q, want %q", entry.Detail, want)
+					}
+				}
+				f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered)
+				// Only epoch 1's Set: neither epoch 2 nor the target.
+				wantSets(t, f, 1)
+			})
+		}
+	})
+	t.Run("commit-confirmed", func(t *testing.T) {
+		env := newRecoverEnv(t, true)
+		env.start(t)
+		f := recoverElement(t, env, "unsent-commit-confirmed")
+		epoch := failUnsent(t, env, f, sessionEndsBeforeSet)
+		f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+		// Before the rollback deadline the agent cancels the commit, which
+		// the element never got: it answers that it holds none, and the read
+		// decides. Only the cancel follows epoch 1, and no config.
+		sets := f.target.SetRequests()
+		if len(sets) != 2 {
+			t.Fatalf("the target received %d Sets, want 2: epoch 1 and the cancel", len(sets))
+		}
+		cancel := sets[1]
+		if ext := cancel.GetExtension(); len(ext) != 1 || ext[0].GetCommit().GetCancel() == nil ||
+			len(cancel.GetReplace())+len(cancel.GetDelete())+len(cancel.GetUpdate()) != 0 {
+			t.Fatalf("Set 2 = %v, want a cancel and nothing else", cancel)
+		}
+	})
+}
+
+// failUnsent commits epoch 1 as the recovery target, then promotes a revision
+// that adds seededPeer at epoch 2, whose Set fail stops before it goes out.
+// fail promotes with the function it is given, and returns the epoch.
+func failUnsent(t *testing.T, env *applyEnv, f *stagingFixture, fail func(*testing.T, *applyEnv, *stagingFixture, func() int64) int64) int64 {
+	t.Helper()
+	revA, _ := commitFirst(t, env, f)
+	revB := f.applyRevision(t, 1500, bgpIntent(seededPeer)...)
+	// No state is reported for the peer: on a neighbor the recovery target
+	// does not configure, the fake's overlay would read as config.
+	rendered := f.stage(t, revB)
+
+	return fail(t, env, f, func() int64 {
+		epoch := f.deployment(t).Spec.ActivationEpoch + 1
+		release := f.release(t, fmt.Sprintf("%s-%d", f.key.Name, epoch), f.releaseTarget(t, revB))
+		f.promoteWith(t, revB, rendered, identity(release), healthSettings, recoveryTo(revA))
+
+		return epoch
+	})
+}
+
+// unsyncedBeforeSet stalls the health subscription the agent opens before
+// the Set, and steps the clock until the epoch fails.
+func unsyncedBeforeSet(t *testing.T, env *applyEnv, f *stagingFixture, promote func() int64) int64 {
+	t.Helper()
+	f.target.StallSubscriptions()
+	t.Cleanup(f.target.ReleaseSubscriptions)
+	epoch := promote()
+	until(t, "the epoch fails before its Set", func() bool {
+		env.clock.Step(time.Duration(healthSettings.ApplyTimeoutSeconds) * time.Second)
+		entry := journalEpoch(f.journal(t), epoch)
+
+		return entry != nil && entry.Stage != cometv1alpha1.ActivationStageAccepted
+	})
+	f.target.ReleaseSubscriptions()
+
+	return epoch
+}
+
+// sessionEndsBeforeSet drops the session while the agent reads the peers
+// before the Set.
+func sessionEndsBeforeSet(t *testing.T, _ *applyEnv, f *stagingFixture, promote func() int64) int64 {
+	t.Helper()
+	subscriptions := f.target.Subscriptions()
+	f.target.StallSubscriptions()
+	t.Cleanup(f.target.ReleaseSubscriptions)
+	epoch := promote()
+	until(t, "the agent subscribes to the health table", func() bool { return f.target.Subscriptions() > subscriptions })
+	f.target.DropConnections()
+	until(t, "the epoch fails before its Set", func() bool {
+		entry := journalEpoch(f.journal(t), epoch)
+
+		return entry != nil && entry.Stage != cometv1alpha1.ActivationStageAccepted
+	})
+	f.target.ReleaseSubscriptions()
+
+	return epoch
 }

@@ -463,11 +463,15 @@ func TestHealthJudge(t *testing.T) {
 		}
 		j.observe(leafAt(t, peerState("192.0.2.2"), "ESTABLISHED"))
 		if got := j.awaited(); len(got) != 0 {
-			t.Errorf("awaited = %v, want none once the peer is seen up", got)
+			t.Errorf("awaited = %v, want none while the peer is up", got)
 		}
+		// A second reset is no failure either: the window waits again.
 		j.observe(leafAt(t, peerState("192.0.2.2"), "ACTIVE"))
-		if _, why := j.verdict(); why != "required peer 192.0.2.2 is not Established" {
-			t.Errorf("seeded peer down again: verdict = %q, want it required", why)
+		if _, why := j.verdict(); why != "" {
+			t.Errorf("seeded peer down again: verdict = %q, want healthy", why)
+		}
+		if got := j.awaited(); !slices.Equal(got, []peer{added}) {
+			t.Errorf("awaited = %v, want the seeded peer while it is down", got)
 		}
 	})
 	t.Run("established peers", func(t *testing.T) {

@@ -101,9 +101,9 @@ type healthWatch struct {
 // A peer of the config is required only once it has been Established: in an
 // earlier activation, as the journal's establishedPeers records, or during
 // the window. A peer Established just before this activation's Set, as the
-// applier seeds it, may be down until the window sees it Established again,
-// since a Set that touches a neighbor can reset its session; the window
-// cannot end healthy while it waits for one.
+// applier seeds it, may go down and come back during the window, since a Set
+// that touches a neighbor can reset its session; the window ends healthy only
+// at a moment when each seeded peer is Established.
 // The health table keys peers by address, so the sessions of one link-local
 // address on several interfaces share one state.
 type healthJudge struct {
@@ -131,8 +131,8 @@ type healthJudge struct {
 	// seeding is true while the applier reads the peers Established before
 	// the Set: observe then marks no peer Established.
 	seeding bool
-	// seeded are the peers Established before the Set that the window has
-	// not yet seen Established.
+	// seeded are the peers Established before the Set. The window does not
+	// require them while it runs, only when it ends.
 	seeded  map[peer]bool
 	synced  bool
 	changed string
@@ -329,15 +329,16 @@ func (j *healthJudge) observe(l gnmi.Leaf) {
 	if j.fixed || j.seeding {
 		return
 	}
-	// A peer is Established once every rule for it says so.
+	// A peer is Established once every rule for it says so. A seeded peer
+	// stays seeded, since a Set can reset it more than once: the window
+	// requires it only when it ends.
 	for _, w := range j.watches {
 		if w.key != key || w.address == "" || !j.allUp(j.peerWatch[w.address]) {
 			continue
 		}
 		for _, p := range j.peers {
-			if p.address == w.address {
+			if p.address == w.address && !j.seeded[p] {
 				j.established[p] = true
-				delete(j.seeded, p)
 			}
 		}
 	}
@@ -353,12 +354,12 @@ func (j *healthJudge) seed() {
 	}
 }
 
-// awaited are the seeded peers the window has not seen Established, in the
-// config's order.
+// awaited are the seeded peers that are not Established now, in the config's
+// order. The window cannot end healthy while there are any.
 func (j *healthJudge) awaited() []peer {
 	var out []peer
 	for _, p := range j.peers {
-		if j.seeded[p] {
+		if j.seeded[p] && !j.allUp(j.peerWatch[p.address]) {
 			out = append(out, p)
 		}
 	}

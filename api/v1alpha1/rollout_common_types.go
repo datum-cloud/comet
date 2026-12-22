@@ -144,10 +144,9 @@ const (
 	ActivationStageApplied ActivationStage = "Applied"
 
 	// ActivationStageApplyFailed means the element refused the Set or it
-	// timed out, or the agent sent no Set because it could not judge the
-	// epoch's health before it: the health subscription did not sync, the
-	// element was no longer managed out of band, or the journal could not
-	// record its established peers.
+	// timed out, or the agent sent no Set: the session the epoch was checked
+	// on ended before it, the health subscription did not sync, or the
+	// journal could not record the established peers.
 	ActivationStageApplyFailed ActivationStage = "ApplyFailed"
 
 	// ActivationStageCommitted means the revision held its health for the

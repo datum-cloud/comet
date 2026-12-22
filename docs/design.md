@@ -1021,10 +1021,11 @@ Every `comet-controller` replica serves the webhooks, leader or not. These flags
 | Flag | Meaning |
 |---|---|
 | `--writer-identity=<label value>=<username>` | The one username behind a `managed-by` value. Repeat it for each value. `deployment-repo`, `comet-controller` and `comet-agent` are required. While `fleet-sync` or `comet-galactic` is unset, admission refuses its label |
+| `--site=<site>` | The site this cluster serves. Required with `--writer-identity=fleet-sync=...`. The sync may write only elements whose `spec.site` is this site, and may not set `spec.reach`. On status it may change only the `InventorySynced` condition and `status.inventorySyncedTime` |
 | `--installation-namespace` | The namespace that holds comet objects, `comet-system` by default |
 | `--namespace-controller-username`, `--garbage-collector-username` | The two Kubernetes controllers below, for a cluster that does not run them under their usual ServiceAccounts |
 
-The controller does not start if a required writer is missing or one username stands for two writers. Delete an optional component's objects before you remove its identity, because no writer can change them afterwards.
+The controller does not start if a required writer is missing, `fleet-sync` is set without `--site`, or one username stands for two writers. Delete an optional component's objects before you remove its identity, because no writer can change them afterwards.
 
 **Kubernetes' own requests.** Two controllers may change comet objects without being their writer, and only to finish a deletion:
 

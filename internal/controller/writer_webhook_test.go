@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -156,6 +157,7 @@ func TestWriterWebhook(t *testing.T) {
 	env := startController(t)
 	t.Run("every kind", func(t *testing.T) { testWriters(t, env) })
 	t.Run("spec and status", func(t *testing.T) { testSpecAndStatus(t, env) })
+	t.Run("fleet-sync limits", func(t *testing.T) { testSyncLimits(t, env) })
 	t.Run("release under way", func(t *testing.T) { testReleaseDelete(t, env) })
 	t.Run("another namespace", func(t *testing.T) { testOtherNamespace(t, env) })
 	// Last, because it deletes the installation namespace.
@@ -184,7 +186,7 @@ func testWriters(t *testing.T, env *controllerEnv) {
 				for _, label := range slices.Concat(requiredWriters, optionalWriters, []string{""}) {
 					try := obj.DeepCopy()
 					if label != "" {
-						setWriter(try, label)
+						setOwner(try, label)
 					}
 					what := "create by " + name + " labeled " + label
 					if name == label && slices.Contains(writers.object, name) {
@@ -216,7 +218,7 @@ func testWriters(t *testing.T, env *controllerEnv) {
 			}
 			for _, owner := range writers.object {
 				live := obj.DeepCopy()
-				setWriter(live, owner)
+				setOwner(live, owner)
 				wantAllowed(t, "create by "+owner, env.clients[owner].Create(t.Context(), live))
 				before := env.stored(t, live)
 				writesStatus := func(name string) bool {
@@ -254,6 +256,11 @@ func testWriters(t *testing.T, env *controllerEnv) {
 
 				for _, name := range names {
 					if writesStatus(name) {
+						if name == fleetSync {
+							wantAllowed(t, "status by "+name, writeSyncStatus(t, env.clients[name], live, "2026-01-01T00:00:00Z"))
+
+							continue
+						}
 						wantAllowed(t, "status by "+name, env.clients[name].Status().Patch(t.Context(), live.DeepCopy(), mergePatch(statusPatch)))
 					}
 				}
@@ -309,6 +316,131 @@ func testSpecAndStatus(t *testing.T, env *controllerEnv) {
 			}
 		})
 	}
+}
+
+// writeSyncStatus sets the InventorySynced condition and inventorySyncedTime as
+// the Fleet sync does, keeping every other condition. A merge patch replaces
+// the whole conditions list, so the sync reads and updates instead.
+func writeSyncStatus(t *testing.T, c client.Client, obj *unstructured.Unstructured, at string) error {
+	t.Helper()
+
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(obj.GroupVersionKind())
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), u); err != nil {
+			return err
+		}
+		conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+		conditions = slices.DeleteFunc(conditions, func(c any) bool {
+			m, ok := c.(map[string]any)
+
+			return ok && m["type"] == cometv1alpha1.NetworkElementInventorySynced
+		})
+		conditions = append(conditions, map[string]any{
+			"type": cometv1alpha1.NetworkElementInventorySynced, "status": "True", "reason": "Synced",
+			"message": "", "lastTransitionTime": at,
+		})
+		if err := unstructured.SetNestedSlice(u.Object, conditions, "status", "conditions"); err != nil {
+			return err
+		}
+		if err := unstructured.SetNestedField(u.Object, at, "status", "inventorySyncedTime"); err != nil {
+			return err
+		}
+
+		return c.Status().Update(t.Context(), u)
+	})
+}
+
+// testSyncLimits writes as the Fleet sync's identity, which may set only its
+// own elements of the cluster's site, without reach, and change only the
+// InventorySynced condition and inventorySyncedTime of their status.
+func testSyncLimits(t *testing.T, env *controllerEnv) {
+	newFixture(t, env)
+	sync := env.clients[fleetSync]
+	objects := everyKind(t, env.Scheme)
+	element := objects["NetworkElement"]
+	setOwner(element, fleetSync)
+	if _, set, _ := unstructured.NestedMap(element.Object, "spec", "reach"); set {
+		t.Fatal("the sync's element has reach")
+	}
+	stored := func() map[string]any { return env.stored(t, element) }
+	notFound := func(what string, obj *unstructured.Unstructured) {
+		t.Helper()
+		if err := env.Client.Get(t.Context(), client.ObjectKeyFromObject(obj), obj.DeepCopy()); !apierrors.IsNotFound(err) {
+			t.Errorf("%s: get = %v, want not found", what, err)
+		}
+	}
+
+	withReach := element.DeepCopy()
+	reach := fullReach()
+	reachObject, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&reach)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedMap(withReach.Object, reachObject, "spec", "reach"); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, "create with a credentials reference", sync, func(c client.Client) error {
+		return c.Create(t.Context(), withReach.DeepCopy())
+	}, "may not set spec.reach")
+	notFound("create with reach", element)
+
+	otherSite := element.DeepCopy()
+	otherSite.SetName("element-2")
+	if err := unstructured.SetNestedField(otherSite.Object, "site-b", "spec", "site"); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, "create for another site", sync, func(c client.Client) error {
+		return c.Create(t.Context(), otherSite.DeepCopy())
+	}, `may write only site "`+testSite+`"`)
+	notFound("create for another site", otherSite)
+
+	neighbor := objects["BGPNeighbor"].DeepCopy()
+	setWriter(neighbor, fleetSync)
+	wantRefused(t, "create a BGP neighbor", sync, func(c client.Client) error {
+		return c.Create(t.Context(), neighbor.DeepCopy())
+	}, "the writer of a BGPNeighbor is")
+	notFound("create a BGP neighbor", neighbor)
+
+	// Its own element, for the cluster's site, with no reach.
+	live := element.DeepCopy()
+	wantAllowed(t, "create its own element", sync.Create(t.Context(), live))
+	wantAllowed(t, "update its own element", sync.Patch(t.Context(), live.DeepCopy(),
+		mergePatch(`{"spec":{"serial":"SN0002","failureDomain":"rack-2"}}`)))
+	before := stored()
+
+	for what, patch := range map[string]string{
+		"reach added":        `{"spec":{"reach":{"credentialsRef":{"name":"element-credentials"}}}}`,
+		"another site named": `{"spec":{"site":"site-b"}}`,
+	} {
+		wantRefused(t, what, sync, func(c client.Client) error {
+			return c.Patch(t.Context(), live.DeepCopy(), mergePatch(patch))
+		}, "")
+	}
+	for what, patch := range map[string]string{
+		"the ready condition": `{"status":{"conditions":[{"type":"Ready","status":"True","reason":"Test","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`,
+		"the resolved reach":  `{"status":{"resolved":{"role":"tor"}}}`,
+		"the sync's fields and the ready condition": `{"status":{"inventorySyncedTime":"2026-01-02T00:00:00Z","conditions":[` +
+			`{"type":"InventorySynced","status":"True","reason":"Synced","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"},` +
+			`{"type":"Ready","status":"True","reason":"Test","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`,
+	} {
+		wantRefused(t, "status write that changes "+what, sync, func(c client.Client) error {
+			return c.Status().Patch(t.Context(), live.DeepCopy(), mergePatch(patch))
+		}, "may change only the InventorySynced condition")
+	}
+	if after := stored(); !reflect.DeepEqual(before, after) {
+		t.Errorf("the refused writes changed the element from %v to %v", before, after)
+	}
+	wantAllowed(t, "status write of the sync's fields", writeSyncStatus(t, sync, live, "2026-01-01T00:00:00Z"))
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(live.GroupVersionKind())
+	if err := env.Client.Get(t.Context(), client.ObjectKeyFromObject(live), got); err != nil {
+		t.Fatal(err)
+	}
+	if _, set, _ := unstructured.NestedString(got.Object, "status", "inventorySyncedTime"); !set {
+		t.Error("the sync's status write is not stored")
+	}
+	wantAllowed(t, "a second status write of the sync's fields", writeSyncStatus(t, sync, live, "2026-01-02T00:00:00Z"))
 }
 
 // testReleaseDelete deletes a started release, which stays Started because the

@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -76,7 +77,7 @@ func (v *writerValidator) check(req *admissionv1.AdmissionRequest, before, after
 	switch req.SubResource {
 	case "":
 	case "status":
-		return v.checkStatus(writers, username, before)
+		return v.checkStatus(req.Kind.Kind, writers, username, before, after)
 	default:
 		return fmt.Errorf("%s/%s has no known writer", req.Kind.Kind, req.SubResource)
 	}
@@ -92,6 +93,11 @@ func (v *writerValidator) check(req *admissionv1.AdmissionRequest, before, after
 	}
 	if err := v.checkIdentity(owner, username); err != nil {
 		return err
+	}
+	if req.Operation != admissionv1.Delete && req.Kind.Kind == "NetworkElement" && owner == fleetSync {
+		if err := v.checkSyncSpec(after); err != nil {
+			return err
+		}
 	}
 	if req.Operation == admissionv1.Update {
 		if label := after.GetLabels()[cometv1alpha1.ManagedByLabel]; label != owner {
@@ -135,16 +141,70 @@ func (v *writerValidator) checkIdentity(owner, username string) error {
 
 // checkStatus refuses a status write by an identity the kind does not name.
 // The API server keeps the stored spec and labels on such a write.
-func (v *writerValidator) checkStatus(writers kindWriters, username string, before *unstructured.Unstructured) error {
+func (v *writerValidator) checkStatus(kind string, writers kindWriters, username string, before, after *unstructured.Unstructured) error {
 	allowed := slices.Clone(writers.status)
 	if owner := before.GetLabels()[cometv1alpha1.ManagedByLabel]; slices.Contains(writers.ownStatus, owner) {
 		allowed = append(allowed, owner)
 	}
 	if slices.ContainsFunc(allowed, func(writer string) bool { return v.checkIdentity(writer, username) == nil }) {
+		// Every writer has its own username, so the sync is the only writer
+		// of a NetworkElement's status that this limit applies to.
+		if kind == "NetworkElement" && v.checkIdentity(fleetSync, username) == nil {
+			return checkSyncStatus(before, after)
+		}
+
 		return nil
 	}
 
 	return fmt.Errorf("%s may not write this status; its writers are: %s", username, strings.Join(allowed, ", "))
+}
+
+// checkSyncSpec refuses a NetworkElement written by the Fleet sync that sets
+// spec.reach or names a site other than the one this cluster serves. Every
+// other spec field is the sync's own.
+func (v *writerValidator) checkSyncSpec(element *unstructured.Unstructured) error {
+	if _, set, _ := unstructured.NestedFieldNoCopy(element.Object, "spec", "reach"); set {
+		return errors.New("the fleet-sync writer may not set spec.reach")
+	}
+	if site, _, _ := unstructured.NestedString(element.Object, "spec", "site"); site != v.config.Site {
+		return fmt.Errorf("spec.site is %q, and the fleet-sync writer may write only site %q", site, v.config.Site)
+	}
+
+	return nil
+}
+
+// checkSyncStatus refuses a status write by the Fleet sync that changes
+// anything but the InventorySynced condition and status.inventorySyncedTime.
+func checkSyncStatus(before, after *unstructured.Unstructured) error {
+	if !reflect.DeepEqual(withoutSyncStatus(before), withoutSyncStatus(after)) {
+		return fmt.Errorf("the fleet-sync writer may change only the %s condition and status.inventorySyncedTime",
+			cometv1alpha1.NetworkElementInventorySynced)
+	}
+
+	return nil
+}
+
+// withoutSyncStatus returns the object's status without what the Fleet sync
+// owns, with an empty list or map the same as an absent one.
+func withoutSyncStatus(o *unstructured.Unstructured) map[string]any {
+	status, _, _ := unstructured.NestedMap(o.Object, "status")
+	if status == nil {
+		status = map[string]any{}
+	}
+	delete(status, "inventorySyncedTime")
+	conditions, _, _ := unstructured.NestedSlice(status, "conditions")
+	conditions = slices.DeleteFunc(conditions, func(c any) bool {
+		m, ok := c.(map[string]any)
+
+		return ok && m["type"] == cometv1alpha1.NetworkElementInventorySynced
+	})
+	if len(conditions) == 0 {
+		delete(status, "conditions")
+	} else {
+		status["conditions"] = conditions
+	}
+
+	return status
 }
 
 // finishesDeletion reports whether the request is one of the two that

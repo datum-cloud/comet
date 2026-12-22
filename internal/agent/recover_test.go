@@ -290,6 +290,9 @@ func testRecoverRevokedTarget(t *testing.T, env *applyEnv, f *stagingFixture) {
 	if !strings.Contains(entry.Detail, "originates 198.51.100.0/24, which is revoked") {
 		t.Errorf("detail = %q, want the revoked prefix", entry.Detail)
 	}
+	if entry.NotSent {
+		t.Errorf("epoch %d is journaled as not sent, want sent: its Set reached the element", epoch)
+	}
 	f.waitDegraded(t, cometv1alpha1.DeploymentReasonNoEligibleRecovery)
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoEligibleRecovery)
 	// Epochs 1 and 2 only: recovery sent nothing.

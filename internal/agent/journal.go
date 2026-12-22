@@ -127,6 +127,20 @@ func applyFailed(j *cometv1alpha1.ActivationJournal, epoch int64, why string, no
 	return advanced(j, epoch, cometv1alpha1.ActivationStageAccepted, cometv1alpha1.ActivationStageApplyFailed, why, now)
 }
 
+// notSentJournal is applyFailed for an epoch that ended before its Set, and
+// records that it was not sent. It is the only write that sets notSent, and
+// runs only once the agent has decided not to send the Set, so an epoch that
+// reached its Set never has it.
+func notSentJournal(j *cometv1alpha1.ActivationJournal, epoch int64, why string, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+	out, err := applyFailed(j, epoch, why, now)
+	if err != nil {
+		return nil, err
+	}
+	journalEpoch(out, epoch).NotSent = true
+
+	return out, nil
+}
+
 // committedJournal is the journal with an Applied epoch Committed, the commit
 // recorded under the bound deployment UID and the established peers.
 func committedJournal(j *cometv1alpha1.ActivationJournal, epoch int64, peers []cometv1alpha1.EstablishedPeer, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
@@ -296,7 +310,7 @@ func reportJournal(status *cometv1alpha1.ConfigDeploymentStatus, d *cometv1alpha
 	for i := range min(len(epochs), maxStatusEpochs) {
 		e := &epochs[i]
 		status.Epochs = append(status.Epochs, cometv1alpha1.EpochStatus{
-			Epoch: e.Epoch, Revision: e.Revision, Stage: e.Stage, RecoveryTarget: e.RecoveryTarget, Detail: e.Detail,
+			Epoch: e.Epoch, Revision: e.Revision, Stage: e.Stage, RecoveryTarget: e.RecoveryTarget, Detail: e.Detail, NotSent: e.NotSent,
 		})
 	}
 	if c := j.Spec.Committed; c != nil && c.DeploymentUID == string(d.UID) {

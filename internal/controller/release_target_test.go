@@ -101,6 +101,13 @@ func reportStage(d *cometv1alpha1.ConfigDeployment, stage cometv1alpha1.Activati
 	d.Status.Epochs = append([]cometv1alpha1.EpochStatus{{Epoch: d.Spec.ActivationEpoch, Revision: activeRevision(d), Stage: stage}}, d.Status.Epochs...)
 }
 
+// reportNotSent reports the active epoch Recovered without the agent ever
+// having sent it.
+func reportNotSent(d *cometv1alpha1.ConfigDeployment) {
+	reportStage(d, cometv1alpha1.ActivationStageRecovered)
+	d.Status.Epochs[0].NotSent = true
+}
+
 func reportRefusal(d *cometv1alpha1.ConfigDeployment, reason string) {
 	meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
 		Type: cometv1alpha1.DeploymentConditionAccepted, Status: metav1.ConditionFalse, Reason: reason, ObservedGeneration: d.Generation,
@@ -215,6 +222,17 @@ func TestActiveOutcome(t *testing.T) {
 			reportStage(d, cometv1alpha1.ActivationStageRecovered)
 			d.Spec.Recovery = nil
 		}, epochDegraded},
+		// An epoch the agent never sent changed nothing, as a refused one.
+		"recovered, never sent":                   {reportNotSent, epochRefused},
+		"recovered, never sent, without a target": {func(d dep) { reportNotSent(d); d.Spec.Recovery = nil }, epochRefused},
+		"recovered, never sent, on another revision": {func(d dep) {
+			reportNotSent(d)
+			d.Status.AppliedRevision = "element-1-cccccccccc"
+		}, epochRefused},
+		"apply failed, never sent": {func(d dep) {
+			reportStage(d, cometv1alpha1.ActivationStageApplyFailed)
+			d.Status.Epochs[0].NotSent = true
+		}, epochRecovering},
 		// These pass, or the refusal is not of this epoch.
 		"refused for another reason": {refusal("Paused"), epochActivating},
 		"refused for an earlier generation": {func(d dep) {
@@ -537,6 +555,33 @@ func TestCheckSequence(t *testing.T) {
 				t.Fatalf("checkSequence = %v, want a targetError", err)
 			case tc.refused && (refused.reason != cometv1alpha1.ReleaseReasonSuperseded || !strings.Contains(refused.message, fmt.Sprintf("sequence %d, at or above this release's 5", tc.stored))):
 				t.Errorf("refusal = %+v, want Superseded naming both sequences", refused)
+			}
+		})
+	}
+}
+
+// TestDescribeFailure checks that a refused epoch and one the agent never sent
+// are told apart in the release's message.
+func TestDescribeFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		report func(*cometv1alpha1.ConfigDeployment)
+		want   string
+	}{
+		"refused": {func(d *cometv1alpha1.ConfigDeployment) {
+			reportRefusal(d, cometv1alpha1.DeploymentReasonPromotionRefused)
+		}, "epoch 2 of deployment element-1 was refused by the agent"},
+		"never sent": {reportNotSent, "epoch 2 of deployment element-1 ended before the agent sent it, so the element did not change"},
+		"degraded":   {func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageDegraded) }, "epoch 2 of deployment element-1 failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := member("element-1")
+			m.commit(m.revision)
+			d := m.deployment
+			activate(d, revisionOf(m.element, "b"), 2, "release-1-uid")
+			tc.report(d)
+			target := &cometv1alpha1.ReleaseTarget{Deployment: d.Name, DeploymentUID: string(d.UID)}
+			if got := describeFailure(d, target); got != tc.want {
+				t.Errorf("describeFailure = %q, want %q", got, tc.want)
 			}
 		})
 	}

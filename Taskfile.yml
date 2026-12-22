@@ -99,6 +99,8 @@ tasks:
         for fixture in \
           internal/lintfixture/sshtoolimport/fixture.go:ssh-tool \
           internal/lintfixture/scrapligoimport/fixture.go:ssh-tool \
+          internal/lintfixture/galacticimport/fixture.go:galactic \
+          internal/lintfixture/galacticinternalimport/fixture.go:galactic \
           internal/sshtool/lintfixture/coreimport/fixture.go:ssh-tool-inward \
           pkg/internal/lintfixture/internalimport/fixture.go:public; do
           file=${fixture%%:*}
@@ -135,6 +137,11 @@ tasks:
         go run sigs.k8s.io/controller-tools/cmd/controller-gen@{{.CONTROLLER_TOOLS_VERSION}}
         rbac:roleName=comet-agent,fileName=agent_role.yaml
         paths=./internal/agent/...
+        output:rbac:artifacts:config=config/rbac
+      - >-
+        go run sigs.k8s.io/controller-tools/cmd/controller-gen@{{.CONTROLLER_TOOLS_VERSION}}
+        rbac:roleName=comet-galactic,fileName=galactic_role.yaml
+        paths=./internal/galactic/...
         output:rbac:artifacts:config=config/rbac
 
   generate-proto:

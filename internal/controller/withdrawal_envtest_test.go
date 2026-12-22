@@ -430,11 +430,17 @@ func testRestoreAfterDeletedWithdrawal(t *testing.T, f *fixture) {
 	}
 	f.report(t, "element-2", applied)
 	f.waitRelease(t, later, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
-	f.remove(t, later)
 
-	// R finishes element-1.
+	// R finishes element-1. The order is fixed: element-1 reaches epoch 3
+	// while W still exists, W is deleted, and only then does element-1 commit.
+	// Deleted before element-1 reaches epoch 3, W leaves R with no domain in
+	// progress: element-2's domain is no longer superseded and is refused at
+	// start, so R fails before element-1 is promoted. Deleted after element-1
+	// commits, W leaves element-2's domain completed as superseded, and R
+	// ends Completed without reaching element-2.
 	f.stageOn(t, "element-1", originating["element-1"], cometv1alpha1.ChangeClassNonDisruptive)
 	f.waitEpoch(t, "element-1", 3)
+	f.remove(t, later)
 	f.report(t, "element-1", applied)
 
 	// R reaches element-2 with W gone, and does not lift the prefix there.

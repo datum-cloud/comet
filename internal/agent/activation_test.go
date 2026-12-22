@@ -451,19 +451,21 @@ func testActivationRefusals(t *testing.T, env *stagingEnv, applier *recordingApp
 		// promote promotes the deployment, which is on Managed with the
 		// revision staged.
 		promote func(t *testing.T, f *stagingFixture, revision, rendered string)
+		// message is a line the Accepted condition's message holds, if set.
+		message string
 	}{
 		{"missing-authorization", cometv1alpha1.DeploymentReasonPromotionRefused, true, func(t *testing.T, f *stagingFixture, revision, rendered string) {
 			f.promote(t, revision, rendered, cometv1alpha1.ObjectIdentity{Name: "missing", UID: "uid-missing"}, "")
-		}},
+		}, ""},
 		{"another-deployment-uid", cometv1alpha1.DeploymentReasonPromotionRefused, true, func(t *testing.T, f *stagingFixture, revision, rendered string) {
 			target := f.releaseTarget(t, revision)
 			target.DeploymentUID = "uid-another-deployment"
 			f.promote(t, revision, rendered, identity(f.release(t, f.key.Name, target)), "")
-		}},
+		}, ""},
 		{"another-revision", cometv1alpha1.DeploymentReasonPromotionRefused, true, func(t *testing.T, f *stagingFixture, revision, rendered string) {
 			other := f.activationRevision(t, 9000)
 			f.promote(t, revision, rendered, identity(f.release(t, f.key.Name, f.releaseTarget(t, other))), "")
-		}},
+		}, ""},
 		{"paused", cometv1alpha1.DeploymentReasonPaused, false, func(t *testing.T, f *stagingFixture, revision, rendered string) {
 			// The provider holds the promotion back until the pause lands.
 			env.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
@@ -473,13 +475,20 @@ func testActivationRefusals(t *testing.T, env *stagingEnv, applier *recordingApp
 			f.waitAccepted(t, cometv1alpha1.DeploymentReasonProviderUnavailable)
 			f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) { s.Paused = true })
 			env.provider.onCompile(nil)
-		}},
+		}, ""},
 		{"spent-epoch-after-restart", cometv1alpha1.DeploymentReasonEpochSpent, false, func(t *testing.T, f *stagingFixture, revision, rendered string) {
 			// An adoption, or an agent before a restart, spent epoch 1 and
 			// left no record of it.
 			f.updateJournal(t, func(j *cometv1alpha1.ActivationJournal) { j.Spec.HighWater = 1 })
 			f.promote(t, revision, rendered, identity(f.release(t, f.key.Name, f.releaseTarget(t, revision))), "")
-		}},
+		}, ""},
+		{"never-owned", cometv1alpha1.DeploymentReasonRequestRefused, false, func(t *testing.T, f *stagingFixture, revision, rendered string) {
+			// The revision was staged as it rendered then. At activation the
+			// provider renders a never-owned path into it, which the agent's
+			// own render refuses before any digest is compared or Set sent.
+			env.provider.onCompile(rendersNeverOwned)
+			f.promote(t, revision, rendered, identity(f.release(t, f.key.Name, f.releaseTarget(t, revision))), "")
+		}, "- /interfaces/interface[name=mgmt0]: the rendered request touches a never-owned path of the platform\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := activationElement(t, env, "refused-"+tc.name)
@@ -489,6 +498,9 @@ func testActivationRefusals(t *testing.T, env *stagingEnv, applier *recordingApp
 			highWater := f.waitJournal(t).Spec.HighWater
 			tc.promote(t, f, revision, rendered)
 			d := f.waitAccepted(t, tc.reason)
+			if c := acceptedCondition(d); tc.message != "" && (c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, tc.message)) {
+				t.Errorf("Accepted = %+v, want False with a message that holds %q", c, tc.message)
+			}
 			if tc.final {
 				wantRefusedFor(t, f, d, tc.reason)
 				if calls := applier.epochs(f.key); len(calls) != 0 {

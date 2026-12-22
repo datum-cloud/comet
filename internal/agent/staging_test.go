@@ -683,15 +683,19 @@ func testStageSecretChangesBack(t *testing.T, f *stagingFixture) {
 
 // A provider that emits a never-owned path is refused, whatever else it
 // renders.
+// rendersNeverOwned is a compile that replaces the management port mgmt0, a
+// never-owned path of the platform.
+func rendersNeverOwned(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+	return &providerv1alpha1.CompileResponse{Payload: &providerv1alpha1.Payload{
+		Transport: providerv1alpha1.TransportGNMI,
+		Body: &providerv1alpha1.Payload_Gnmi{Gnmi: &providerv1alpha1.GNMIPayload{SetRequest: &gpb.SetRequest{
+			Replace: outOfBand("/interfaces/interface[name=mgmt0]", `{"config":{"enabled":false}}`).GetUpdate(),
+		}}},
+	}}, nil
+}
+
 func testStageNeverOwned(t *testing.T, f *stagingFixture) {
-	f.env.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
-		return &providerv1alpha1.CompileResponse{Payload: &providerv1alpha1.Payload{
-			Transport: providerv1alpha1.TransportGNMI,
-			Body: &providerv1alpha1.Payload_Gnmi{Gnmi: &providerv1alpha1.GNMIPayload{SetRequest: &gpb.SetRequest{
-				Replace: outOfBand("/interfaces/interface[name=mgmt0]", `{"config":{"enabled":false}}`).GetUpdate(),
-			}}},
-		}}, nil
-	})
+	f.env.provider.onCompile(rendersNeverOwned)
 	name := f.revision(t, eth1Intent(1500))
 	f.deploy(t, cometv1alpha1.ConfigSourceShadow, name)
 	wantNotStaged(t, f.waitReason(t, cometv1alpha1.DeploymentReasonRequestRefused), metav1.ConditionFalse,

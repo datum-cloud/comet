@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -68,20 +69,25 @@ func keyMatches(e any, keys map[string]string) bool {
 	return true
 }
 
+// identity is a module-prefixed identity, such as module:BGP. An IPv6 address
+// or a name such as eth0:1 does not match.
+var identity = regexp.MustCompile(`^[A-Za-z_][\w.-]*:[A-Za-z_][\w.-]*$`)
+
 // keyEqual reports whether a key leaf holds the key a path names. The tree has
 // no schema, so it cannot tell an identity from a string: it takes a key that
 // differs only in a module prefix, such as BGP for module:BGP, as the same
-// key, the way elements commonly accept identities in paths.
+// key, the way elements commonly accept identities in paths. Only one side
+// may carry the prefix, so two identities of different modules differ.
 func keyEqual(got any, want string) bool {
 	s := leafString(got)
-	unprefixed := func(v string) string {
-		_, name, found := strings.Cut(v, ":")
-		if !found {
-			return v
-		}
-		return name
+	if s == want {
+		return true
 	}
-	return s == want || unprefixed(s) == unprefixed(want)
+	bare := func(prefixed, other string) bool {
+		_, name, _ := strings.Cut(prefixed, ":")
+		return identity.MatchString(prefixed) && !identity.MatchString(other) && name == other
+	}
+	return bare(s, want) || bare(want, s)
 }
 
 // leafString renders a leaf the way it appears in a path key.

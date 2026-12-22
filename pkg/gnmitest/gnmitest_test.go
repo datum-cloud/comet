@@ -202,6 +202,53 @@ func TestIdentityKeys(t *testing.T) {
 	wantCode(t, err, codes.InvalidArgument)
 }
 
+// TestKeyEqual checks that only a module prefix on one side is ignored, never
+// part of an IPv6 address or an interface name.
+func TestKeyEqual(t *testing.T) {
+	for _, tc := range []struct {
+		got, want string
+		equal     bool
+	}{
+		{"openconfig-policy-types:BGP", "BGP", true},
+		{"BGP", "openconfig-policy-types:BGP", true},
+		{"BGP", "BGP", true},
+		{"module-a:BGP", "module-b:BGP", false},
+		{"openconfig-policy-types:STATIC", "BGP", false},
+		{"2001:db8::1", "2001:db8::1", true},
+		{"2001:db8::1", "3fff:db8::1", false},
+		{"2001:db8::1", "db8::1", false},
+		{"fe80::1", "fe80::2", false},
+		{"eth0:1", "eth0:2", false},
+		{"eth0:1", "1", false},
+	} {
+		if got := keyEqual(tc.got, tc.want); got != tc.equal {
+			t.Errorf("keyEqual(%q, %q) = %v, want %v", tc.got, tc.want, got, tc.equal)
+		}
+	}
+}
+
+// TestIPv6NeighborKeys checks that neighbors keyed by IPv6 addresses that
+// differ only before their first colon stay apart.
+func TestIPv6NeighborKeys(t *testing.T) {
+	f := start(t, Config{})
+	neighbor := func(address string) string {
+		return "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/neighbors/neighbor[neighbor-address=" + address + "]"
+	}
+	for _, address := range []string{"2001:db8::1", "3fff:db8::1"} {
+		if _, err := f.client.Set(ctx(t), &gpb.SetRequest{Replace: []*gpb.Update{{
+			Path: MustParsePath(neighbor(address)),
+			Val:  jsonVal(`{"neighbor-address": "` + address + `", "config": {"description": "` + address + `"}}`),
+		}}}); err != nil {
+			t.Fatalf("neighbor %s: %v", address, err)
+		}
+	}
+	for _, address := range []string{"2001:db8::1", "3fff:db8::1"} {
+		if got := getString(t, f, neighbor(address)+"/config/description"); got != address {
+			t.Errorf("neighbor %s has description %q, want its own", address, got)
+		}
+	}
+}
+
 func TestCapabilitiesAndIdentity(t *testing.T) {
 	models := []*gpb.ModelData{
 		{Name: "openconfig-platform", Organization: "OpenConfig working group", Version: "0.24.0"},

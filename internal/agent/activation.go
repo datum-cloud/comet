@@ -783,8 +783,10 @@ func (r *activationReconciler) accept(ctx context.Context, p *promotion, rendere
 
 	input := p.input
 	input.Revision, input.Platform = p.revision, p.platform
+	// The Applier's worker reads the deployment on its own goroutine while
+	// the report below writes this one, so it gets a copy.
 	err := r.config.applier.Apply(ctx, &Activation{
-		Deployment: p.deployment, Journal: next, Revision: p.revision, Platform: p.platform, Rendered: rendered, Session: p.st.session,
+		Deployment: p.deployment.DeepCopy(), Journal: next, Revision: p.revision, Platform: p.platform, Rendered: rendered, Session: p.st.session,
 		input: input,
 	})
 

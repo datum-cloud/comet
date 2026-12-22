@@ -7,7 +7,9 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -459,6 +461,82 @@ func TestHeldRevision(t *testing.T) {
 			}
 			if got := heldRevision(m.deployment, []cometv1alpha1.ReleaseAuthorization{*release}); got != want {
 				t.Errorf("held = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestCheckSequence checks which releases a deployment's release sequence
+// refuses. The release has sequence 5 and started at the second second.
+func TestCheckSequence(t *testing.T) {
+	at := func(s int64) *metav1.Time { return &metav1.Time{Time: time.Unix(s, 0)} }
+	withdrawal := func(started int64) *cometv1alpha1.ReleaseAuthorization {
+		w := testRelease("withdrawal-1", 7, member("element-1"))
+		w.Spec.Type = cometv1alpha1.ReleaseTypeEmergencyWithdrawal
+		w.Status.Phase, w.Status.StartedAt = cometv1alpha1.ReleasePhaseFailed, at(started)
+		return w
+	}
+	underWithdrawal := func(d *cometv1alpha1.ConfigDeployment, _ *cometv1alpha1.ReleaseAuthorization) {
+		d.Spec.AuthorizationRef = &cometv1alpha1.ObjectIdentity{Name: "withdrawal-1", UID: "withdrawal-1-uid"}
+	}
+	for name, tc := range map[string]struct {
+		stored         int64
+		change         func(*cometv1alpha1.ConfigDeployment, *cometv1alpha1.ReleaseAuthorization)
+		authorizations []cometv1alpha1.ReleaseAuthorization
+		refused        bool
+	}{
+		"none stored": {},
+		"lower":       {stored: 4},
+		"the same":    {stored: 5, refused: true},
+		"higher":      {stored: 6, refused: true},
+		"pending, under a higher withdrawal": {
+			stored: 7, change: func(d *cometv1alpha1.ConfigDeployment, r *cometv1alpha1.ReleaseAuthorization) {
+				underWithdrawal(d, r)
+				r.Status.Phase, r.Status.StartedAt = cometv1alpha1.ReleasePhasePending, nil
+			},
+			authorizations: []cometv1alpha1.ReleaseAuthorization{*withdrawal(3)}, refused: true,
+		},
+		"this release made the last promotion": {
+			stored: 5, change: func(d *cometv1alpha1.ConfigDeployment, r *cometv1alpha1.ReleaseAuthorization) {
+				d.Spec.AuthorizationRef = &cometv1alpha1.ObjectIdentity{Name: r.Name, UID: string(r.UID)}
+			},
+		},
+		"a withdrawal that started later made it": {
+			stored: 7, change: underWithdrawal, authorizations: []cometv1alpha1.ReleaseAuthorization{*withdrawal(3)},
+		},
+		"a withdrawal that started earlier made it": {
+			stored: 7, change: underWithdrawal, authorizations: []cometv1alpha1.ReleaseAuthorization{*withdrawal(1)}, refused: true,
+		},
+		"the withdrawal that made it is deleted": {stored: 7, change: underWithdrawal, refused: true},
+		"an emergency withdrawal": {
+			stored: 9, change: func(_ *cometv1alpha1.ConfigDeployment, r *cometv1alpha1.ReleaseAuthorization) {
+				r.Spec.Type = cometv1alpha1.ReleaseTypeEmergencyWithdrawal
+			},
+		},
+		"a drift restore": {
+			stored: 9, change: func(_ *cometv1alpha1.ConfigDeployment, r *cometv1alpha1.ReleaseAuthorization) {
+				r.Spec.Type = cometv1alpha1.ReleaseTypeDriftRestore
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := member("element-1")
+			release := testRelease("release-1", 5, m)
+			release.Status.Phase, release.Status.StartedAt = cometv1alpha1.ReleasePhaseStarted, at(2)
+			d := m.deployment
+			d.Spec.ReleaseSequence = tc.stored
+			if tc.change != nil {
+				tc.change(d, release)
+			}
+			err := checkSequence(d, release, tc.authorizations)
+			var refused *targetError
+			switch {
+			case !tc.refused && err != nil:
+				t.Fatalf("checkSequence = %v, want nil", err)
+			case tc.refused && !errors.As(err, &refused):
+				t.Fatalf("checkSequence = %v, want a targetError", err)
+			case tc.refused && (refused.reason != cometv1alpha1.ReleaseReasonSuperseded || !strings.Contains(refused.message, fmt.Sprintf("sequence %d, at or above this release's 5", tc.stored))):
+				t.Errorf("refusal = %+v, want Superseded naming both sequences", refused)
 			}
 		})
 	}

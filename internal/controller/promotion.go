@@ -150,6 +150,11 @@ func promotionSpec(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 	spec.ActivationDependencyDigest = target.ActivationDependencyDigest
 	spec.RenderedDigest = d.Status.Staged.RenderedDigest
 	spec.AuthorizationRef = &cometv1alpha1.ObjectIdentity{Name: release.Name, UID: string(release.UID)}
+	// A DriftRestore (#62) orders nothing, so its promotions leave the
+	// sequence as it is; checkSequence does not look at one either.
+	if release.Spec.Type != cometv1alpha1.ReleaseTypeDriftRestore {
+		spec.ReleaseSequence = max(d.Spec.ReleaseSequence, release.Spec.Sequence)
+	}
 	spec.Activation = settings
 
 	recovery := &cometv1alpha1.Recovery{Retired: target.Retire, RevokedPrefixes: revokedPrefixes(d, release)}

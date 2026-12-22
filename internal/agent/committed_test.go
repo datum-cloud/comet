@@ -283,10 +283,60 @@ func testCommittedAfterFlapping(t *testing.T, env *applyEnv, f *stagingFixture) 
 // has synced. Ready says SubscriptionPending in between.
 func reconnect(t *testing.T, f *stagingFixture) {
 	t.Helper()
+	loseSession(t, f)
+	f.target.ReleaseSubscriptions()
+}
+
+// loseSession loses the session and waits until Ready says
+// SubscriptionPending for the next one, whose subscription stalls until the
+// test releases it.
+func loseSession(t *testing.T, f *stagingFixture) {
+	t.Helper()
 	f.target.StallSubscriptions()
 	f.target.DropConnections()
 	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending)
+}
+
+// testCommittedFailsOnReconnect flaps the neighbor twice, then loses the
+// session while health holds. The neighbor is down on the next
+// subscription: a failure start, the third, which reports Unhealthy at once.
+func testCommittedFailsOnReconnect(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	env.flap(t, f)
+	env.flap(t, f)
+	loseSession(t, f)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.mu.Lock()
+	before := env.holdDowns[f.key]
+	env.mu.Unlock()
 	f.target.ReleaseSubscriptions()
+	waitUnhealthy(t, f, flapMessage(f, 3)+", and now required peer "+committedPeer+" is not Established")
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	if n := env.holdDowns[f.key] - before; n != 0 {
+		t.Errorf("%d hold-downs started on the next subscription, want none", n)
+	}
+	wantSets(t, f, 1)
+}
+
+// testCommittedFailsAcrossReconnect flaps the neighbor once, then drops it
+// and loses the session while it is down. The neighbor is still down on the
+// next subscription: no failure start, so a full hold-down runs and reports
+// the failure, not a flap.
+func testCommittedFailsAcrossReconnect(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	env.flap(t, f)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	loseSession(t, f)
+	f.target.ReleaseSubscriptions()
+	env.waitHoldDown(t, f)
+	env.waitJudging(t, f, "required peer "+committedPeer+" is not Established")
+	env.clock.Step(defaultHoldDown - time.Second)
+	wantNotUnhealthy(t, f)
+	env.clock.Step(time.Second)
+	waitUnhealthy(t, f, "lost its health on element "+f.key.Name+": required peer "+committedPeer+" is not Established")
+	wantSets(t, f, 1)
 }
 
 // testCommittedFlapsLost loses the session between flaps and after the member
@@ -337,6 +387,8 @@ func TestCommittedHealth(t *testing.T) {
 		{"two-flaps", testCommittedTwoFlaps},
 		{"after-flapping", testCommittedAfterFlapping},
 		{"session-lost-between-flaps", testCommittedFlapsLost},
+		{"fails-on-reconnect", testCommittedFailsOnReconnect},
+		{"fails-across-reconnect", testCommittedFailsAcrossReconnect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, "committed-"+tc.name))

@@ -61,8 +61,8 @@ type applyConfig struct {
 	holdDown time.Duration
 	// flapCount is how many failure starts of a committed epoch's health
 	// within flapWindow make Ready report Unhealthy at once, however short
-	// each failure. Zero means defaultFlapCount, and setup refuses a value
-	// below two.
+	// each failure. Zero means defaultFlapCount, and setup refuses one or a
+	// value below zero.
 	flapCount int
 	// flapWindow is the window flapCount counts in, and how long health must
 	// then hold before Ready turns True again. Zero means defaultFlapWindow,

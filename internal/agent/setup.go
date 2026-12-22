@@ -181,7 +181,13 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.Source) error {
 	// A deployment and its journal have the element's name. The deployment's
 	// own status does not queue it.
-	err := ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if a, ok := r.config.applier.(*applier); ok {
+		// A worker that stops lets recovery take its epoch over, and the
+		// effective source move off Managed.
+		b = b.WatchesRawSource(a.source())
+	}
+	err := b.
 		Named("configdeployment-activation").
 		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&cometv1alpha1.ActivationJournal{}, &handler.EnqueueRequestForObject{}).

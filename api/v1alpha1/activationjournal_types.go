@@ -86,9 +86,11 @@ type ActivationJournalSpec struct {
 	Refused *JournalRefusal `json:"refused,omitempty"`
 
 	// Committed is the last epoch committed on the element: the revision
-	// the agent compares the element with after a restart or a drift. A
-	// rebind keeps it, so it may name an earlier deployment until the first
-	// commit under the bound one.
+	// the agent compares the element with on a new session or a drift, if it
+	// was committed under the bound deployment UID above the deployment's
+	// managedFromEpoch. A rebind keeps it, so it may name an earlier
+	// deployment until the first commit under the bound one, and the agent
+	// then compares nothing with it.
 	// +optional
 	Committed *JournalCommit `json:"committed,omitempty"`
 

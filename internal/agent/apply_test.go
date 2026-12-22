@@ -58,6 +58,55 @@ type applyEnv struct {
 	// onLost runs once, when the element's window next ends lost, and
 	// onOpened when one next opens.
 	onLost, onOpened map[types.NamespacedName]func()
+	// recovers lets recovery run. Without it every recovery worker waits
+	// until its agent stops, so a test sees the stage an epoch failed at.
+	recovers bool
+	// gates hold each element's recovery until they close, while recovers is
+	// set. An element without one recovers at once.
+	gates map[types.NamespacedName]chan struct{}
+	// recovered receives each epoch whose recovery wrote its outcome, by
+	// element.
+	recovered map[types.NamespacedName]chan int64
+}
+
+// holdRecovery keeps the element's recovery from starting until the returned
+// function runs.
+func (e *applyEnv) holdRecovery(f *stagingFixture) (release func()) {
+	gate := make(chan struct{})
+	e.mu.Lock()
+	e.gates[f.key] = gate
+	e.mu.Unlock()
+	var once sync.Once
+
+	return func() { once.Do(func() { close(gate) }) }
+}
+
+// newRecoverEnv is newApplyEnvWith with recovery let run.
+func newRecoverEnv(t *testing.T, commitConfirmed bool) *applyEnv {
+	t.Helper()
+	e := newApplyEnvWith(t, commitConfirmed)
+	e.recovers = true
+
+	return e
+}
+
+// openGate is a closed channel: an element without a gate of its own
+// recovers at once.
+var openGate = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+
+	return ch
+}()
+
+func (e *applyEnv) recoveredOf(key types.NamespacedName) chan int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.recovered[key] == nil {
+		e.recovered[key] = make(chan int64, 16)
+	}
+
+	return e.recovered[key]
 }
 
 // once sets a hook that runs once, on the element's next event.
@@ -178,6 +227,8 @@ func newApplyEnvWith(t *testing.T, commitConfirmed bool) *applyEnv {
 		cleanlyJudged: map[types.NamespacedName]int{},
 		onLost:        map[types.NamespacedName]func(){},
 		onOpened:      map[types.NamespacedName]func(){},
+		recovered:     map[types.NamespacedName]chan int64{},
+		gates:         map[types.NamespacedName]chan struct{}{},
 	}
 	e.targetConfig = func(c *gnmitest.Config) {
 		// Neighbors are keyed by address, so their state is reported per leaf.
@@ -239,6 +290,30 @@ func (e *applyEnv) start(t *testing.T) (stop func()) {
 			}
 			select {
 			case e.finishedOf(key) <- epoch:
+			default:
+			}
+		},
+		recovering: func(ctx context.Context, key types.NamespacedName, _ int64) bool {
+			e.mu.Lock()
+			gate := e.gates[key]
+			e.mu.Unlock()
+			if gate == nil {
+				gate = openGate
+			}
+			if !e.recovers {
+				// A nil channel never receives: recovery waits for the end.
+				gate = nil
+			}
+			select {
+			case <-gate:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		},
+		recovered: func(key types.NamespacedName, epoch int64) {
+			select {
+			case e.recoveredOf(key) <- epoch:
 			default:
 			}
 		},

@@ -157,6 +157,8 @@ type fixture struct {
 	config string
 	// osVersion is what the target reports. Default: 1.2.3.
 	osVersion string
+	// targetConfig, when set, changes the target's config before it starts.
+	targetConfig func(*gnmitest.Config)
 }
 
 func newFixture(t *testing.T, env *testenv.Env, sessions *Sessions, name string) *fixture {
@@ -188,14 +190,18 @@ func (f *fixture) issue(t *testing.T, ca *gnmitest.CA, name string) tls.Certific
 // serial.
 func (f *fixture) startTarget(t *testing.T, serial string) {
 	t.Helper()
-	target, err := gnmitest.Start(gnmitest.Config{
+	cfg := gnmitest.Config{
 		Certificate:     f.issue(t, f.ca, "127.0.0.1"),
 		ClientCAs:       f.ca.Pool(),
 		Model:           "model-1",
 		Serial:          serial,
 		SoftwareVersion: cmp.Or(f.osVersion, "1.2.3"),
 		InitialConfig:   []byte(cmp.Or(f.config, chassisConfig)),
-	})
+	}
+	if f.targetConfig != nil {
+		f.targetConfig(&cfg)
+	}
+	target, err := gnmitest.Start(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

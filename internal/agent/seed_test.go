@@ -472,7 +472,9 @@ func TestApplySeedRecovery(t *testing.T) {
 		release := env.holdRecovery(f)
 		defer release()
 		epoch := failUnsent(t, env, f, sessionEndsBeforeSet)
-		newSession(t, f, mtuPath, "9000")
+		// A change out of band, then a new session, which the agent compares.
+		f.changeOutOfBand(t, mtuPath, "9000")
+		f.target.DropConnections()
 
 		release()
 		if entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered); !entry.NotSent {

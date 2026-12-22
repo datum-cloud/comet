@@ -429,6 +429,15 @@ func TestHealthJudge(t *testing.T) {
 			t.Errorf("verdict = %q, want not healthy", why)
 		}
 	})
+	t.Run("established peers without a health table", func(t *testing.T) {
+		// The judge the agent uses when it cannot read the health table
+		// learns nothing, but drops the peer that left the config.
+		j := &healthJudge{broken: "the agent could not read the health table"}
+		got := j.establishedPeers([]peer{old}, established)
+		if want := []cometv1alpha1.EstablishedPeer{{Address: "192.0.2.1"}}; !slices.Equal(got, want) {
+			t.Errorf("establishedPeers = %v, want %v", got, want)
+		}
+	})
 	t.Run("established peers", func(t *testing.T) {
 		j := newJudge()
 		j.observe(leafAt(t, peerState("192.0.2.2"), "ESTABLISHED"))

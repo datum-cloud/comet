@@ -140,7 +140,11 @@ func TestDriftRestoreBackoff(t *testing.T) {
 		return candidateName(d) != committed["element-1"]
 	})
 	f.stageOn(t, "element-1", candidateName(current), cometv1alpha1.ChangeClassNonDisruptive)
-	released := f.nextRelease(t, "release-8", 2, "element-1", next())
+	release := f.authorize(t, f.releaseOf(t, "release-1", 2, "element-1"))
+	released := activeRevision(f.waitEpoch(t, "element-1", epoch+1))
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, release, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	f.journalAt(t, "element-1", next())
 	f.waitRecord(t, "element-1", 0, epoch)
 	epoch += 2
 	f.drift(t, "element-1", next())

@@ -710,8 +710,6 @@ After an `Unhealthy` for flapping, `Ready` turns `True` only once health has hel
 
 The agent keeps the starts in memory and drops the ones older than the window as new verdicts arrive; no timer polls them. A lost session or subscription is no failure start and clears neither the starts nor an `Unhealthy` for flapping, but it ends a running hold-down and a running wait: the next subscription waits the full flap window again once it has synced and health holds. An agent that restarts loses the starts and any `Unhealthy` for flapping, and counts afresh. A member that flapped twice before a restart and once after it is therefore not reported. That errs toward not reporting, and every agent counts the same way. A flap window ends with every start in it once health has held for it, so a member that turned `True` after flapping starts counting afresh too.
 
-comet-agent wires in no `Applier` yet, so no committed epoch is watched in production.
-
 The watch covers only an epoch that the journal records as `Committed` under the bound deployment UID and that is still the active epoch. A new epoch, the deployment's deletion, a rebind and the loss of leadership end it. Only an agent with an `Applier` runs it.
 
 ### Recovering an epoch

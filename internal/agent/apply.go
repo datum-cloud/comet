@@ -13,6 +13,7 @@ import (
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmi/proto/gnmi_ext"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -30,6 +31,7 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/internal/render"
+	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
 const (
@@ -37,6 +39,9 @@ const (
 	// subscribes again after a subscription ended on a live session.
 	resubscribeMin = time.Second
 	resubscribeMax = 30 * time.Second
+	// maxEstablishedPeers is the most peers the journal's establishedPeers
+	// holds, as its schema says.
+	maxEstablishedPeers = 256
 
 	// maxJournalAttempts bounds the updates of one journal write that lose
 	// the lock to another writer.
@@ -55,6 +60,10 @@ type applyConfig struct {
 	// observed runs after the judge has taken a leaf of the health table, so
 	// a test steps the clock only once the leaf it changed is judged.
 	observed func(types.NamespacedName, gnmi.Leaf)
+	// finished runs once a worker has written its last journal update, before
+	// it stops. A test holds a worker there to accept the next epoch while it
+	// still runs.
+	finished func(types.NamespacedName, int64)
 }
 
 // applier sends each accepted epoch to its element, judges its health for the
@@ -82,6 +91,9 @@ type applyWorker struct {
 	epoch int64
 	// wake is signalled when the element's session opens or ends.
 	wake chan struct{}
+	// done closes once the worker has written its last journal update and
+	// stopped.
+	done chan struct{}
 }
 
 func newApplier(c client.Client, live client.Reader, sessions *Sessions, providers *providers, config applyConfig) *applier {
@@ -145,21 +157,43 @@ func (a *applier) Apply(ctx context.Context, act *Activation) error {
 		// it as ApplyFailed.
 		return nil
 	}
-	if w := a.workers[key]; w != nil {
-		return fmt.Errorf("deployment %s is still applying epoch %d", key.Name, w.epoch)
+	epoch := act.Deployment.Spec.ActivationEpoch
+	previous := a.workers[key]
+	switch {
+	case previous != nil && previous.epoch == epoch:
+		return nil
+	case previous != nil && previous.epoch > epoch:
+		return fmt.Errorf("deployment %s is applying epoch %d, after epoch %d", key.Name, previous.epoch, epoch)
 	}
-	w := &applyWorker{epoch: act.Deployment.Spec.ActivationEpoch, wake: make(chan struct{}, 1)}
+	// A worker of an earlier epoch can still be writing its outcome, which
+	// is what let this epoch be accepted. The new worker holds the epoch
+	// from now on, so Applying reports it, and starts once the old one has
+	// stopped.
+	w := &applyWorker{epoch: epoch, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	a.workers[key] = w
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
+		defer close(w.done)
 		defer func() {
 			a.mu.Lock()
-			delete(a.workers, key)
+			if a.workers[key] == w {
+				delete(a.workers, key)
+			}
 			a.mu.Unlock()
 		}()
+		if previous != nil {
+			select {
+			case <-previous.done:
+			case <-a.ctx.Done():
+				return
+			}
+		}
 		logger := log.FromContext(a.ctx).WithValues("deployment", key, "epoch", w.epoch)
 		a.run(log.IntoContext(a.ctx, logger), key, w, act)
+		if a.config.finished != nil {
+			a.config.finished(key, w.epoch)
+		}
 	}()
 
 	return nil
@@ -192,6 +226,15 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 		return
 	}
 
+	// The element rolls a commit-confirmed change back once its rollback
+	// duration ends, counted from about when it takes the Set. The window and
+	// the confirmation end by then, on the agent's clock.
+	deadline := ctx
+	if commit != nil {
+		var cancel func()
+		deadline, cancel = a.withTimeout(ctx, rollbackDuration(settings))
+		defer cancel()
+	}
 	failure := a.set(ctx, act.Session, applyRequest(act.Rendered, commit), seconds(settings.ApplyTimeoutSeconds))
 	if ctx.Err() != nil {
 		// The agent stops. The next one finds the epoch Accepted and records it
@@ -213,28 +256,44 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	}
 	log.FromContext(ctx).Info("applied an epoch")
 
-	judge, configured, err := a.judge(act)
-	peersOf := func() []cometv1alpha1.EstablishedPeer {
-		return judge.establishedPeers(configured, act.Journal.Spec.EstablishedPeers)
-	}
+	judge, configured, known, err := a.judge(act)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "read the health table and the peers")
 		judge = &healthJudge{broken: fmt.Sprintf("the agent could not read the health table of Platform %s or the BGP neighbors of ConfigRevision %s",
 			act.Platform.Name, act.Revision.Name)}
-		// Nothing was learned about the peers.
-		peersOf = func() []cometv1alpha1.EstablishedPeer { return act.Journal.Spec.EstablishedPeers }
 	}
-	session, why := a.stabilize(ctx, key, w, act, judge)
+	peersOf := func() []cometv1alpha1.EstablishedPeer {
+		if !known {
+			// Without the config's peers the agent cannot tell which left it.
+			return act.Journal.Spec.EstablishedPeers
+		}
+		// A judge that could not read the health table learned nothing,
+		// but still drops the peers that left the config.
+		return judge.establishedPeers(configured, act.Journal.Spec.EstablishedPeers)
+	}
+	session, why := a.stabilize(deadline, key, w, act, judge)
 	if ctx.Err() != nil {
 		return
 	}
-	if why == "" && commit != nil {
-		why = a.confirm(ctx, session, commit, seconds(settings.ApplyTimeoutSeconds))
-	}
-	if ctx.Err() != nil {
-		return
+	if why == "" && deadline.Err() != nil {
+		why = rolledBack(commit)
 	}
 	peers := peersOf()
+	if len(peers) > maxEstablishedPeers {
+		// The journal cannot record them all, so the commit could never be
+		// written: the epoch is not committed, and recovery takes it over.
+		if why == "" {
+			why = fmt.Sprintf("element %s has %d established BGP peers, more than the %d the journal records, so the agent cannot commit epoch %d",
+				d.Name, len(peers), maxEstablishedPeers, epoch)
+		}
+		peers = peers[:maxEstablishedPeers]
+	}
+	if why == "" && commit != nil {
+		why = a.confirm(deadline, key, w, session, commit, seconds(settings.ApplyTimeoutSeconds))
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	if why != "" {
 		log.FromContext(ctx).Info("an applied epoch is unhealthy", "reason", why)
 		a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
@@ -338,52 +397,92 @@ func (a *applier) withTimeout(ctx context.Context, d time.Duration) (context.Con
 // set sends one Set and returns "" on success, or how it failed, without the
 // element's text: it was refused, timed out or lost its connection.
 func (a *applier) set(ctx context.Context, session *gnmi.Session, req *gpb.SetRequest, timeout time.Duration) string {
+	failure, _ := a.send(ctx, session, req, timeout)
+
+	return failure
+}
+
+// send is set, and also reports whether the connection was lost before the
+// element answered.
+func (a *applier) send(ctx context.Context, session *gnmi.Session, req *gpb.SetRequest, timeout time.Duration) (failure string, lost bool) {
 	call, cancel := a.withTimeout(ctx, timeout)
 	defer cancel()
 	err := session.Set(call, req)
 	switch {
 	case err == nil:
-		return ""
+		return "", false
 	case errors.Is(context.Cause(call), errTimedOut):
-		return fmt.Sprintf("got no answer within the apply timeout of %s", timeout)
+		return fmt.Sprintf("got no answer within the apply timeout of %s", timeout), false
 	case errors.Is(err, gnmi.ErrNoAnswer):
-		return "lost its connection before the element answered"
+		return "lost its connection before the element answered", true
 	default:
 		log.FromContext(ctx).Info("the element refused a Set", "error", err)
 
-		return "was refused by the element"
+		return "was refused by the element", false
 	}
 }
 
 // confirm confirms a commit-confirmed commit and returns "", or why the
 // element did not take the confirmation. Without it the element rolls back
-// when the rollback duration ends.
-func (a *applier) confirm(ctx context.Context, session *gnmi.Session, commit *gnmi_ext.Commit, timeout time.Duration) string {
+// when the rollback duration ends. ctx ends at the element's rollback
+// deadline. Until then a confirmation that lost its connection is sent again
+// on the element's next session: the commit ID derives from the deployment
+// and the epoch, so any session can name it.
+func (a *applier) confirm(ctx context.Context, key types.NamespacedName, w *applyWorker, session *gnmi.Session, commit *gnmi_ext.Commit, timeout time.Duration) string {
 	req := &gpb.SetRequest{Extension: []*gnmi_ext.Extension{{Ext: &gnmi_ext.Extension_Commit{Commit: &gnmi_ext.Commit{
 		Id: commit.GetId(), Action: &gnmi_ext.Commit_Confirm{Confirm: &gnmi_ext.CommitConfirm{}},
 	}}}}}
-	if failure := a.set(ctx, session, req, timeout); failure != "" {
+	for {
+		if ctx.Err() != nil {
+			// Never confirm late: the element may have rolled back already.
+			return rolledBack(commit)
+		}
+		if session == nil || session.Err() != nil {
+			if session = a.waitSession(ctx, key, w); session == nil {
+				return rolledBack(commit)
+			}
+		}
+		failure, lost := a.send(ctx, session, req, timeout)
+		switch {
+		case failure == "":
+			return ""
+		case ctx.Err() != nil:
+			return rolledBack(commit)
+		case lost:
+			log.FromContext(ctx).Info("the confirmation lost its connection, and goes out again on the next session")
+			session = nil
+
+			continue
+		}
+
 		return fmt.Sprintf("the confirmation of commit %s %s, so the element rolls the change back once the rollback duration ends", commit.GetId(), failure)
 	}
+}
 
-	return ""
+// rolledBack says that the element's rollback came due before the agent
+// confirmed the commit.
+func rolledBack(commit *gnmi_ext.Commit) string {
+	return fmt.Sprintf("the rollback duration of commit %s ended before the agent confirmed it, so the element rolled the change back on its own", commit.GetId())
 }
 
 // judge builds the health judge of the activation, and returns the peers of
 // the revision's config.
-func (a *applier) judge(act *Activation) (*healthJudge, []peer, error) {
+//
+// The peers of the config come first: if only the health table cannot be
+// read, they are still known, and known is true.
+func (a *applier) judge(act *Activation) (judge *healthJudge, configured []peer, known bool, err error) {
 	settings := act.Deployment.Spec.Activation
+	configured, err = revisionPeers(act.Revision)
+	if err != nil {
+		return nil, nil, false, err
+	}
 	details, err := declarationDetails(act.Platform.Status.Declaration)
 	if err != nil {
-		return nil, nil, err
-	}
-	configured, err := revisionPeers(act.Revision)
-	if err != nil {
-		return nil, nil, err
+		return nil, configured, true, err
 	}
 
 	return newHealthJudge(details.GetHealth(), settings.RequiredInterfaces, requiredPeers(configured, settings.RequiredPeers),
-		act.Journal.Spec.EstablishedPeers), configured, nil
+		act.Journal.Spec.EstablishedPeers), configured, true, nil
 }
 
 // windowEnd is how a stabilization window ended.
@@ -520,19 +619,43 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	})
 
 	configSynced := false
-	var timer clock.Timer
-	var expired <-chan time.Time
+	// configJudged is false from a config event until a comparison has
+	// judged it. The window cannot end healthy meanwhile.
+	configJudged := false
+	var timer, retry clock.Timer
+	var expired, again <-chan time.Time
 	defer func() {
-		if timer != nil {
-			timer.Stop()
+		for _, t := range []clock.Timer{timer, retry} {
+			if t != nil {
+				t.Stop()
+			}
 		}
 	}()
+	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
+	compare := func() {
+		why, judged := a.drift(ctx, session, act)
+		configJudged = judged
+		switch {
+		case why != "":
+			judge.configChanged(why)
+		case !judged && ctx.Err() == nil:
+			if retry != nil {
+				retry.Stop()
+			}
+			retry = a.config.clock.NewTimer(backoff.Step())
+			again = retry.C()
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return windowLost, ""
+		case <-again:
+			again = nil
+			compare()
 		case <-expired:
-			if pending, why := judge.verdict(); !pending && why == "" {
+			expired = nil
+			if pending, why := judge.verdict(); !pending && why == "" && configJudged {
 				return windowHealthy, ""
 			}
 		case e := <-events:
@@ -551,13 +674,16 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 				// Changes the subscription missed come after the read
 				// the comparison makes.
 				configSynced = true
-				if why := a.drift(ctx, session, act); why != "" {
-					judge.configChanged(why)
-				}
+				compare()
 			case e.configChanged:
-				if why := a.drift(ctx, session, act); why != "" {
-					judge.configChanged(why)
-				}
+				compare()
+			}
+		}
+		if expired == nil && timer != nil && configJudged {
+			// The window ended while the config was not judged: it ends
+			// as soon as it is.
+			if pending, why := judge.verdict(); !pending && why == "" {
+				return windowHealthy, ""
 			}
 		}
 		if pending, why := judge.verdict(); !pending && why != "" {
@@ -573,36 +699,62 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 	}
 }
 
-// drift compares the element's owned config with the applied request and
-// returns "" while they match, or what changed. A change to operational state
-// does not count. A read that fails counts as a change it could not rule out.
-func (a *applier) drift(ctx context.Context, session *gnmi.Session, act *Activation) string {
+// drift compares the element's owned config with the applied request. It
+// returns what changed, or "" while they match; judged is false when it could
+// not compare them, because the read failed or the provider did not answer.
+// Only a real difference is a change: the caller compares again later. A
+// change to operational state does not count.
+func (a *applier) drift(ctx context.Context, session *gnmi.Session, act *Activation) (changed string, judged bool) {
 	owned, never, err := ownedPaths(act.Platform)
 	if err != nil {
-		return fmt.Sprintf("the owned paths of Platform %s cannot be read", act.Platform.Name)
+		return fmt.Sprintf("the owned paths of Platform %s cannot be read", act.Platform.Name), true
 	}
 	readCtx, cancel := a.withTimeout(ctx, readTimeout)
 	config, err := session.ReadOwned(readCtx, owned, never)
 	cancel()
 	if err != nil {
-		return fmt.Sprintf("the agent could not read the owned config of element %s to check that only it changed it", act.Deployment.Name)
+		log.FromContext(ctx).Info("could not read the owned config to compare it", "error", err)
+
+		return "", false
 	}
 	provider, ok := a.providers.live(act.Platform)
 	if !ok {
-		return fmt.Sprintf("the agent has no connection to provider %s to compare the owned config of element %s", act.Platform.Spec.Provider, act.Deployment.Name)
+		return "", false
 	}
 	in := act.input
 	in.Interfaces = config.Interfaces
-	difference, err := render.Diff(ctx, bounded{provider}, in, act.Rendered, config.Updates)
+	difference, err := render.Diff(ctx, clocked{ProviderClient: provider, a: a}, in, act.Rendered, config.Updates)
 	if err != nil {
-		return fmt.Sprintf("the owned config of element %s no longer matches what the agent applied", act.Deployment.Name)
+		log.FromContext(ctx).Info("could not compare the owned config", "error", err)
+
+		return "", false
 	}
 	if difference.Class != cometv1alpha1.ChangeClassNoChange {
 		return fmt.Sprintf("the owned config of element %s changed after the agent applied epoch %d, at %s",
-			act.Deployment.Name, act.Deployment.Spec.ActivationEpoch, changedPaths(difference))
+			act.Deployment.Name, act.Deployment.Spec.ActivationEpoch, changedPaths(difference)), true
 	}
 
-	return ""
+	return "", true
+}
+
+// clocked bounds each provider call by providerTimeout on the agent's clock.
+type clocked struct {
+	providerv1alpha1.ProviderClient
+	a *applier
+}
+
+func (c clocked) Compile(ctx context.Context, req *providerv1alpha1.CompileRequest, opts ...grpc.CallOption) (*providerv1alpha1.CompileResponse, error) {
+	ctx, cancel := c.a.withTimeout(ctx, providerTimeout)
+	defer cancel()
+
+	return c.ProviderClient.Compile(ctx, req, opts...)
+}
+
+func (c clocked) Normalize(ctx context.Context, req *providerv1alpha1.NormalizeRequest, opts ...grpc.CallOption) (*providerv1alpha1.NormalizeResponse, error) {
+	ctx, cancel := c.a.withTimeout(ctx, providerTimeout)
+	defer cancel()
+
+	return c.ProviderClient.Normalize(ctx, req, opts...)
 }
 
 // changedPaths names the first paths of a difference.

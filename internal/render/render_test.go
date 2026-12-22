@@ -323,7 +323,7 @@ func TestRenderCompile(t *testing.T) {
 func TestDigest(t *testing.T) {
 	const mtu = 9000
 	in := input(t)
-	in.Platform.Spec.OwnedPaths = append(in.Platform.Spec.OwnedPaths, "native:/banner", "/banner")
+	in.Platform.Spec.OwnedPaths = append(in.Platform.Spec.OwnedPaths, "native:/banner", "other:/banner", "/banner")
 	// native is an operation on a path of another origin, with a JSON value.
 	native := func() *gpb.Update {
 		return &gpb.Update{
@@ -383,7 +383,9 @@ func TestDigest(t *testing.T) {
 		"another encoding of a value": func(req *gpb.SetRequest) {
 			req.Replace[0].Val = replace("/banner", string(req.Replace[0].GetVal().GetJsonVal())).GetVal()
 		},
-		"another origin of a path": func(req *gpb.SetRequest) { req.Replace[0].Path.Origin = "" },
+		// Both origins sort after every path without one, so the operations
+		// keep their order and only the origin differs.
+		"another origin of a path": func(req *gpb.SetRequest) { req.Replace[0].Path.Origin = "other" },
 	} {
 		req := request(mtu, false)
 		change(req)

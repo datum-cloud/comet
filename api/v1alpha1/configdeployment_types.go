@@ -42,6 +42,49 @@ const (
 	DeploymentReasonUnhealthy = "Unhealthy"
 )
 
+// Reasons of the Accepted condition, with WaitingForPromotion, Paused,
+// InBandManagement, RecoveryConflict and the Staged reasons for the element,
+// the revision and the provider above. The condition's observedGeneration is
+// the generation it describes.
+//
+// PromotionRefused and DigestMismatch are final: the agent has raised its
+// journal's high-water mark to the epoch first, so it never accepts that
+// epoch. Every other reason can pass.
+const (
+	// DeploymentReasonAccepted means the journal holds the active epoch, which
+	// the agent accepted.
+	DeploymentReasonAccepted = "Accepted"
+
+	// DeploymentReasonActivationNotSupported means this agent cannot apply a
+	// revision, so it accepts no epoch.
+	DeploymentReasonActivationNotSupported = "ActivationNotSupported"
+
+	// DeploymentReasonNotManaged means the source is not Managed.
+	DeploymentReasonNotManaged = "NotManaged"
+
+	// DeploymentReasonJournalMissing means the element has no journal and the
+	// deployment has been promoted, so an empty journal could accept a spent
+	// epoch again. The element waits for adoption.
+	DeploymentReasonJournalMissing = "JournalMissing"
+
+	// DeploymentReasonEpochSpent means the epoch is at or below the journal's
+	// high-water mark with no record of it, such as after an adoption.
+	DeploymentReasonEpochSpent = "EpochSpent"
+
+	// DeploymentReasonEpochPending means an earlier epoch has no outcome yet.
+	DeploymentReasonEpochPending = "EpochPending"
+
+	// DeploymentReasonAuthorizationKindUnsupported means the epoch runs under
+	// a kind of ReleaseAuthorization that this agent cannot check, such as a
+	// DriftRestore. It is not final: an agent that can check that kind may
+	// still accept the epoch.
+	DeploymentReasonAuthorizationKindUnsupported = "AuthorizationKindUnsupported"
+)
+
+// DeploymentReasonJournalBound is the reason of RecoveryConflict=False: the
+// journal is bound to this deployment and this cluster.
+const DeploymentReasonJournalBound = "JournalBound"
+
 // Reasons of the Staged condition, with DeploymentReasonPaused above. The
 // condition's observedGeneration is the generation it describes.
 const (
@@ -161,7 +204,9 @@ type ConfigDeployment struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.sourceHandoff) || self.source == 'Baseline'",message="sourceHandoff applies only to the Baseline source"
 // +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.targetRevisionRef) || !has(self.activeRevisionRef) || self.recovery.targetRevisionRef.name != self.activeRevisionRef.name",message="the recovery target is not the revision it recovers from"
 // +kubebuilder:validation:XValidation:rule="!has(self.managedFromEpoch) || self.managedFromEpoch <= self.activationEpoch",message="managedFromEpoch is not above the activation epoch"
+// +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.revocations) || self.recovery.revocations.all(r, r.epoch <= self.activationEpoch)",message="a prefix is revoked at an epoch no later than the active one"
 // Transition rules:
+// +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.recovery.revocations) || self.recovery.revocations.all(r, (self.activationEpoch > oldSelf.activationEpoch && r.epoch == self.activationEpoch) || (has(oldSelf.recovery) && has(oldSelf.recovery.revocations) && oldSelf.recovery.revocations.exists(o, o.prefix == r.prefix && o.epoch == r.epoch)))",message="a revocation is added or dated again only by a promotion, with its new epoch"
 // +kubebuilder:validation:XValidation:rule="(has(self.managedFromEpoch) ? self.managedFromEpoch : 0) == (self.source == 'Managed' && oldSelf.source != 'Managed' ? self.activationEpoch : (has(oldSelf.managedFromEpoch) ? oldSelf.managedFromEpoch : 0))",message="managedFromEpoch is set to the activation epoch when the source becomes Managed, and changes at no other time"
 // +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || (self.activationEpoch == 0 && self.source != 'Managed')",message="a deployment is created at epoch zero and not on the Managed source",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="self.networkElementRef == oldSelf.networkElementRef",message="networkElementRef is immutable"
@@ -176,7 +221,7 @@ type ConfigDeployment struct {
 // +kubebuilder:validation:XValidation:rule="self.activationEpoch == oldSelf.activationEpoch || !has(oldSelf.recovery) || !has(oldSelf.recovery.retired) || !oldSelf.recovery.retired",message="a retired element is not promoted after its retiring epoch"
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Baseline' || self.source != 'Managed'",message="an element reaches Managed only through Shadow"
 // +kubebuilder:validation:XValidation:rule="oldSelf.source != 'Managed' || self.source == 'Managed' || (self.source == 'Baseline' && has(self.sourceHandoff))",message="an element leaves Managed only for Baseline, naming the baseline in sourceHandoff"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.recovery) || !has(oldSelf.recovery.revokedPrefixes) || (has(self.recovery) && has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p, p in self.recovery.revokedPrefixes))",message="revoked prefixes stay revoked"
+// +kubebuilder:validation:XValidation:rule="self.activationEpoch > oldSelf.activationEpoch || !has(oldSelf.recovery) || !has(oldSelf.recovery.revokedPrefixes) || (has(self.recovery) && has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p, p in self.recovery.revokedPrefixes))",message="a revoked prefix is lifted only with a new epoch"
 type ConfigDeploymentSpec struct {
 	// NetworkElementRef is the NetworkElement this deployment activates,
 	// by name and UID.
@@ -313,6 +358,7 @@ type ActivationSettings struct {
 // Recovery is what a failed activation may fall back to.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.targetRevisionRef) == has(self.targetDependencyDigest)",message="a recovery target names its digest"
+// +kubebuilder:validation:XValidation:rule="has(self.revocations) == has(self.revokedPrefixes) && (!has(self.revocations) || (size(self.revocations) == size(self.revokedPrefixes) && self.revocations.all(r, r.prefix in self.revokedPrefixes)))",message="each revoked prefix has one revocation, and each revocation names a revoked prefix"
 type Recovery struct {
 	// TargetRevisionRef is the revision the agent restores on a confirmed
 	// failure of this activation. Unset means no rollback: the agent
@@ -325,8 +371,9 @@ type Recovery struct {
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
 	TargetDependencyDigest string `json:"targetDependencyDigest,omitempty"`
 
-	// RevokedPrefixes are prefixes no recovery target may originate. They
-	// can be added, never removed.
+	// RevokedPrefixes are prefixes no recovery target may originate. An
+	// EmergencyWithdrawal adds them. Only a promotion, which raises the
+	// epoch, removes one, under a Release that restores it.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=64
@@ -334,11 +381,35 @@ type Recovery struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="revoked prefixes are prefixes"
 	RevokedPrefixes []string `json:"revokedPrefixes,omitempty"`
 
+	// Revocations records, for each revoked prefix, the activation epoch
+	// whose promotion revoked it last. A release that restores a prefix
+	// refuses to lift an entry revoked after it started, whether or not the
+	// withdrawal that revoked it still exists. It lists the same prefixes as
+	// revokedPrefixes, and changes only in a promotion.
+	// +optional
+	// +listType=map
+	// +listMapKey=prefix
+	// +kubebuilder:validation:MaxItems=64
+	Revocations []Revocation `json:"revocations,omitempty"`
+
 	// Retired means the element is decommissioned; no revision may be
 	// restored. It is set with the element's last promotion and cannot be
 	// cleared.
 	// +optional
 	Retired bool `json:"retired,omitempty"`
+}
+
+// Revocation is when a revoked prefix was revoked.
+type Revocation struct {
+	// Prefix is an entry of revokedPrefixes.
+	// +kubebuilder:validation:MaxLength=43
+	Prefix string `json:"prefix"`
+
+	// Epoch is the activation epoch of the promotion that revoked the
+	// prefix, or revoked it again.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=9007199254740991
+	Epoch int64 `json:"epoch"`
 }
 
 // ConfigDeploymentStatus is what the agent observed.
@@ -373,7 +444,10 @@ type ConfigDeploymentStatus struct {
 	// +optional
 	Drift *DriftReport `json:"drift,omitempty"`
 
-	// AppliedEpoch is the last epoch the agent committed.
+	// AppliedEpoch is the last epoch the agent committed. The applied fields
+	// come only from a commit recorded under the deployment UID the journal
+	// is bound to, and are empty after a rebind until the first commit
+	// under this deployment.
 	// +optional
 	AppliedEpoch int64 `json:"appliedEpoch,omitempty"`
 
@@ -392,8 +466,8 @@ type ConfigDeploymentStatus struct {
 	// +kubebuilder:validation:Pattern=`^([0-9a-f]{64})?$`
 	AppliedRenderedDigest string `json:"appliedRenderedDigest,omitempty"`
 
-	// JournalHighWater is the highest epoch the agent's journal accepted
-	// for this deployment UID.
+	// JournalHighWater is the journal's highWater while it is bound to this
+	// deployment UID: the highest epoch accepted or refused for good.
 	// +optional
 	JournalHighWater int64 `json:"journalHighWater,omitempty"`
 
@@ -482,7 +556,9 @@ type StagedRevision struct {
 	// +optional
 	DiffTruncated bool `json:"diffTruncated,omitempty"`
 
-	// ValidatedAt is when the agent staged it.
+	// ValidatedAt is when the agent first staged this result. A later
+	// comparison that gives the same result keeps the time, so it does not
+	// tell how recent the last comparison is.
 	ValidatedAt metav1.Time `json:"validatedAt"`
 }
 

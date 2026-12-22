@@ -71,10 +71,13 @@ func rolloutRuleCases() []ruleCase {
 		msgRetired        = "a retired element is not promoted"
 		msgThroughShadow  = "an element reaches Managed only through Shadow"
 		msgLeaveManaged   = "an element leaves Managed only for Baseline"
-		msgRevoked        = "revoked prefixes stay revoked"
+		msgRevoked        = "a revoked prefix is lifted only with a new epoch"
 		msgTargetDigest   = "a recovery target names its digest"
 		msgPeersIP        = "required peers are IP addresses"
 		msgRevokedCIDR    = "revoked prefixes are prefixes"
+		msgRevocations    = "each revoked prefix has one revocation, and each revocation names a revoked prefix"
+		msgRevokedLater   = "a prefix is revoked at an epoch no later than the active one"
+		msgRevokedNew     = "a revocation is added or dated again only by a promotion, with its new epoch"
 		msgDepName        = "a deployment is named after its network element"
 		msgManagedFrom    = "managedFromEpoch is set to the activation epoch when the source becomes Managed"
 		msgManagedAbove   = "managedFromEpoch is not above the activation epoch"
@@ -335,7 +338,7 @@ func rolloutRuleCases() []ruleCase {
 		{name: "revoked prefix that is a prefix", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			dep := managed(ctx, t, c, n)
 			promoteTo(dep, digestA)
-			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24"}}
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
 
 			return c.Update(ctx, dep)
 		}},
@@ -503,23 +506,99 @@ func rolloutRuleCases() []ruleCase {
 
 			return c.Update(ctx, dep)
 		}},
-		{name: "revoked prefix dropped by a promotion", want: msgRevoked, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+		{name: "revoked prefix lifted by a promotion", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			dep := managed(ctx, t, c, n)
 			promoteTo(dep, digestA)
-			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24"}}
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
 			mustUpdate(ctx, t, c, dep)
 			promoteTo(dep, digestB)
-			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"198.51.100.0/24"}}
+			dep.Spec.Recovery = revokedAt(2, "198.51.100.0/24")
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "last revoked prefix lifted by a promotion", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
+			dep.Spec.Recovery = nil
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revoked prefix lifted without a new epoch", want: msgRevoked, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24", "198.51.100.0/24")
+			mustUpdate(ctx, t, c, dep)
+			dep.Spec.Recovery = revokedAt(1, "198.51.100.0/24")
 
 			return c.Update(ctx, dep)
 		}},
 		{name: "revoked prefix kept by a promotion", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			dep := managed(ctx, t, c, n)
 			promoteTo(dep, digestA)
-			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24"}}
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
 			mustUpdate(ctx, t, c, dep)
 			promoteTo(dep, digestB)
-			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24", "198.51.100.0/24"}}
+			dep.Spec.Recovery = revokedAt(2, "198.51.100.0/24")
+			dep.Spec.Recovery.RevokedPrefixes = append(dep.Spec.Recovery.RevokedPrefixes, "192.0.2.0/24")
+			dep.Spec.Recovery.Revocations = append(dep.Spec.Recovery.Revocations, v1alpha1.Revocation{Prefix: "192.0.2.0/24", Epoch: 1})
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revoked prefix dated again by a promotion", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
+			dep.Spec.Recovery = revokedAt(2, "192.0.2.0/24")
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revoked prefix without a revocation", want: msgRevocations, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = &v1alpha1.Recovery{RevokedPrefixes: []string{"192.0.2.0/24"}}
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revocation of a prefix not revoked", want: msgRevocations, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
+			dep.Spec.Recovery.Revocations[0].Prefix = "198.51.100.0/24"
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revocation after the active epoch", want: msgRevokedLater, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(2, "192.0.2.0/24")
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revocation added with an earlier epoch", want: msgRevokedNew, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24", "198.51.100.0/24")
+
+			return c.Update(ctx, dep)
+		}},
+		{name: "revocation dated earlier by a promotion", want: msgRevokedNew, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			dep := managed(ctx, t, c, n)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestB)
+			dep.Spec.Recovery = revokedAt(2, "192.0.2.0/24")
+			mustUpdate(ctx, t, c, dep)
+			promoteTo(dep, digestA)
+			dep.Spec.Recovery = revokedAt(1, "192.0.2.0/24")
 
 			return c.Update(ctx, dep)
 		}},
@@ -534,9 +613,11 @@ func journalRuleCases() []ruleCase {
 		msgEpochs    = "no journaled epoch is above the high-water mark"
 		msgCommitted = "an epoch committed under the bound deployment is not above the high-water mark"
 		msgForeign   = "one from an earlier deployment is only carried over unchanged"
-		msgDrop      = "a rebind drops the old deployment's epochs"
+		msgDrop      = "a rebind drops the old deployment's epochs and refusal"
 		msgPending   = "a journal is not rebound while an epoch is pending"
-		msgElement   = "networkElementRef is immutable"
+		msgElement   = "networkElementRef changes only in a rebind, and keeps its name"
+		msgRefused   = "a refused epoch is not above the high-water mark"
+		msgRevoked   = "revoked prefixes are prefixes"
 		msgCluster   = "clusterID is immutable"
 		msgHighWater = "the high-water mark falls only when the journal is rebound"
 	)
@@ -581,6 +662,65 @@ func journalRuleCases() []ruleCase {
 			j.Spec.NetworkElementRef.UID = "uid-other"
 
 			return c.Update(ctx, j)
+		}},
+		{name: "journal element UID changes in a rebind", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			j.Spec.NetworkElementRef.UID = "uid-other"
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal element name changes in a rebind", want: msgElement, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			j.Spec.NetworkElementRef.Name = n + "-other"
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal refusal above the high-water mark", want: msgRefused, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(4)
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal refusal at the high-water mark", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(3)
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal rebound with the old refusal", want: msgDrop, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal rebound drops the refusal", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Refused = journalRefusal(3)
+			mustCreate(ctx, t, c, j)
+			rebind(j)
+			j.Spec.Refused = nil
+
+			return c.Update(ctx, j)
+		}},
+		{name: "journal epoch revokes a prefix", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].RevokedPrefixes = []string{"192.0.2.0/24", "2001:db8::/32"}
+
+			return c.Create(ctx, j)
+		}},
+		{name: "journal epoch revokes something not a prefix", want: msgRevoked, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			j := journal(n)
+			j.Spec.Epochs = []v1alpha1.JournalEpoch{journalEpoch(n, 3)}
+			j.Spec.Epochs[0].RevokedPrefixes = []string{"leaf1"}
+
+			return c.Create(ctx, j)
 		}},
 		{name: "journal cluster changes", want: msgCluster, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			j := journal(n)
@@ -744,6 +884,10 @@ func releaseRuleCases() []ruleCase {
 	const (
 		msgWithdrawal  = "an emergency withdrawal names the prefixes it withdraws, and only it does"
 		msgReactivate  = "only a Release reactivates"
+		msgRestore     = "only a Release restores prefixes"
+		msgStartEpochs = "start epochs are recorded when the release starts"
+		msgStartFixed  = "start epochs never change once recorded"
+		msgRestoreCIDR = "restored prefixes are prefixes"
 		msgCIDR        = "withdrawn prefixes are prefixes"
 		msgStartedAt   = "a started release records when it started"
 		msgOnlyFailed  = "only a failed release verifies recovery"
@@ -797,6 +941,33 @@ func releaseRuleCases() []ruleCase {
 
 			return c.Create(ctx, ra)
 		}},
+		{name: "release restores prefixes", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.RestoredPrefixes = []string{withdrawPrefix}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "emergency withdrawal restores prefixes", want: msgRestore, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
+			ra.Spec.WithdrawnPrefixes = []string{withdrawPrefix}
+			ra.Spec.RestoredPrefixes = []string{"198.51.100.0/24"}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "release restores an address", want: msgRestoreCIDR, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.RestoredPrefixes = []string{"192.0.2.1"}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "release restores 65 prefixes", want: "spec.restoredPrefixes: Too many: 65: must have at most 64 items", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			for i := range 65 {
+				ra.Spec.RestoredPrefixes = append(ra.Spec.RestoredPrefixes, fmt.Sprintf("192.0.2.%d/32", i))
+			}
+
+			return c.Create(ctx, ra)
+		}},
 		{name: "emergency withdrawal reactivates", want: msgReactivate, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
 			ra.Spec.WithdrawnPrefixes = []string{withdrawPrefix}
@@ -822,6 +993,39 @@ func releaseRuleCases() []ruleCase {
 			mustCreate(ctx, t, c, ra)
 
 			return setPhase(ctx, c, ra, v1alpha1.ReleasePhaseStarted)
+		}},
+		{name: "release started with start epochs", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			mustCreate(ctx, t, c, ra)
+			ra.Status.StartEpochs = []v1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 3}}
+
+			return setPhase(ctx, c, ra, v1alpha1.ReleasePhaseStarted)
+		}},
+		{name: "start epochs without a start", want: msgStartEpochs, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			mustCreate(ctx, t, c, ra)
+			ra.Status.Phase = v1alpha1.ReleasePhasePending
+			ra.Status.StartEpochs = []v1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 3}}
+
+			return c.Status().Update(ctx, ra)
+		}},
+		{name: "start epochs changed", want: msgStartFixed, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			mustCreate(ctx, t, c, ra)
+			ra.Status.StartEpochs = []v1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 3}}
+			mustStatus(ctx, t, c, ra, v1alpha1.ReleasePhaseStarted)
+			ra.Status.StartEpochs[0].Epoch = 4
+
+			return c.Status().Update(ctx, ra)
+		}},
+		{name: "start epochs cleared", want: msgStartFixed, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			mustCreate(ctx, t, c, ra)
+			ra.Status.StartEpochs = []v1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 3}}
+			mustStatus(ctx, t, c, ra, v1alpha1.ReleasePhaseStarted)
+			ra.Status.StartEpochs = nil
+
+			return c.Status().Update(ctx, ra)
 		}},
 		{name: "release first written as Cancelled", want: msgForward, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			ra := release(n, v1alpha1.ReleaseTypeRelease)
@@ -981,6 +1185,16 @@ func promoteTo(dep *v1alpha1.ConfigDeployment, digest string) {
 	dep.Spec.Recovery = nil
 }
 
+// revokedAt revokes the prefixes, each recorded at the epoch.
+func revokedAt(epoch int64, prefixes ...string) *v1alpha1.Recovery {
+	r := &v1alpha1.Recovery{RevokedPrefixes: prefixes}
+	for _, p := range prefixes {
+		r.Revocations = append(r.Revocations, v1alpha1.Revocation{Prefix: p, Epoch: epoch})
+	}
+
+	return r
+}
+
 func recoveryTo(element, digest string) *v1alpha1.Recovery {
 	return &v1alpha1.Recovery{
 		TargetRevisionRef:      &v1alpha1.RolloutObjectReference{Name: element + "-" + digest[:10]},
@@ -1016,6 +1230,10 @@ func journalEpoch(element string, epoch int64) v1alpha1.JournalEpoch {
 		Stage:                      v1alpha1.ActivationStageCommitted,
 		UpdatedAt:                  metav1.Now(),
 	}
+}
+
+func journalRefusal(epoch int64) *v1alpha1.JournalRefusal {
+	return &v1alpha1.JournalRefusal{Epoch: epoch, Reason: v1alpha1.DeploymentReasonPromotionRefused, Detail: "refused", RefusedAt: metav1.Now()}
 }
 
 func journalCommit(element string, epoch int64) *v1alpha1.JournalCommit {

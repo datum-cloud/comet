@@ -122,10 +122,16 @@ func startAgentWith(t *testing.T, env *testenv.Env, sessions *Sessions, provider
 // runAgent sets the agent up on mgr and runs that until the test ends.
 func runAgent(t *testing.T, mgr ctrl.Manager, sessions *Sessions, providers *providers, canLoseLease bool) {
 	t.Helper()
+	runAgentWith(t, mgr, sessions, providers, activationConfig{}, canLoseLease)
+}
+
+// runAgentWith is runAgent with an agent that can accept epochs.
+func runAgentWith(t *testing.T, mgr ctrl.Manager, sessions *Sessions, providers *providers, activation activationConfig, canLoseLease bool) {
+	t.Helper()
 	if providers == nil {
 		providers = newProviders(providerFiles{}, 9443, clock.RealClock{})
 	}
-	if err := setup(mgr, testSite, installNamespace, sessions, providers); err != nil {
+	if err := setup(mgr, testSite, installNamespace, sessions, providers, activation); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

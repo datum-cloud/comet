@@ -76,12 +76,10 @@ func sortedSet(values []string) []string {
 }
 
 // revokedPrefixes returns the deployment's revoked prefixes once the
-// authorization has promoted it: a withdrawal adds the ones it withdraws.
+// authorization has promoted it: a withdrawal adds the ones it withdraws, and a
+// release drops the entries it restores.
 func revokedPrefixes(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization) []string {
-	var revoked []string
-	if d.Spec.Recovery != nil {
-		revoked = slices.Clone(d.Spec.Recovery.RevokedPrefixes)
-	}
+	revoked := keptRevoked(d, release)
 	for _, prefix := range release.Spec.WithdrawnPrefixes {
 		if !slices.Contains(revoked, prefix) {
 			revoked = append(revoked, prefix)
@@ -89,6 +87,58 @@ func revokedPrefixes(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.R
 	}
 
 	return revoked
+}
+
+// revocations returns the records of revokedPrefixes(d, release) once the
+// authorization has promoted the deployment at epoch: a kept entry keeps its
+// record, and a withdrawn prefix is recorded at epoch, even if it was revoked
+// before, since that withdrawal is the newer decision.
+func revocations(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, epoch int64) []cometv1alpha1.Revocation {
+	var before []cometv1alpha1.Revocation
+	if d.Spec.Recovery != nil {
+		before = d.Spec.Recovery.Revocations
+	}
+	var records []cometv1alpha1.Revocation
+	for _, prefix := range revokedPrefixes(d, release) {
+		r := cometv1alpha1.Revocation{Prefix: prefix, Epoch: epoch}
+		if !slices.Contains(release.Spec.WithdrawnPrefixes, prefix) {
+			// An entry without a record keeps none, and the API server refuses
+			// the promotion.
+			i := slices.IndexFunc(before, func(r cometv1alpha1.Revocation) bool { return r.Prefix == prefix })
+			if i < 0 {
+				continue
+			}
+			r = before[i]
+		}
+		records = append(records, r)
+	}
+
+	return records
+}
+
+// keptRevoked returns the deployment's revoked prefixes without the entries the
+// release restores.
+func keptRevoked(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization) []string {
+	if d.Spec.Recovery == nil {
+		return nil
+	}
+
+	return slices.DeleteFunc(slices.Clone(d.Spec.Recovery.RevokedPrefixes), func(entry string) bool {
+		return slices.ContainsFunc(release.Spec.RestoredPrefixes, func(restored string) bool { return samePrefix(entry, restored) })
+	})
+}
+
+// samePrefix reports whether two strings are the same prefix, so that a
+// restore written with host bits set, or in another IPv6 spelling, still lifts
+// the entry.
+func samePrefix(a, b string) bool {
+	if a == b {
+		return true
+	}
+	pa, errA := netip.ParsePrefix(a)
+	pb, errB := netip.ParsePrefix(b)
+
+	return errA == nil && errB == nil && pa.Masked() == pb.Masked()
 }
 
 // recoveryTarget returns the commit the agent may restore if the target's
@@ -157,7 +207,9 @@ func promotionSpec(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 	}
 	spec.Activation = settings
 
-	recovery := &cometv1alpha1.Recovery{Retired: target.Retire, RevokedPrefixes: revokedPrefixes(d, release)}
+	recovery := &cometv1alpha1.Recovery{
+		Retired: target.Retire, RevokedPrefixes: revokedPrefixes(d, release), Revocations: revocations(d, release, spec.ActivationEpoch),
+	}
 	if restore != nil {
 		recovery.TargetRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: restore.revision}
 		recovery.TargetDependencyDigest = restore.digest

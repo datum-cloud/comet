@@ -5,11 +5,30 @@ metadata:
   name: comet-agent
 rules:
 - apiGroups:
+  - ""
+  resourceNames:
+  - kube-system
+  resources:
+  - namespaces
+  verbs:
+  - get
+- apiGroups:
+  - comet.datumapis.com
+  resources:
+  - activationjournals
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - comet.datumapis.com
   resources:
   - configdeployments
   - networkelements
   - platforms
+  - releaseauthorizations
   verbs:
   - get
   - list

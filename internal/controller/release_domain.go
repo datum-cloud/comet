@@ -320,6 +320,9 @@ func (r *releaseReconciler) nextReturn(ctx context.Context, release *cometv1alph
 	if err == nil {
 		err = checkSequence(objects.deployment, release, authorizations)
 	}
+	if err == nil {
+		err = checkWithdrawnSince(release, back, authorizations)
+	}
 	var result reconcile.Result
 	if err == nil {
 		result.RequeueAfter, err = r.promoteNext(ctx, release, back, objects, inFlight(deployments, authorizations), waitFor)

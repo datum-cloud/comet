@@ -82,10 +82,11 @@ func (o *Options) Setup(mgr ctrl.Manager) error {
 	}
 	c := clock.RealClock{}
 
-	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c))
+	// No Applier exists yet, so the agent accepts no epoch.
+	return setup(mgr, o.Site, installNamespace, newSessions(c), newProviders(files, o.ProviderPort, c), activationConfig{})
 }
 
-func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, providers *providers) error {
+func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, providers *providers, activation activationConfig) error {
 	if err := mgr.Add(sessions); err != nil {
 		return fmt.Errorf("add sessions: %w", err)
 	}
@@ -156,8 +157,38 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 		return fmt.Errorf("platform reconciler: %w", err)
 	}
 
-	return setupStaging(mgr, newStagingReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock),
+	err = setupStaging(mgr, newStagingReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock),
 		source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
+	if err != nil {
+		return err
+	}
+
+	return setupActivation(mgr, newActivationReconciler(*r, mgr.GetAPIReader(), providers, sessions.clock, activation),
+		source.Kind(secrets, secret, handler.TypedEnqueueRequestsFromMapFunc(r.referringElements)))
+}
+
+// setupActivation registers r. secrets queues the elements that use a Secret,
+// as for staging.
+func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.Source) error {
+	// A deployment and its journal have the element's name. The deployment's
+	// own status does not queue it.
+	err := ctrl.NewControllerManagedBy(mgr).
+		Named("configdeployment-activation").
+		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&cometv1alpha1.ActivationJournal{}, &handler.EnqueueRequestForObject{}).
+		Watches(&cometv1alpha1.ReleaseAuthorization{}, handler.EnqueueRequestsFromMapFunc(r.authorizedDeployments)).
+		Watches(&cometv1alpha1.NetworkElement{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(elementChanged())).
+		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(r.elements.platformElements), builder.WithPredicates(declarationChanged())).
+		WatchesRawSource(secrets).
+		WatchesRawSource(r.elements.sessions.Source()).
+		WatchesRawSource(r.providers.source(r.elements.providerElements)).
+		WithOptions(r.options()).
+		Complete(r)
+	if err != nil {
+		return fmt.Errorf("activation reconciler: %w", err)
+	}
+
+	return nil
 }
 
 // setupStaging registers r. secrets queues the elements that use a Secret,
@@ -174,7 +205,7 @@ func setupStaging(mgr ctrl.Manager, r *stagingReconciler, secrets source.Source)
 		Watches(&cometv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(r.elements.platformElements), builder.WithPredicates(declarationChanged())).
 		WatchesRawSource(secrets).
 		WatchesRawSource(r.elements.sessions.Source()).
-		WatchesRawSource(r.providers.source(r.providerElements)).
+		WatchesRawSource(r.providers.source(r.elements.providerElements)).
 		WatchesRawSource(r.source()).
 		WithOptions(r.options()).
 		Complete(r)

@@ -171,9 +171,15 @@ func (r *networkElementReconciler) current(ctx context.Context, element *cometv1
 
 // run calls the check with a time limit.
 func (r *checkReconciler) run(ctx context.Context, session *gnmi.Session, neverOwnedPaths []string) (outcome, error) {
+	return runCheck(ctx, r.clock, r.check, session, neverOwnedPaths)
+}
+
+// runCheck calls check with a time limit on clk.
+func runCheck(ctx context.Context, clk clock.Clock, check func(context.Context, managedElement, []string) (outcome, error),
+	session *gnmi.Session, neverOwnedPaths []string) (outcome, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	timer := r.clock.NewTimer(checkTimeout)
+	timer := clk.NewTimer(checkTimeout)
 	defer timer.Stop()
 	go func() {
 		select {
@@ -183,7 +189,7 @@ func (r *checkReconciler) run(ctx context.Context, session *gnmi.Session, neverO
 		}
 	}()
 
-	result, err := r.check(ctx, session, neverOwnedPaths)
+	result, err := check(ctx, session, neverOwnedPaths)
 	if err != nil && errors.Is(context.Cause(ctx), errCheckTimeout) {
 		return outcome{}, fmt.Errorf("%w after %s", errCheckTimeout, checkTimeout)
 	}

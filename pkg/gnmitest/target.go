@@ -434,8 +434,9 @@ func (t *Target) ReportState(path, value string) {
 // ChangeOutOfBand applies req's operations as a change made on the element by
 // something other than a gNMI client: it is not recorded in SetRequests,
 // ignores faults and pending commits, and is applied all or nothing.
-// Subscribers see the change. A commit-confirmed rollback restores the tree
-// as it was before the commit, discarding any change made here meanwhile.
+// Subscribers see the change. A commit-confirmed rollback restores the config
+// as it was before the commit, discarding any config change made here
+// meanwhile, and keeps the state as it is.
 func (t *Target) ChangeOutOfBand(req *gpb.SetRequest) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -731,6 +732,10 @@ func applyOps(tree map[string]any, req *gpb.SetRequest, refuseLast bool) (map[st
 			var v any
 			if v, err = decodeValue(o.val); err == nil {
 				if o.kind == gpb.UpdateResult_REPLACE {
+					// A replace writes config: the state under the node stays.
+					if old, ok := lookup(next, elems); ok {
+						v = carryState(old, v, false)
+					}
 					next, err = replaceAt(next, elems, v)
 				} else {
 					next, err = updateAt(next, elems, v)

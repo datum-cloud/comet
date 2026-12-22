@@ -21,7 +21,13 @@
 //
 // The tree is schema-less. A keyed path element selects the list entry whose
 // key leaves match, names are compared exactly (module prefixes are not
-// stripped), and an update merges containers but replaces lists. Paths may
+// stripped), and an update merges containers but replaces lists. A replace
+// writes config: under the node it replaces, each state container beside a
+// config container stays, unless the new value drops its node or brings a
+// state of its own; this holds for an out-of-band replace too. A
+// commit-confirmed rollback restores the config from before the commit and
+// keeps the state as it is, except under a node the commit removed, which
+// comes back with its state from before the commit. Paths may
 // not contain wildcards. Every value is returned in JSON or JSON_IETF
 // encoding.
 //

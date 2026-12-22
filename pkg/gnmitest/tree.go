@@ -232,6 +232,88 @@ func replaceAt(root map[string]any, elems []*gpb.PathElem, v any) (map[string]an
 	return root, nil
 }
 
+// carryState copies the operational state of from into into, as a target
+// keeps read-only state that a config write does not touch: a state container
+// beside a config container in both. Only nodes that into holds get state, so
+// a list entry or container that into drops loses its state with it. A list
+// entry matches the entry of from with the same top-level leaves, which in
+// OpenConfig are its keys. With current set, into takes from's state as it
+// is, none included; without it, a state container into brings is kept.
+// carryState changes into in place and returns it.
+func carryState(from, into any, current bool) any {
+	switch in := into.(type) {
+	case map[string]any:
+		fm, ok := from.(map[string]any)
+		if !ok {
+			return into
+		}
+		_, fromConfig := fm["config"]
+		_, intoConfig := in["config"]
+		if fromConfig && intoConfig {
+			state, hasState := fm["state"]
+			_, brings := in["state"]
+			switch {
+			case hasState && (current || !brings):
+				in["state"] = deepCopy(state)
+			case !hasState && current:
+				delete(in, "state")
+			}
+		}
+		for k, v := range in {
+			if f, ok := fm[k]; ok && k != "state" {
+				in[k] = carryState(f, v, current)
+			}
+		}
+	case []any:
+		fl, ok := from.([]any)
+		if !ok {
+			return into
+		}
+		for i, e := range in {
+			if j := slices.IndexFunc(fl, func(f any) bool { return sameEntry(f, e) }); j >= 0 {
+				in[i] = carryState(fl[j], e, current)
+			}
+		}
+	}
+	return into
+}
+
+// sameEntry reports whether two list entries agree on their top-level
+// leaves, the keys of an OpenConfig list entry: every such leaf of one is in
+// the other with the same value, so a value that carries one more leaf beside
+// the keys still matches. An entry without any is no match.
+func sameEntry(a, b any) bool {
+	leaves := func(v any) map[string]any {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		out := map[string]any{}
+		for k, e := range m {
+			switch e.(type) {
+			case map[string]any, []any:
+			default:
+				out[k] = e
+			}
+		}
+		return out
+	}
+	la, lb := leaves(a), leaves(b)
+	if len(la) > len(lb) {
+		la, lb = lb, la
+	}
+	if len(la) == 0 {
+		return false
+	}
+	for k, v := range la {
+		w, ok := lb[k]
+		if !ok || !keyEqual(w, leafString(v)) {
+			return false
+		}
+	}
+	return true
+}
+
 // setKeys adds the path's key leaves to a list entry, and refuses an entry
 // whose key leaves contradict the path.
 func setKeys(entry map[string]any, keys map[string]string) error {

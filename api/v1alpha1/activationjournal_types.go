@@ -162,6 +162,10 @@ type JournalEpoch struct {
 	// recovery of the epoch restores no revision that originates one of
 	// them, or one that the deployment's current spec revokes. The list is
 	// the promotion's own: a later one can name fewer.
+	//
+	// An epoch journaled before this field existed has it empty, and its
+	// recovery uses the deployment's current list. So an empty list does not
+	// mean the promotion revoked no prefix.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=64

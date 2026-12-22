@@ -190,6 +190,9 @@ func TestCheckAuthorization(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change  func(*cometv1alpha1.ActivationJournal, *cometv1alpha1.ConfigDeployment, **cometv1alpha1.ReleaseAuthorization)
 		refused string
+		// waiting is the reason of a verdict that is not final, if it is
+		// not a final PromotionRefused.
+		waiting string
 	}{
 		"named": {},
 		"emergency withdrawal": {change: func(_ *cometv1alpha1.ActivationJournal, _ *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
@@ -203,7 +206,7 @@ func TestCheckAuthorization(t *testing.T) {
 		}, refused: "has UID auth-3"},
 		"drift restore": {change: func(_ *cometv1alpha1.ActivationJournal, _ *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
 			(*r).Spec.Type = cometv1alpha1.ReleaseTypeDriftRestore
-		}, refused: "is a DriftRestore"},
+		}, refused: "a DriftRestore, which this agent cannot check", waiting: cometv1alpha1.DeploymentReasonAuthorizationKindUnsupported},
 		"another deployment": {change: func(_ *cometv1alpha1.ActivationJournal, _ *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
 			(*r).Spec.Deployments = (*r).Spec.Deployments[:1]
 		}, refused: "does not name the deployment"},
@@ -253,6 +256,13 @@ func TestCheckAuthorization(t *testing.T) {
 			if tc.refused == "" {
 				if v != nil {
 					t.Errorf("verdict = %+v, want none", v)
+				}
+
+				return
+			}
+			if tc.waiting != "" {
+				if v == nil || v.final || v.reason != tc.waiting || !strings.Contains(v.message, tc.refused) {
+					t.Errorf("verdict = %+v, want %s, not final, that says %q", v, tc.waiting, tc.refused)
 				}
 
 				return

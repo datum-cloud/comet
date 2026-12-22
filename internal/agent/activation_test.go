@@ -7,6 +7,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/providers/reference"
@@ -144,9 +146,13 @@ func (f *stagingFixture) activationRevision(t *testing.T, mtu int) string {
 	return r.Name
 }
 
-// promote writes the next epoch as comet-controller does.
-func (f *stagingFixture) promote(t *testing.T, revision, rendered string, authorization cometv1alpha1.ObjectIdentity, recovery string) {
+// promote writes the next epoch as comet-controller does. With a recovery
+// target it revokes the prefixes, or 192.0.2.0/24 if none are given.
+func (f *stagingFixture) promote(t *testing.T, revision, rendered string, authorization cometv1alpha1.ObjectIdentity, recovery string, revoked ...string) {
 	t.Helper()
+	if len(revoked) == 0 {
+		revoked = []string{"192.0.2.0/24"}
+	}
 	f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
 		s.ActivationEpoch++
 		s.ActiveRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: revision}
@@ -157,7 +163,7 @@ func (f *stagingFixture) promote(t *testing.T, revision, rendered string, author
 		if recovery != "" {
 			s.Recovery = &cometv1alpha1.Recovery{
 				TargetRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: recovery}, TargetDependencyDigest: digestOf(recovery),
-				RevokedPrefixes: []string{"192.0.2.0/24"},
+				RevokedPrefixes: revoked,
 			}
 		}
 	})
@@ -309,6 +315,7 @@ func TestActivation(t *testing.T) {
 			tc.run(t, f, applier)
 		})
 	}
+	t.Run("managed-from-epoch", func(t *testing.T) { testActivationManagedFrom(t, env, applier) })
 	t.Run("missing-journal", func(t *testing.T) {
 		testActivationMissingJournal(t, env.Env, applier, cometv1alpha1.DeploymentReasonJournalMissing)
 	})
@@ -329,7 +336,8 @@ func testActivationAccepted(t *testing.T, f *stagingFixture, applier *recordingA
 		j.Labels[cometv1alpha1.ManagedByLabel] != cometv1alpha1.ManagedByCometAgent {
 		t.Errorf("journal = %+v, want one bound to the deployment at high-water mark 0", j)
 	}
-	f.promote(t, revision, rendered, identity(f.release(t, "accepted", f.releaseTarget(t, revision))), "")
+	release := f.release(t, "accepted", f.releaseTarget(t, revision))
+	f.promote(t, revision, rendered, identity(release), "")
 	d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
 	j := f.journal(t)
 	if entry := journalEpoch(j, 1); entry == nil || entry.Stage != cometv1alpha1.ActivationStageAccepted || entry.RenderedDigest != rendered || j.Spec.HighWater != 1 {
@@ -356,6 +364,36 @@ func testActivationAccepted(t *testing.T, f *stagingFixture, applier *recordingA
 	})
 	if calls := applier.epochs(f.key); len(calls) != 1 {
 		t.Errorf("the Applier applied epochs %v, want [1]", calls)
+	}
+
+	// A committed epoch stays accepted once its authorization is gone, as
+	// after a restart: the journal's entry decides before any live check.
+	if err := f.Delete(t.Context(), release); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the authorization is gone", func() bool {
+		return apierrors.IsNotFound(f.Get(t.Context(), client.ObjectKeyFromObject(release), &cometv1alpha1.ReleaseAuthorization{}))
+	})
+	f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) { s.Paused = false })
+	d = f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
+	stays(t, "epoch 1 stays accepted without its authorization", func() bool {
+		d = f.deployment(t)
+		j := f.journal(t)
+
+		return acceptedCondition(d).Status == metav1.ConditionTrue && acceptedCondition(d).ObservedGeneration == d.Generation &&
+			j.Spec.Refused == nil && j.Spec.HighWater == 1
+	})
+}
+
+// stays checks that cond holds for two seconds.
+func stays(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !cond() {
+			t.Fatalf("%s: it changed", what)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
@@ -438,22 +476,100 @@ func testActivationRefusals(t *testing.T, env *stagingEnv, applier *recordingApp
 	}
 }
 
+// testActivationManagedFrom promotes the deployment, hands the element back
+// to its baseline before the epoch is accepted, and moves it to Managed
+// again, which sets managedFromEpoch to the active epoch. The epoch is
+// refused for good, unless it is spent already: the high-water mark is
+// checked first.
+func testActivationManagedFrom(t *testing.T, env *stagingEnv, applier *recordingApplier) {
+	for _, tc := range []struct {
+		name  string
+		spent bool
+	}{{"refused", false}, {"spent", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := activationElement(t, env, "managed-from-"+tc.name)
+			t.Cleanup(func() { wantNoSets(t, env, f) })
+			revision := f.activationRevision(t, 1500)
+			rendered := f.managed(t, revision)
+			f.waitJournal(t)
+			if tc.spent {
+				f.updateJournal(t, func(j *cometv1alpha1.ActivationJournal) { j.Spec.HighWater = 1 })
+			}
+			// The provider holds the epoch back until the element is
+			// Managed again.
+			env.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+				return nil, errors.New("held")
+			})
+			f.promote(t, revision, rendered, identity(f.release(t, f.key.Name, f.releaseTarget(t, revision))), "")
+			if tc.spent {
+				f.waitAccepted(t, cometv1alpha1.DeploymentReasonEpochSpent)
+			} else {
+				f.waitAccepted(t, cometv1alpha1.DeploymentReasonProviderUnavailable)
+			}
+			f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
+				s.Source, s.SourceHandoff = cometv1alpha1.ConfigSourceBaseline, &cometv1alpha1.SourceHandoff{BaselineTag: "baseline-1"}
+			})
+			if tc.spent {
+				// A spent epoch reads as spent whatever the source.
+				f.waitAccepted(t, cometv1alpha1.DeploymentReasonEpochSpent)
+			} else {
+				f.waitAccepted(t, cometv1alpha1.DeploymentReasonNotManaged)
+			}
+			env.provider.onCompile(nil)
+			f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) { s.Source, s.SourceHandoff = cometv1alpha1.ConfigSourceShadow, nil })
+			// comet-controller sets managedFromEpoch in the same write.
+			f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
+				s.Source, s.ManagedFromEpoch = cometv1alpha1.ConfigSourceManaged, s.ActivationEpoch
+			})
+			if d := f.deployment(t); d.Spec.ManagedFromEpoch != 1 {
+				t.Fatalf("managedFromEpoch = %d, want 1", d.Spec.ManagedFromEpoch)
+			}
+			if tc.spent {
+				f.waitAccepted(t, cometv1alpha1.DeploymentReasonEpochSpent)
+				wantNothingAccepted(t, f, applier, 1)
+
+				return
+			}
+			d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonPromotionRefused)
+			wantRefusedFor(t, f, d, cometv1alpha1.DeploymentReasonPromotionRefused)
+			if !strings.Contains(acceptedCondition(d).Message, "at or below spec.managedFromEpoch 1") {
+				t.Errorf("Accepted = %+v, want it to name managedFromEpoch", acceptedCondition(d))
+			}
+			if calls := applier.epochs(f.key); len(calls) != 0 {
+				t.Errorf("the Applier applied epochs %v, want none", calls)
+			}
+		})
+	}
+}
+
 // testActivationInBand moves the management address in band without ending
-// the session. The check that ran for the session still reports it out of
-// band, and the agent refuses the epoch on the check it repeats.
+// the session, in a change that also alters the rendered digest. The check
+// that ran for the session still reports it out of band, and the agent holds
+// the epoch back on the check it repeats, which comes before the digest's.
 func testActivationInBand(t *testing.T, f *stagingFixture, applier *recordingApplier) {
 	revision := f.activationRevision(t, 1500)
 	rendered := f.managed(t, revision)
 	f.waitJournal(t)
 	f.waitCondition(t, cometv1alpha1.NetworkElementOutOfBandManagement, metav1.ConditionTrue, cometv1alpha1.ReasonManagementOutOfBand)
+	// The same change adds port eth2, which the intent does not name, so the
+	// revision no longer renders to the staged digest either.
 	err := f.target.ChangeOutOfBand(&gpb.SetRequest{Update: []*gpb.Update{{
 		Path: gnmitest.MustParsePath(eth1Path + "/subinterfaces"),
 		Val: &gpb.TypedValue{Value: &gpb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(
 			`{"subinterface": [{"index": 0, "ipv4": {"addresses": {"address": [{"ip": "127.0.0.1", "state": {"ip": "127.0.0.1"}}]}}}]}`)}},
+	}, {
+		Path: gnmitest.MustParsePath("/interfaces/interface[name=eth2]"),
+		Val: &gpb.TypedValue{Value: &gpb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(
+			`{"name": "eth2", "config": {"name": "eth2", "type": "iana-if-type:ethernetCsmacd", "mtu": 1500}}`)}},
 	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	until(t, "staging sees the new rendered digest", func() bool {
+		s := f.deployment(t).Status.Staged
+
+		return s != nil && s.RenderedDigest != rendered
+	})
 	f.promote(t, revision, rendered, identity(f.release(t, f.key.Name, f.releaseTarget(t, revision))), "")
 	d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonInBandManagement)
 	if c := acceptedCondition(d); !strings.Contains(c.Message, `is on interface "eth1"`) {
@@ -477,7 +593,7 @@ func committedTwice(t *testing.T, f *stagingFixture) (revA, renderedA, revB stri
 	f.commit(t)
 	renderedB := f.stage(t, revB)
 	releaseB = f.release(t, f.key.Name+"-b", f.releaseTarget(t, revB))
-	f.promote(t, revB, renderedB, identity(releaseB), revA)
+	f.promote(t, revB, renderedB, identity(releaseB), revA, "198.51.100.0/24")
 	f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
 	f.commit(t)
 
@@ -486,21 +602,27 @@ func committedTwice(t *testing.T, f *stagingFixture) (revA, renderedA, revB stri
 
 func testActivationReturn(t *testing.T, f *stagingFixture, applier *recordingApplier) {
 	revA, renderedA, revB, releaseB := committedTwice(t, f)
-	f.promote(t, revA, renderedA, identity(releaseB), revB)
+	// Revoked prefixes stay revoked, so epoch 3 revokes one more.
+	f.promote(t, revA, renderedA, identity(releaseB), revB, "198.51.100.0/24", "203.0.113.0/24")
 	f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
 	if calls := applier.epochs(f.key); len(calls) != 3 || calls[2] != 3 {
 		t.Errorf("the Applier applied epochs %v, want [1 2 3]", calls)
 	}
-	if entry := journalEpoch(f.journal(t), 3); entry == nil || entry.Revision != revA || *entry.AuthorizationRef != identity(releaseB) ||
-		len(entry.RevokedPrefixes) != 1 {
-		t.Errorf("epoch 3 = %+v, want revision %s under the release that replaced it, with the promotion's revoked prefixes", entry, revA)
+	j := f.journal(t)
+	if entry := journalEpoch(j, 3); entry == nil || entry.Revision != revA || *entry.AuthorizationRef != identity(releaseB) ||
+		!slices.Equal(entry.RevokedPrefixes, []string{"198.51.100.0/24", "203.0.113.0/24"}) {
+		t.Errorf("epoch 3 = %+v, want revision %s under the release that replaced it, revoking 198.51.100.0/24 and 203.0.113.0/24", entry, revA)
+	}
+	// Each epoch keeps its own promotion's list.
+	if entry := journalEpoch(j, 2); entry == nil || !slices.Equal(entry.RevokedPrefixes, []string{"198.51.100.0/24"}) {
+		t.Errorf("epoch 2 = %+v, want it revoking 198.51.100.0/24 only", entry)
 	}
 }
 
 func testActivationUnrelatedReturn(t *testing.T, f *stagingFixture, applier *recordingApplier) {
 	revA, renderedA, revB, _ := committedTwice(t, f)
 	unrelated := f.release(t, f.key.Name+"-c", f.releaseTarget(t, revB))
-	f.promote(t, revA, renderedA, identity(unrelated), revB)
+	f.promote(t, revA, renderedA, identity(unrelated), revB, "198.51.100.0/24")
 	d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonPromotionRefused)
 	wantRefusedFor(t, f, d, cometv1alpha1.DeploymentReasonPromotionRefused)
 	if calls := applier.epochs(f.key); len(calls) != 2 {
@@ -622,6 +744,47 @@ func testActivationMissingJournal(t *testing.T, env *testenv.Env, applier *recor
 func TestActivationNotSupported(t *testing.T) {
 	env := newAgentsEnv(t, activationConfig{})
 	testActivationMissingJournal(t, env.Env, newRecordingApplier(), cometv1alpha1.DeploymentReasonActivationNotSupported)
+}
+
+// TestActivationChangedBetweenPasses refuses an epoch for good on the first
+// pass, and changes the element before the second. The agent records no
+// refusal and reports what the element says now.
+func TestActivationChangedBetweenPasses(t *testing.T) {
+	applier := newRecordingApplier()
+	var (
+		once    sync.Once
+		reached = make(chan struct{})
+		proceed = make(chan struct{})
+	)
+	between := func(types.NamespacedName) {
+		once.Do(func() {
+			close(reached)
+			select {
+			case <-proceed:
+			case <-time.After(waitTimeout):
+			}
+		})
+	}
+	env := newAgentsEnv(t, activationConfig{applier: applier, between: between})
+	f := activationElement(t, env, "between")
+	t.Cleanup(func() { wantNoSets(t, env, f) })
+	revision := f.activationRevision(t, 1500)
+	f.managed(t, revision)
+	f.waitJournal(t)
+	// The promoted rendered digest is not the revision's, so the first pass
+	// refuses the epoch as DigestMismatch.
+	f.promote(t, revision, otherDigest, identity(f.release(t, "between", f.releaseTarget(t, revision))), "")
+	select {
+	case <-reached:
+	case <-time.After(waitTimeout):
+		t.Fatal("the agent did not reach the second pass")
+	}
+	f.updateStatus(t, func(s *cometv1alpha1.NetworkElementStatus) {
+		s.Resolved.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "missing"}
+	})
+	close(proceed)
+	f.waitAccepted(t, cometv1alpha1.DeploymentReasonPlatformNotSupported)
+	wantNothingAccepted(t, f, applier, 0)
 }
 
 // TestActivationRace runs two agents on one element. Both check the same

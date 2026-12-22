@@ -638,19 +638,22 @@ The agent decides on each deployment's active epoch before it sends anything, an
 |---|---|---|
 | `WaitingForPromotion` | no | Epoch zero |
 | `PromotionRefused`, `DigestMismatch` | yes | The journal's `refused` record for this epoch, reported again |
-| `EpochSpent` | no | At or below `highWater` with no record, such as after an adoption |
+| `EpochSpent` | no | At or below `highWater` with no record, such as after an adoption. A spent epoch at or below `spec.managedFromEpoch` reports this too, because this row comes first |
 | `EpochPending` | no | An earlier epoch has no outcome yet |
 | `NotManaged`, `Paused` | no | The source is not `Managed`, or the deployment is paused |
 | `PromotionRefused` | yes | At or below `spec.managedFromEpoch` |
-| `PromotionRefused` | yes | The authorization, read from the API server, is missing, has another UID, is a `DriftRestore`, or does not list this deployment's name and UID with the promoted revision and digest |
+| `PromotionRefused` | yes | The authorization, read from the API server, is missing or has another UID |
+| `AuthorizationKindUnsupported` | no | The authorization is a `DriftRestore`, which the agent cannot check yet. An agent that can may still accept the epoch |
+| `PromotionRefused` | yes | The authorization does not list this deployment's name and UID with the promoted revision and digest |
 | `DigestMismatch`, `PromotionRefused` | yes | The revision has another digest, or was made for another element UID or serial |
-| `RevisionNotFound`, `RevisionMismatch`, `ElementNotReady`, `PlatformNotSupported`, `NoSession`, `ProviderUnavailable`, `ReadFailed`, `CompileRefused`, `RequestRefused` | no | What staging reports for the same cause |
+| `RevisionNotFound`, `RevisionMismatch`, `ElementNotReady`, `PlatformNotSupported`, `NoSession`, `ProviderUnavailable` | no | What staging reports for the same cause |
+| `InBandManagement` | no | The out-of-band check, repeated on the live session, fails. It comes before the render, so an element that moved in band is never refused for the config that came with the move |
+| `ReadFailed`, `CompileRefused`, `RequestRefused` | no | What staging reports for the same cause |
 | `DigestMismatch` | yes | The revision, rendered for the element as it is now with the same `render.Render` as staging, has another rendered digest than the promotion |
-| `InBandManagement` | no | The out-of-band check, repeated on the live session, fails |
 
 - **Final means never.** Before it reports `PromotionRefused` or `DigestMismatch`, the agent raises `highWater` to the epoch and records `refused` in the same journal write, so the epoch can never be accepted later. Every other reason can pass and leaves `highWater` alone. A missing authorization is final only after a read from the API server, not from a cache, finds none.
 - **A return under the same release.** A failure domain that rolls back (see [Failure domains](#failure-domains-one-at-a-time-all-or-nothing)) promotes a member's previous revision under the release that replaced it. The agent accepts that only from the journal's committed entry: an epoch of this deployment, committed since it last moved to `Managed`, under the same authorization, whose revision the release names and whose recovery target is the promoted revision.
-- **Two passes.** The agent reads the deployment, the authorization and the element from the API server before it reads the element over gNMI, renders and checks management, and again after. If either changed, or the session did, it starts over.
+- **Two passes.** The agent reads the deployment, the authorization and the element from the API server before it reads the element over gNMI, renders and checks management, and again after. If the deployment, the element, its platform or the session changed, it starts over. A final reason from the first pass is recorded only when the second pass finds nothing changed and the authorization and revision checks agree, so a change between the passes never spends an epoch.
 - **One writer.** `Accepted` is an update of the journal as the agent read it, with `highWater` at the epoch, the epoch's revision, digests, authorization, recovery target and its own `revokedPrefixes`. Of two agents that check one epoch, the second update fails and that agent applies nothing.
 
 **What the deployment's status shows.** `boundDeploymentUID`, `clusterID`, `journalHighWater` and `epochs` come from the journal, the last two only while it is bound to this deployment. The `applied` fields come only from a commit recorded under this deployment's UID, so after a rebind they stay empty until the first commit, also when the carried commit has the same epoch number. The agent does not write `effectiveSource` yet.

@@ -45,6 +45,10 @@ const clusterNamespace = "kube-system"
 // epoch, after the journal records the epoch as Accepted. An epoch whose
 // Accepted entry is in the journal is never passed to it again, also after a
 // restart, so it finishes or recovers an epoch from the journal itself.
+//
+// An agent that stops after the Accepted write and before Apply returns
+// leaves the epoch Accepted and never applied. Only resuming or recovering
+// it from the journal, which #54 adds, moves it on.
 type Applier interface {
 	Apply(ctx context.Context, a *Activation) error
 }
@@ -71,6 +75,8 @@ type activationConfig struct {
 	// accepting runs right before the Accepted write. Tests hold it to make
 	// two agents race.
 	accepting func(types.NamespacedName)
+	// between runs between the two passes. Tests change objects there.
+	between func(types.NamespacedName)
 }
 
 // activationReconciler accepts each deployment's active epoch at the agent's
@@ -157,26 +163,50 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	p := &promotion{deployment: &d, element: &element, journal: journal}
-	if v, err := r.checkLive(ctx, p); err != nil || v != nil {
-		return reconcile.Result{}, errors.Join(err, r.decline(ctx, &d, journal, v))
+	first, err := r.checkLive(ctx, p)
+	if err != nil {
+		return reconcile.Result{}, errors.Join(err, r.decline(ctx, &d, journal, first))
 	}
-	rendered, v, err := r.checkElement(ctx, p)
-	if p.st.session != nil && p.st.session.Err() != nil {
-		// Sessions queues the element again.
-		return reconcile.Result{}, nil
+	var rendered *render.Rendered
+	byElement := first == nil
+	if byElement {
+		rendered, first, err = r.checkElement(ctx, p)
+		if p.st.session != nil && p.st.session.Err() != nil {
+			// Sessions queues the element again.
+			return reconcile.Result{}, nil
+		}
+		if err != nil {
+			return reconcile.Result{}, errors.Join(err, r.decline(ctx, &d, journal, first))
+		}
 	}
-	if err != nil || v != nil {
-		return reconcile.Result{}, errors.Join(err, r.decline(ctx, &d, journal, v))
+	if first != nil && !first.final {
+		return reconcile.Result{}, r.decline(ctx, &d, journal, first)
 	}
 
-	// Everything read from the API server can have changed meanwhile.
+	// Everything read from the API server can have changed meanwhile. A
+	// final verdict is recorded, like an acceptance, only if the second pass
+	// agrees with it.
+	if r.config.between != nil {
+		r.config.between(key)
+	}
 	again := &promotion{element: &element, journal: journal}
 	if changed, err := r.unchanged(ctx, p, again); err != nil || changed {
 		// The change queues the deployment.
 		return reconcile.Result{}, err
 	}
-	if v, err := r.checkLive(ctx, again); err != nil || v != nil {
-		return reconcile.Result{}, errors.Join(err, r.decline(ctx, again.deployment, journal, v))
+	second, err := r.checkLive(ctx, again)
+	if err != nil || second != nil {
+		return reconcile.Result{}, errors.Join(err, r.decline(ctx, again.deployment, journal, second))
+	}
+	if first != nil {
+		if !byElement {
+			// The first pass refused what the second pass permits, so a
+			// change it did not see, such as to the authorization, queues the
+			// deployment.
+			return reconcile.Result{}, nil
+		}
+
+		return reconcile.Result{}, r.decline(ctx, again.deployment, journal, first)
 	}
 
 	return r.accept(ctx, again, rendered)
@@ -300,10 +330,10 @@ func (r *activationReconciler) checkLive(ctx context.Context, p *promotion) (*ve
 	return checkRevision(d, p.revision, p.element, p.platform), nil
 }
 
-// checkElement renders the active revision for the element as it is, matches
-// the promoted rendered digest, and checks out-of-band management on the live
-// session. The check ran once for the session already, but management can
-// have moved in band without ending it.
+// checkElement checks out-of-band management on the live session, renders
+// the active revision for the element as it is, and matches the promoted
+// rendered digest. The check ran once for the session already, but
+// management can have moved in band without ending it.
 func (r *activationReconciler) checkElement(ctx context.Context, p *promotion) (*render.Rendered, *verdict, error) {
 	d, element, platform := p.deployment, p.element, p.platform
 	st, opened, open := r.elements.sessions.verified(client.ObjectKeyFromObject(element))
@@ -334,6 +364,18 @@ func (r *activationReconciler) checkElement(ctx context.Context, p *promotion) (
 	owned, never, err := ownedPaths(platform)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	// Before the render: an element that moved in band waits, and its
+	// changed config never counts as a final digest mismatch.
+	result, err := runCheck(ctx, r.clock, r.check, st.session, platform.Spec.NeverOwnedPaths)
+	if err != nil {
+		return nil, waiting(cometv1alpha1.DeploymentReasonReadFailed,
+			"the agent could not read the interfaces of element %s to check that it is managed out of band: the agent retries", element.Name), fmt.Errorf("check %s: %w", element.Name, err)
+	}
+	if result.status != metav1.ConditionTrue {
+		return nil, waiting(cometv1alpha1.DeploymentReasonInBandManagement,
+			"element %s is not managed out of band: %s: the agent accepts epoch %d once it is", element.Name, result.message, d.Spec.ActivationEpoch), nil
 	}
 
 	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
@@ -374,16 +416,6 @@ func (r *activationReconciler) checkElement(ctx context.Context, p *promotion) (
 			d.Spec.ActivationEpoch, d.Name, d.Spec.RenderedDigest, p.revision.Name, element.Name, rendered.Digest), nil
 	}
 
-	result, err := runCheck(ctx, r.clock, r.check, st.session, platform.Spec.NeverOwnedPaths)
-	if err != nil {
-		return nil, waiting(cometv1alpha1.DeploymentReasonReadFailed,
-			"the agent could not read the interfaces of element %s to check that it is managed out of band: the agent retries", element.Name), fmt.Errorf("check %s: %w", element.Name, err)
-	}
-	if result.status != metav1.ConditionTrue {
-		return nil, waiting(cometv1alpha1.DeploymentReasonInBandManagement,
-			"element %s is not managed out of band: %s: the agent accepts epoch %d once it is", element.Name, result.message, d.Spec.ActivationEpoch), nil
-	}
-
 	return rendered, nil, nil
 }
 
@@ -392,9 +424,11 @@ func noCurrentSession(element *cometv1alpha1.NetworkElement) *verdict {
 		"the agent has no session yet that was opened with the current settings of element %s: see the Reachable condition of the NetworkElement", element.Name)
 }
 
-// unchanged reads the deployment and the element again from the API server
-// into again. It reports changed when either is not as p checked it, or the
-// session is not the one the checks ran on.
+// unchanged reads the deployment, the element and the platform again from
+// the API server into again. It reports changed when one is not as p checked
+// it, or the session is not the one the checks ran on. The first pass can
+// have stopped before it read the platform or the session; then only what it
+// read is compared.
 func (r *activationReconciler) unchanged(ctx context.Context, p, again *promotion) (changed bool, err error) {
 	key := client.ObjectKeyFromObject(p.deployment)
 	var d cometv1alpha1.ConfigDeployment
@@ -408,14 +442,26 @@ func (r *activationReconciler) unchanged(ctx context.Context, p, again *promotio
 	if err := r.live.Get(ctx, key, &element); err != nil {
 		return true, client.IgnoreNotFound(err)
 	}
-	if element.UID != p.element.UID || !r.elements.holds(&element) || resolvedPlatform(&element) != p.platform.Name {
+	if element.UID != p.element.UID || element.Generation != p.element.Generation || !r.elements.holds(&element) ||
+		!equality.Semantic.DeepEqual(element.Status.Resolved, p.element.Status.Resolved) {
 		return true, nil
 	}
-	if current, err := r.elements.current(ctx, &element, &p.opened); err != nil || !current {
-		return true, err
+	if p.platform != nil {
+		var platform cometv1alpha1.Platform
+		if err := r.live.Get(ctx, client.ObjectKeyFromObject(p.platform), &platform); err != nil {
+			return true, client.IgnoreNotFound(err)
+		}
+		if platform.UID != p.platform.UID || platform.ResourceVersion != p.platform.ResourceVersion {
+			return true, nil
+		}
 	}
-	if session, ok := r.elements.sessions.Get(key); !ok || session != p.st.session {
-		return true, nil
+	if p.st.session != nil {
+		if current, err := r.elements.current(ctx, &element, &p.opened); err != nil || !current {
+			return true, err
+		}
+		if session, ok := r.elements.sessions.Get(key); !ok || session != p.st.session {
+			return true, nil
+		}
 	}
 	again.deployment, again.element = &d, &element
 

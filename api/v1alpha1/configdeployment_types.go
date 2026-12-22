@@ -66,6 +66,12 @@ const (
 
 	// DeploymentReasonEpochPending means an earlier epoch has no outcome yet.
 	DeploymentReasonEpochPending = "EpochPending"
+
+	// DeploymentReasonAuthorizationKindUnsupported means the epoch runs under
+	// a kind of ReleaseAuthorization that this agent cannot check, such as a
+	// DriftRestore. It is not final: an agent that can check that kind may
+	// still accept the epoch.
+	DeploymentReasonAuthorizationKindUnsupported = "AuthorizationKindUnsupported"
 )
 
 // DeploymentReasonJournalBound is the reason of RecoveryConflict=False: the

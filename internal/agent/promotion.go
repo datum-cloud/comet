@@ -120,7 +120,11 @@ func checkAuthorization(d *cometv1alpha1.ConfigDeployment, authorization *cometv
 	case string(authorization.UID) != ref.UID:
 		return refuse("ReleaseAuthorization %s has UID %s, and the promotion names UID %s", ref.Name, authorization.UID, ref.UID)
 	case authorization.Spec.Type != cometv1alpha1.ReleaseTypeRelease && authorization.Spec.Type != cometv1alpha1.ReleaseTypeEmergencyWithdrawal:
-		return refuse("ReleaseAuthorization %s is a %s, which authorizes no promotion the agent applies", ref.Name, authorization.Spec.Type)
+		// Not final, so an agent that can check this kind may still accept
+		// the epoch: a refusal would raise the high-water mark past it.
+		return waiting(cometv1alpha1.DeploymentReasonAuthorizationKindUnsupported,
+			"epoch %d of deployment %s runs under ReleaseAuthorization %s, a %s, which this agent cannot check: an agent that can accepts it",
+			d.Spec.ActivationEpoch, d.Name, ref.Name, authorization.Spec.Type)
 	}
 	i := slices.IndexFunc(authorization.Spec.Deployments, func(t cometv1alpha1.ReleaseTarget) bool { return t.Deployment == d.Name })
 	if i < 0 {

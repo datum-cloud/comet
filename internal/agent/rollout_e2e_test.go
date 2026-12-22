@@ -31,8 +31,8 @@ import (
 	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/internal/providers/reference"
 	"go.datum.net/comet/internal/testenv"
-	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 	"go.datum.net/comet/pkg/gnmitest"
+	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
 const (

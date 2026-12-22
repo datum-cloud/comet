@@ -1,13 +1,16 @@
 # Example comet inventory. Only host and platform are required; name defaults
 # to host. platform names an entry in the platforms file (see
 # platforms.example.yaml). port, username and ssh_key override the matching
-# command-line flags for that device. transport defaults to ssh.
+# command-line flags for that device. transport defaults to ssh. groups are
+# optional names that --limit matches as well as the device's name.
 devices:
   - name: core1
     host: 192.0.2.1
     platform: router-os
+    groups: [site-a, core]
   - name: leaf1
     host: 192.0.2.2
     platform: switch-os
+    groups: [site-a, leaf]
     username: netops
     ssh_key: ~/.ssh/id_ed25519

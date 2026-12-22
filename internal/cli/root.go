@@ -74,7 +74,7 @@ func newRootCommand(version string) *cobra.Command {
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 	cmd.PersistentFlags().String(configFlag, "", fmt.Sprintf("Config file (default: $%s, then comet/config.yaml under the user config directory)", ConfigEnv))
-	cmd.AddCommand(movedCommand("exec"), movedCommand("config"))
+	cmd.AddCommand(NewElementCommand(), movedCommand("exec"), movedCommand("config"))
 
 	return cmd
 }

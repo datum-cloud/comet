@@ -165,9 +165,9 @@ const (
 	testServerName = "element.example.com"
 )
 
-// fixture is a fake gNMI target and a config file whose credentials it
+// connectFixture is a fake gNMI target and a config file whose credentials it
 // accepts.
-type fixture struct {
+type connectFixture struct {
 	target *gnmitest.Target
 	host   string
 	port   int32
@@ -178,9 +178,9 @@ type fixture struct {
 	dir        string
 }
 
-// newFixture starts a target that requires the client certificate, username
+// newConnectFixture starts a target that requires the client certificate, username
 // and password the config file names.
-func newFixture(t *testing.T) *fixture {
+func newConnectFixture(t *testing.T) *connectFixture {
 	t.Helper()
 	ca, err := gnmitest.NewCA()
 	if err != nil {
@@ -200,7 +200,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(target.Close)
 
-	f := &fixture{target: target, dir: t.TempDir()}
+	f := &connectFixture{target: target, dir: t.TempDir()}
 	host, port, err := net.SplitHostPort(target.Addr())
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ gnmi:
 }
 
 // write writes a file under the fixture's directory and returns its path.
-func (f *fixture) write(t *testing.T, name string, content []byte) string {
+func (f *connectFixture) write(t *testing.T, name string, content []byte) string {
 	t.Helper()
 	path := filepath.Join(f.dir, name)
 	if err := os.WriteFile(path, content, 0o600); err != nil {
@@ -241,7 +241,7 @@ func (f *fixture) write(t *testing.T, name string, content []byte) string {
 }
 
 // config loads the fixture's config file.
-func (f *fixture) config(t *testing.T) *Config {
+func (f *connectFixture) config(t *testing.T) *Config {
 	t.Helper()
 	cfg, err := LoadConfig(f.configFile)
 	if err != nil {
@@ -253,7 +253,7 @@ func (f *fixture) config(t *testing.T) *Config {
 
 // platformFile writes a Platform manifest that names providerPlatform of the
 // reference provider and pins semanticsVersion, and returns its path.
-func (f *fixture) platformFile(t *testing.T, providerPlatform, semanticsVersion string) string {
+func (f *connectFixture) platformFile(t *testing.T, providerPlatform, semanticsVersion string) string {
 	t.Helper()
 
 	return f.write(t, "platform.yaml", fmt.Appendf(nil, `apiVersion: comet.datumapis.com/v1alpha1

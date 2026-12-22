@@ -10,8 +10,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/pflag"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -51,10 +49,10 @@ type Target struct {
 	Reader client.Reader
 }
 
-// AddFlags registers the flags that fill t on fs.
+// AddFlags registers the flags that reach an element outside a cluster on
+// fs. Namespace and Context come from the element group's --namespace and
+// --context flags.
 func (t *Target) AddFlags(fs *pflag.FlagSet) {
-	fs.StringVarP(&t.Namespace, "namespace", "n", "", "Namespace of the element (default: the kubeconfig context's namespace)")
-	fs.StringVar(&t.Context, "context", "", "Kubeconfig context (default: the config file's context, then the current context)")
 	fs.StringSliceVar(&t.Addresses, "address", nil, "Reach the element at this address or host name instead of reading it from the cluster; repeat to try several in order")
 	fs.Int32Var(&t.Port, "port", 0, fmt.Sprintf("gNMI port, with --address (default %d)", cometv1alpha1.DefaultGNMIPort))
 	fs.StringVar(&t.TLSServerName, "tls-server-name", "", "Name the element's certificate must carry, with --address (default: the address)")
@@ -189,14 +187,12 @@ func resolve(ctx context.Context, cfg *Config, target *Target, conn *Connection)
 		if kubeContext == "" {
 			kubeContext = cfg.Context
 		}
-		c, namespace, err := NewClusterClient(kubeContext)
+		cluster := clusterOptions{context: kubeContext, namespace: target.Namespace}
+		c, namespace, err := cluster.client()
 		if err != nil {
 			return nil, err
 		}
-		reader = c
-		if target.Namespace == "" {
-			target.Namespace = namespace
-		}
+		reader, target.Namespace = c, namespace
 	}
 	if target.Namespace == "" {
 		return nil, errors.New("no namespace for " + target.describe())
@@ -269,33 +265,4 @@ func readPlatform(path string) (*cometv1alpha1.Platform, error) {
 	}
 
 	return platform, nil
-}
-
-// NewClusterClient returns a client for the cluster of the kubeconfig context
-// kubeContext, or of the current context when it is empty, and that context's
-// namespace. The kubeconfig is found the way kubectl finds it. The client
-// knows comet's API group only.
-func NewClusterClient(kubeContext string) (client.Client, string, error) {
-	loader := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
-		clientcmd.NewDefaultClientConfigLoadingRules(),
-		&clientcmd.ConfigOverrides{CurrentContext: kubeContext},
-	)
-	restConfig, err := loader.ClientConfig()
-	if err != nil {
-		return nil, "", fmt.Errorf("load the kubeconfig: %w", err)
-	}
-	namespace, _, err := loader.Namespace()
-	if err != nil {
-		return nil, "", fmt.Errorf("load the kubeconfig: %w", err)
-	}
-	scheme := runtime.NewScheme()
-	if err := cometv1alpha1.AddToScheme(scheme); err != nil {
-		return nil, "", err
-	}
-	c, err := client.New(restConfig, client.Options{Scheme: scheme})
-	if err != nil {
-		return nil, "", fmt.Errorf("create the cluster client: %w", err)
-	}
-
-	return c, namespace, nil
 }

@@ -25,7 +25,7 @@ func noKubeconfig(t *testing.T) {
 // Connecting by flags opens a session on the fake target with no kubeconfig
 // present.
 func TestConnectByFlags(t *testing.T) {
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	parent := socketParent(t)
 	noKubeconfig(t)
 
@@ -64,7 +64,7 @@ func TestConnectByFlags(t *testing.T) {
 
 // The TLS server name flag is the name the element's certificate must carry.
 func TestConnectByFlagsServerName(t *testing.T) {
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	socketParent(t)
 	noKubeconfig(t)
 	target := Target{Addresses: []string{f.host}, Port: f.port, PlatformFile: f.platformFile(t, referencePlatform, referenceVersion)}
@@ -85,7 +85,7 @@ func TestConnectByFlagsServerName(t *testing.T) {
 // With a Platform that names another semantics version, the call fails naming
 // both versions, and the fake target reports no connection.
 func TestConnectRefusesOtherSemanticsVersion(t *testing.T) {
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	parent := socketParent(t)
 	noKubeconfig(t)
 	const pinned = "0.0.1-other"
@@ -112,7 +112,7 @@ func TestConnectRefusesOtherSemanticsVersion(t *testing.T) {
 // A provider that makes no declaration for the platform is refused too,
 // before any gNMI connection.
 func TestConnectRefusesUndeclaredPlatform(t *testing.T) {
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	parent := socketParent(t)
 	noKubeconfig(t)
 
@@ -132,7 +132,7 @@ func TestConnectRefusesUndeclaredPlatform(t *testing.T) {
 
 // A provider with no binary in the config fails naming the provider.
 func TestConnectProviderWithoutBinary(t *testing.T) {
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	parent := socketParent(t)
 	noKubeconfig(t)
 	cfg := f.config(t)
@@ -154,7 +154,7 @@ func TestConnectProviderWithoutBinary(t *testing.T) {
 
 // The flags for an element outside a cluster go together.
 func TestConnectByFlagsNeedsBoth(t *testing.T) {
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	noKubeconfig(t)
 	for name, target := range map[string]Target{
 		"address only":       {Addresses: []string{f.host}},
@@ -171,7 +171,7 @@ func TestConnectByFlagsNeedsBoth(t *testing.T) {
 }
 
 func TestReadPlatformRefuses(t *testing.T) {
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	for name, content := range map[string]string{
 		"another kind":  "apiVersion: comet.datumapis.com/v1alpha1\nkind: NetworkElement\nmetadata:\n  name: a\n",
 		"unknown field": "apiVersion: comet.datumapis.com/v1alpha1\nkind: Platform\nspec:\n  provider: a\n  providerPlatform: b\n  semanticsVersion: c\n  vendor: d\n",

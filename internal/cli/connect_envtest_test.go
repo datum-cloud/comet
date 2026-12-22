@@ -18,7 +18,7 @@ import (
 // session. An element without them fails with an error that names it.
 func TestConnectByName(t *testing.T) {
 	env := testenv.Start(t)
-	f := newFixture(t)
+	f := newConnectFixture(t)
 	parent := socketParent(t)
 	noKubeconfig(t)
 	ctx := t.Context()

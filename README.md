@@ -62,10 +62,11 @@ gh attestation verify comet-ssh_<version>_linux_amd64.tar.gz --repo datum-cloud/
 
 ## comet CLI
 
-`comet` prints its version with `--version`. It has one command so far,
-`comet element export`; the [design](docs/design.md) describes the import, diff
-and drift commands it will have. If you run `comet exec` or `comet config`, it
-exits with status 1 and an error naming the `comet-ssh` command to use instead.
+`comet` prints its version with `--version`. Its commands are
+`comet element export`, `comet element diff` and `comet element show`; the
+[design](docs/design.md) describes the import command it will have. If you run
+`comet exec` or `comet config`, it exits with status 1 and an error naming the
+`comet-ssh` command to use instead.
 
 `comet element` commands read the cluster that your kubeconfig names
 (`$KUBECONFIG`, then `~/.kube/config`). `--context` chooses a context other
@@ -101,6 +102,101 @@ file is written with mode 0600 through a temporary file and a rename, so an
 interrupted export leaves the earlier file as it was. When no element
 qualifies, the command fails and writes nothing, so the last exported file
 stays usable.
+
+### Comparing an element with its committed revision
+
+`comet element diff` shows how the config an element holds differs from the
+revision that was last committed to it:
+
+```sh
+comet element diff leaf1 --namespace network
+```
+
+It reads the element's `ActivationJournal` and the `ConfigRevision` that
+`spec.committed.revision` names. Then it [runs the platform's provider](#providers-on-a-workstation),
+reads the config under the `Platform`'s owned paths over gNMI with the
+credentials in the [config file](#config-file), and compares it with what the
+revision renders to for the interfaces the element has now. It writes nothing
+to the element or to the cluster.
+
+It prints one line per leaf that differs, sorted by path. Nothing is left out,
+unlike the difference in a `ConfigDeployment`'s status, which is cut to fit:
+
+```
++ /interfaces/interface[name=eth2]/config/enabled: false
+- /interfaces/interface[name=eth1]/config/description: (value withheld)
+~ /interfaces/interface[name=eth1]/config/mtu: 9000 -> 1500
+```
+
+| Line | Meaning |
+|---|---|
+| `+` | The revision sets the leaf and the element does not hold it |
+| `-` | The element holds the leaf and the revision does not set it |
+| `~` | Both hold the leaf with different values, shown as the element's, then the revision's |
+
+A value is shown only for a leaf that the revision sets. The value of any
+other leaf is the element's alone and is printed as `(value withheld)`.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Nothing differs. Nothing is printed |
+| 1 | Something differs |
+| 2 | The comparison could not be made. The error is on standard error |
+
+An element with nothing committed fails with status 2 before `comet` starts a
+provider or connects to the element: one with no `ActivationJournal`, or whose
+journal records no commit. So does one whose committed revision no longer
+exists or no longer has the committed digest. The command reaches the element
+by name only, so it takes no `--address`.
+
+### Showing an element
+
+`comet element show` prints what the cluster holds about one element. It reads
+the `NetworkElement` and the `ConfigDeployment` of the same name, starts no
+provider and does not contact the element:
+
+```sh
+comet element show leaf1 --namespace network
+```
+
+```
+Element network/leaf1
+  Current revision:  leaf1-0a1b2c3d4e
+  Conditions:
+    TYPE            STATUS  REASON    MESSAGE
+    IntentResolved  True    Resolved  -
+    Ready           True    Resolved  -
+
+Deployment
+  Source:              Managed
+  Candidate revision:  leaf1-0a1b2c3d4e
+  Active revision:     leaf1-0a1b2c3d4e
+  Recovery revision:   leaf1-5f6a7b8c9d
+  Applied revision:    leaf1-0a1b2c3d4e
+  Applied epoch:       4
+  Staged revision:     leaf1-0a1b2c3d4e
+  Staged class:        NoChange
+  Drift detected:      2026-12-01T10:30:00Z
+  Drift paths:
+    /interfaces/interface[name=eth1]/config/mtu
+  Conditions:
+    TYPE     STATUS  REASON           MESSAGE
+    Drifted  True    OutOfBandChange  -
+```
+
+| Field | Taken from |
+|---|---|
+| Current revision | `NetworkElement.status.currentRevisionRef` |
+| Source | `ConfigDeployment.spec.source` |
+| Candidate, active and recovery revision | `spec.candidateRevisionRef`, `spec.activeRevisionRef` and `spec.recovery.targetRevisionRef` |
+| Applied revision and epoch | `status.appliedRevision` and `status.appliedEpoch` |
+| Staged revision and class | `status.staged.revision` and `status.staged.class` |
+| Drift detected and paths | `status.drift.detectedAt` and `status.drift.paths`, shown only while the agent reports drift |
+
+A value that is not set is shown as `-`. An element with no `ConfigDeployment`
+is shown as not enrolled. An element that does not exist is an error that
+names it. The drift paths are the agent's report, which is cut to fit the
+status: run `comet element diff` for every leaf.
 
 ### Config file
 

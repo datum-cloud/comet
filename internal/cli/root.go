@@ -6,6 +6,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,18 +22,46 @@ func Run(args []string, stdout, stderr io.Writer, version string) int {
 	ctx, stop := SignalContext(context.Background())
 	defer stop()
 
-	cmd := newRootCommand(version)
+	return runCommand(ctx, newRootCommand(version), args, stdout, stderr)
+}
+
+// runCommand runs cmd with args and returns the exit code: 0, or 1 for an
+// error, or the code of an exitError.
+func runCommand(ctx context.Context, cmd *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	cmd.SetArgs(args)
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
-	if err := cmd.ExecuteContext(ctx); err != nil {
+	err := cmd.ExecuteContext(ctx)
+	if err == nil {
+		return 0
+	}
+	code := 1
+	if exit, ok := errors.AsType[*exitError](err); ok {
+		code, err = exit.code, exit.err
+	}
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "Error:", err)
-
-		return 1
 	}
 
-	return 0
+	return code
 }
+
+// exitError ends a command with an exit code of its own. A nil err prints
+// nothing: the code alone is the answer, as with a diff that found changes.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string {
+	if e.err == nil {
+		return fmt.Sprintf("exit status %d", e.code)
+	}
+
+	return e.err.Error()
+}
+
+func (e *exitError) Unwrap() error { return e.err }
 
 // SignalContext returns a context that ends on SIGINT or SIGTERM. A command
 // that returns when it ends runs its deferred cleanup, which is how a

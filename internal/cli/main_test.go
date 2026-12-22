@@ -179,8 +179,9 @@ type connectFixture struct {
 }
 
 // newConnectFixture starts a target that requires the client certificate, username
-// and password the config file names.
-func newConnectFixture(t *testing.T) *connectFixture {
+// and password the config file names. Each option changes the target's config
+// before it starts.
+func newConnectFixture(t *testing.T, options ...func(*gnmitest.Config)) *connectFixture {
 	t.Helper()
 	ca, err := gnmitest.NewCA()
 	if err != nil {
@@ -194,7 +195,11 @@ func newConnectFixture(t *testing.T) *connectFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := gnmitest.Start(gnmitest.Config{Certificate: server, ClientCAs: ca.Pool(), Username: testUsername, Password: testPassword})
+	targetConfig := gnmitest.Config{Certificate: server, ClientCAs: ca.Pool(), Username: testUsername, Password: testPassword}
+	for _, option := range options {
+		option(&targetConfig)
+	}
+	target, err := gnmitest.Start(targetConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

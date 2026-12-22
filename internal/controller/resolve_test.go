@@ -20,6 +20,8 @@ const (
 	fromSpec    = cometv1alpha1.ResolvedSourceSpec
 	fromBinding = cometv1alpha1.ResolvedSourceBinding
 	fromDefault = cometv1alpha1.ResolvedSourceDefault
+
+	fromInventory = cometv1alpha1.ResolvedSourceInventory
 )
 
 // fullReach sets every reach field.
@@ -69,6 +71,50 @@ func TestResolveReach(t *testing.T) {
 				b.Role = "spine"
 				b.GNMI.Port = 57400
 			})},
+		},
+		{
+			name:    "the spec's reach wins over the platform the sync derived",
+			element: func(s *spec) { s.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "derived"} },
+		},
+		{
+			name: "a binding wins over the platform the sync derived",
+			element: func(s *spec) {
+				s.Reach.PlatformRef = nil
+				s.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "derived"}
+			},
+			bindings: []cometv1alpha1.NetworkElementBinding{testBinding("a", func(b *bindingSpec) {
+				b.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "bound"}
+			})},
+			want: func(r *cometv1alpha1.ResolvedReach) {
+				r.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "bound"}
+				r.Bindings = []string{"a"}
+			},
+			wantSources: []source{{Field: "platformRef", Source: fromBinding, Binding: "a"}},
+		},
+		{
+			name: "the platform the sync derived applies when nothing else sets one",
+			element: func(s *spec) {
+				s.Reach.PlatformRef = nil
+				s.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "derived"}
+			},
+			want: func(r *cometv1alpha1.ResolvedReach) {
+				r.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "derived"}
+			},
+			wantSources: []source{{Field: "platformRef", Source: fromInventory}},
+		},
+		{
+			name: "two bindings' platforms conflict although the sync derived one",
+			element: func(s *spec) {
+				s.Reach.PlatformRef = nil
+				s.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "derived"}
+			},
+			bindings: []cometv1alpha1.NetworkElementBinding{
+				testBinding("a", func(b *bindingSpec) { b.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "one"} }),
+				testBinding("b", func(b *bindingSpec) { b.PlatformRef = &cometv1alpha1.InventoryObjectReference{Name: "two"} }),
+			},
+			want:          func(r *cometv1alpha1.ResolvedReach) { r.PlatformRef = nil },
+			wantUnset:     []string{"platformRef"},
+			wantConflicts: []fieldConflict{{field: "platformRef", bindings: []string{"a", "b"}}},
 		},
 		{
 			name:    "two bindings supply different gnmi fields",

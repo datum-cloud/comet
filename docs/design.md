@@ -159,6 +159,7 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 | `spec.serial` | Fleet sync | Identity. The agent refuses an element whose reported serial differs. A virtual element reports the serial or UUID its platform exposes |
 | `spec.lifecycle` | Fleet sync | `Active`, `Decommissioning` or `Retired`, Fleet's own values |
 | `spec.failureDomain` | Fleet sync, or a binding | The set of elements that back each other up, such as a ToR pair. A rack by default. Fleet has no pairing field, so a binding sets it where a rack is not the right set |
+| `spec.platformRef` | Fleet sync | The `Platform` the sync derived from the element's Fleet device type. A value in `spec.reach.platformRef` or a binding wins over it |
 | `spec.reach` | The author, on a hand-authored element | `role`, `platformRef`, `gnmi` (addresses, port, TLS server name, CA bundle ref) and `credentialsRef` |
 | `status.resolved` | Controller | The effective `reach` values and failure domain, and where each came from: the spec, a named binding or a default |
 | `status.currentRevisionRef` | Controller | The name and digest of the `ConfigRevision` the element's intent resolves to (see [Resolving intent](#resolving-intent)) |
@@ -169,6 +170,7 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 **`NetworkElementBinding`** supplies the `reach` fields Fleet does not hold. It shrinks to access settings and credentials as Fleet takes over the inventory facts (see [Inventory](#inventory)). It selects elements by name or by label and carries `role`, `platformRef`, `gnmi`, `credentialsRef` and, where the rack is not the right set, `failureDomain`. The controller resolves each element's effective values into `status.resolved`:
 
 - A value in `spec.reach` wins over a binding.
+- For `platformRef` the order is `spec.reach.platformRef`, then a binding, then `spec.platformRef`, which the Fleet sync derives. A field that came from `spec.platformRef` has the source `Inventory` in `status.resolved.sources`.
 - For `failureDomain` a binding wins over `spec.failureDomain`, which holds the rack on an element from Fleet.
 - Each field inside `gnmi` is resolved on its own, so one binding can supply the port and another the addresses.
 - Two bindings that supply the same field for one element are a conflict, even with equal values: `Ready=False`, reason `BindingConflict`, and the field stays unset. A field that `spec.reach` sets cannot conflict.

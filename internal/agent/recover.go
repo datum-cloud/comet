@@ -623,6 +623,17 @@ func (r *activationReconciler) adopt(ctx context.Context, d *cometv1alpha1.Confi
 			"element %s has no ActivationJournal, and deployment %s is at epoch %d: the agent adopts the element once %s, and accepts no epoch until then",
 			d.Name, d.Name, d.Spec.ActivationEpoch, why)
 	}
+	// Adoption starts from status.applied*, which the cache can hold from
+	// before the agent's last report: read the deployment live.
+	live := &cometv1alpha1.ConfigDeployment{}
+	if err := r.live.Get(ctx, key, live); err != nil {
+		return nil, missing("its ConfigDeployment can be read"), client.IgnoreNotFound(err)
+	}
+	if live.UID != d.UID || live.Spec.ActivationEpoch != d.Spec.ActivationEpoch {
+		// The deployment changed since it was read: its change queues it.
+		return nil, missing("the agent has read the deployment as it is now"), nil
+	}
+	d = live
 	now := metav1.NewTime(r.clock.Now())
 	commit, ignored := adoptable(d, now)
 	record := &baseline{uid: d.UID}
@@ -692,6 +703,22 @@ func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1al
 		}
 
 		return nil
+	}
+	// The comparison decides Degraded from the deployment's spec, which the
+	// cache can hold from before a change: read it live, and compare only if
+	// it still asks for a comparison. Its change queues it otherwise.
+	live := &cometv1alpha1.ConfigDeployment{}
+	if err := r.live.Get(ctx, key, live); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if live.UID != d.UID || live.Spec.Source != cometv1alpha1.ConfigSourceManaged || r.config.applier.Applying(key, live.Spec.ActivationEpoch) {
+		return nil
+	}
+	d = live
+	if c = usableCommit(j, d); c != nil {
+		epoch = c.Epoch
+	} else {
+		epoch = 0
 	}
 	if c == nil {
 		next := &baseline{uid: d.UID, session: st.session, recovered: recovered}

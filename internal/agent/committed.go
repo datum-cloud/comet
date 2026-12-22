@@ -297,6 +297,11 @@ func (c *committedWatches) heldDown(key types.NamespacedName, w *committedWatch,
 		return
 	}
 	w.hold = nil
+	if w.session.Err() != nil {
+		// The session ended before run reported it: a lost session ends the
+		// hold-down, and run reports NoSession.
+		return
+	}
 	c.set(key, w, w.failing)
 }
 

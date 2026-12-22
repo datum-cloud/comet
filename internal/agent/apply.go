@@ -66,7 +66,9 @@ type applyConfig struct {
 	// Tests step the fake clock after it.
 	stabilizing func(types.NamespacedName, int64)
 	// observed runs after the judge has taken a leaf of the health table, so
-	// a test steps the clock only once the leaf it changed is judged.
+	// a test steps the clock only once the leaf it changed is judged. After
+	// the commit it runs once the watch has also acted on the verdict, so a
+	// hold-down the leaf starts or ends is already started or ended.
 	observed func(types.NamespacedName, gnmi.Leaf)
 	// compared runs after the window has compared the owned config, with
 	// whether it could judge it, so a test steps the clock only after.

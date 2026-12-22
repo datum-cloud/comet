@@ -143,6 +143,7 @@ func TestCommittedHealth(t *testing.T) {
 	}{
 		{"neighbor-drops-and-returns", testCommittedNeighborDrops},
 		{"hold-down", testCommittedHoldDown},
+		{"failure-changes-during-hold-down", testCommittedHoldDownChanges},
 		{"session-lost-during-hold-down", testCommittedHoldDownLost},
 		{"neighbor-entry-deleted", testCommittedEntryDeleted},
 		{"subscription-and-session-lost", testCommittedLost},
@@ -204,6 +205,52 @@ func testCommittedHoldDown(t *testing.T, env *applyEnv, f *stagingFixture) {
 	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	env.clock.Step(time.Second)
 	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	wantSets(t, f, 1)
+}
+
+// testCommittedHoldDownChanges commits with two required peers, both
+// Established in the window. A second peer going down during a hold-down
+// keeps its end. Once Unhealthy is written, a change in what fails is written
+// at once.
+func testCommittedHoldDownChanges(t *testing.T, env *applyEnv, f *stagingFixture) {
+	peers := []string{committedPeer, laterPeer}
+	revision, rendered := managedWith(t, f, 1500, peers...)
+	settings := healthSettings
+	settings.RequiredPeers = peers
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, settings)
+	env.waitWindow(t, f, epoch)
+	for _, p := range peers {
+		f.setLeaf(t, peerState(p), "ESTABLISHED")
+		env.waitJudged(t, f, peerState(p), "ESTABLISHED")
+	}
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	env.clock.Step(defaultHoldDown - 10*time.Second)
+	judged := env.judgedCount(f)
+	f.setLeaf(t, peerState(laterPeer), "ACTIVE")
+	env.waitJudgedMore(t, f, judged)
+	env.clock.Step(10*time.Second - time.Second)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	env.clock.Step(time.Second)
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+
+	// The first peer returns and the second is still down: no clock step.
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	until(t, "Unhealthy names the second peer", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Reason == cometv1alpha1.DeploymentReasonUnhealthy && strings.Contains(c.Message, "required peer "+laterPeer+" is not Established")
+	})
+	env.mu.Lock()
+	started, seen := env.holdDowns[f.key], env.seenHoldDowns[f.key]
+	env.mu.Unlock()
+	if started != seen {
+		t.Errorf("%d hold-downs started after Unhealthy, want none", started-seen)
+	}
 	wantSets(t, f, 1)
 }
 

@@ -101,6 +101,9 @@ type applyConfig struct {
 	// the epoch. It returns false to stop the worker. Tests hold recovery
 	// there to see the stage an epoch failed at.
 	recovering func(context.Context, types.NamespacedName, int64) bool
+	// backingOff runs once a recovery worker has armed the timer it waits on
+	// before its next attempt. Tests step the fake clock after it.
+	backingOff func(types.NamespacedName)
 	// recovered runs once a recovery worker has written its outcome.
 	recovered func(types.NamespacedName, int64)
 }

@@ -90,9 +90,25 @@ func (a *applier) recover(ctx context.Context, key types.NamespacedName, w *appl
 		if done {
 			return
 		}
-		if !again && !a.sleep(ctx, backoff.Step()) {
+		if !again && !a.backOff(ctx, key, backoff.Step()) {
 			return
 		}
+	}
+}
+
+// backOff waits for d on the agent's clock before a recovery worker's next
+// attempt, and reports false if ctx ended.
+func (a *applier) backOff(ctx context.Context, key types.NamespacedName, d time.Duration) bool {
+	timer := a.config.clock.NewTimer(d)
+	defer timer.Stop()
+	if a.config.backingOff != nil {
+		a.config.backingOff(key)
+	}
+	select {
+	case <-timer.C():
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

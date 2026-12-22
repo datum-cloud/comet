@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/revisions"
@@ -120,6 +121,12 @@ func checkAuthorization(d *cometv1alpha1.ConfigDeployment, authorization *cometv
 		return refuse("ReleaseAuthorization %s does not exist", ref.Name)
 	case string(authorization.UID) != ref.UID:
 		return refuse("ReleaseAuthorization %s has UID %s, and the promotion names UID %s", ref.Name, authorization.UID, ref.UID)
+	case authorization.Spec.Type == cometv1alpha1.ReleaseTypeDriftRestore:
+		if why := checkRestore(d, authorization, j); why != "" {
+			return refuse("%s", why)
+		}
+
+		return nil
 	case authorization.Spec.Type != cometv1alpha1.ReleaseTypeRelease && authorization.Spec.Type != cometv1alpha1.ReleaseTypeEmergencyWithdrawal:
 		// Not final, so an agent that can check this kind may still accept
 		// the epoch: a refusal would raise the high-water mark past it.
@@ -145,6 +152,44 @@ func checkAuthorization(d *cometv1alpha1.ConfigDeployment, authorization *cometv
 		ref.Name, target.Revision, target.ActivationDependencyDigest, promoted, d.Spec.ActivationDependencyDigest)
 }
 
+// checkRestore returns why a standing DriftRestore does not permit the active
+// epoch, or "". It permits one thing: the revision and dependency digest of
+// the journal's committed entry, promoted again at a deployment that its
+// selector matches, by name or by label. The entry must be one that still
+// counts (see usableCommit), so a deployment that committed nothing since it
+// last moved to Managed, or that was rebound, is never restored.
+func checkRestore(d *cometv1alpha1.ConfigDeployment, authorization *cometv1alpha1.ReleaseAuthorization, j *cometv1alpha1.ActivationJournal) string {
+	if !restoreSelects(authorization, d) {
+		return fmt.Sprintf("the deploymentSelector of DriftRestore %s does not select the deployment", authorization.Name)
+	}
+	c := usableCommit(j, d)
+	if c == nil {
+		return fmt.Sprintf("DriftRestore %s permits only the committed revision, and ActivationJournal %s holds no commit of this deployment since it was last managed",
+			authorization.Name, j.Name)
+	}
+	if promoted := d.Spec.ActiveRevisionRef.Name; c.Revision != promoted || c.ActivationDependencyDigest != d.Spec.ActivationDependencyDigest {
+		return fmt.Sprintf("DriftRestore %s permits only the committed revision %s with digest %s, and the promotion is revision %s with digest %s",
+			authorization.Name, c.Revision, c.ActivationDependencyDigest, promoted, d.Spec.ActivationDependencyDigest)
+	}
+
+	return ""
+}
+
+// restoreSelects reports whether the DriftRestore's selector matches the
+// deployment. A selector that cannot be read selects nothing.
+func restoreSelects(authorization *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) bool {
+	s := authorization.Spec.DeploymentSelector
+	if s == nil {
+		return false
+	}
+	if s.LabelSelector == nil {
+		return slices.Contains(s.Names, d.Name)
+	}
+	selector, err := metav1.LabelSelectorAsSelector(s.LabelSelector)
+
+	return err == nil && !selector.Empty() && selector.Matches(labels.Set(d.Labels))
+}
+
 // returnsToPrevious reports whether the active epoch returns the element to
 // the revision it ran before the target's revision, under the release that
 // replaced it. A failure domain that rolls back needs that. It holds only for
@@ -165,20 +210,25 @@ func returnsToPrevious(d *cometv1alpha1.ConfigDeployment, target *cometv1alpha1.
 }
 
 // checkReturn returns why a return to the previous revision (see
-// returnsToPrevious) cannot be applied, or nil. A withdrawal can revoke a
+// returnsToPrevious), or a drift restore of the committed one, cannot be
+// applied, or nil. A withdrawal can revoke a
 // prefix after that revision was committed, and the release that replaced it
 // checked only its own revision. So the agent refuses a return whose revision
 // originates a prefix that the promotion revokes. The deployment is the one
 // the pass read from the API server, and the authorization permits it.
 func checkReturn(d *cometv1alpha1.ConfigDeployment, authorization *cometv1alpha1.ReleaseAuthorization, revision *cometv1alpha1.ConfigRevision) (*verdict, error) {
+	restore := authorization.Spec.Type == cometv1alpha1.ReleaseTypeDriftRestore
 	i := slices.IndexFunc(authorization.Spec.Deployments, func(t cometv1alpha1.ReleaseTarget) bool { return t.Deployment == d.Name })
-	if i < 0 {
+	if i < 0 && !restore {
 		return nil, nil
 	}
-	if t := authorization.Spec.Deployments[i]; t.Revision == d.Spec.ActiveRevisionRef.Name && t.ActivationDependencyDigest == d.Spec.ActivationDependencyDigest {
+	if i >= 0 && authorization.Spec.Deployments[i].Revision == d.Spec.ActiveRevisionRef.Name &&
+		authorization.Spec.Deployments[i].ActivationDependencyDigest == d.Spec.ActivationDependencyDigest {
 		// The release's own revision, which the controller checked.
 		return nil, nil
 	}
+	// A drift restore promotes a revision that was committed before, like a
+	// return, and no release checked it against what is revoked now.
 	prefix, err := revisions.OriginatedWithin(revision, revokedPrefixes(d))
 	if err != nil {
 		return nil, fmt.Errorf("check the revoked prefixes of %s: %w", revision.Name, err)

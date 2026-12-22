@@ -196,6 +196,12 @@ func (r *releaseReconciler) startDomain(ctx context.Context, release *cometv1alp
 		return false, domainWait{reason: cometv1alpha1.ReleaseReasonWaitingForRelease, message: "waiting for emergency withdrawal " + withdrawal.Name}, nil
 	}
 
+	// A drift restore in the domain ends first: its member is activating.
+	if member := restoringMember(domain.Members, deployments, authorizations); member != "" {
+		return false, domainWait{reason: cometv1alpha1.ReleaseReasonWaitingForActivation,
+			message: fmt.Sprintf("failure domain %s cannot start: a drift restore of %s is in progress", keyOf(domain), member)}, nil
+	}
+
 	never := membershipChange(release.Status.Domains, domainMembers(release, elements))
 	if never == nil {
 		never = notTargeted(release)

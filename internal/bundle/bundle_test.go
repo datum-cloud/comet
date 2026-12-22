@@ -5,6 +5,7 @@
 package bundle
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 
 const (
 	exampleCIDR  = "192.0.2.0/24"
+	apiServer    = "198.51.100.10/32"
 	gnmiPort     = 9339
 	providerPort = 9443
 	provider     = providerName
@@ -260,14 +262,15 @@ func agentEgress(t *testing.T, b rendered) egressPeers {
 
 func TestAgentEgressIsLimited(t *testing.T) {
 	got := agentEgress(t, render(t, "examples/overlay"))
-	if ports := got.ipBlocks[exampleCIDR]; len(got.ipBlocks) != 1 || !slices.Equal(ports, []int{gnmiPort}) {
-		t.Errorf("element egress = %v, want only %s on %d", got.ipBlocks, exampleCIDR, gnmiPort)
+	want := map[string][]int{exampleCIDR: {gnmiPort}, apiServer: {6443}}
+	if !maps.EqualFunc(got.ipBlocks, want, slices.Equal[[]int]) {
+		t.Errorf("egress by address = %v, want %v (elements on the gNMI port, the API server)", got.ipBlocks, want)
 	}
 	if !slices.Equal(got.providers, []int{providerPort}) {
 		t.Errorf("provider egress ports = %v, want [%d]", got.providers, providerPort)
 	}
-	if !slices.Equal(got.anywhere, []int{443, 6443}) {
-		t.Errorf("API server egress ports = %v, want [443 6443]", got.anywhere)
+	if len(got.anywhere) != 0 {
+		t.Errorf("a rule with no destination allows ports %v to any address", got.anywhere)
 	}
 	slices.Sort(got.kubeDNS)
 	if !slices.Equal(got.kubeDNS, []int{53, 53}) {
@@ -277,8 +280,8 @@ func TestAgentEgressIsLimited(t *testing.T) {
 
 func TestAgentEgressWithoutManagementPrefix(t *testing.T) {
 	got := agentEgress(t, render(t, "base"))
-	if len(got.ipBlocks) != 0 {
-		t.Errorf("the base allows egress to elements: %v", got.ipBlocks)
+	if len(got.ipBlocks) != 0 || len(got.anywhere) != 0 {
+		t.Errorf("the base allows egress to addresses (%v) or to any address (%v) before an installer sets them", got.ipBlocks, got.anywhere)
 	}
 	b := render(t, "base")
 	if np := get[networkingv1.NetworkPolicy](t, b, "NetworkPolicy", "default-deny"); len(np.Spec.PodSelector.MatchLabels) != 0 ||

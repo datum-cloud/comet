@@ -30,8 +30,10 @@ spec:
     - {protocol: UDP, port: 53}
     - {protocol: TCP, port: 53}
 ---
-# The API server, which neither component runs without. Narrow it with the
-# control plane's address range where the cluster allows.
+# Egress to the API server, which the controller and the agent cannot run
+# without. The API server's address is the installer's to set, so the policy
+# allows none until an installer adds the address, as an ipBlock with the
+# port. See ../examples/overlay.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -42,10 +44,7 @@ spec:
     matchExpressions:
     - {key: app.kubernetes.io/component, operator: In, values: [controller, agent]}
   policyTypes: [Egress]
-  egress:
-  - ports:
-    - {protocol: TCP, port: 443}
-    - {protocol: TCP, port: 6443}
+  egress: []
 ---
 # The API server calls the webhooks on the controller.
 apiVersion: networking.k8s.io/v1

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -95,7 +96,7 @@ comet-ssh's --limit. No SSH port, username or key is written.`,
 // exportInventory returns the devices for the elements that are Ready and
 // not Retired, ordered by name. A Ready element has every reach field
 // resolved, so one without an address or a platform is an error rather than
-// a device comet-ssh would refuse.
+// a device comet-ssh would refuse, and so is a group comet-ssh would refuse.
 func exportInventory(elements []cometv1alpha1.NetworkElement) (sshInventory, error) {
 	inv := sshInventory{Devices: []sshDevice{}}
 
@@ -114,12 +115,22 @@ func exportInventory(elements []cometv1alpha1.NetworkElement) (sshInventory, err
 			return sshInventory{}, fmt.Errorf("network element %q is Ready but has no resolved platform", e.Name)
 		}
 
-		inv.Devices = append(inv.Devices, sshDevice{
+		d := sshDevice{
 			Name:     e.Name,
 			Host:     resolved.GNMI.Addresses[0],
 			Platform: resolved.PlatformRef.Name,
 			Groups:   groups(e.Spec.Site, resolved.Role, resolved.FailureDomain),
-		})
+		}
+
+		// comet-ssh refuses the whole file for one group with a control
+		// character, and the API does not restrict a role's characters.
+		for _, g := range d.Groups {
+			if strings.IndexFunc(g, unicode.IsControl) >= 0 {
+				return sshInventory{}, fmt.Errorf("network element %q: site, role or failure domain %q contains control characters", e.Name, g)
+			}
+		}
+
+		inv.Devices = append(inv.Devices, d)
 	}
 
 	slices.SortFunc(inv.Devices, func(a, b sshDevice) int { return strings.Compare(a.Name, b.Name) })

@@ -260,9 +260,10 @@ defaults to `host`. `port` (1-65535), `username`,
 `groups` is an optional list of names, such as a site or a role, that
 `--limit` matches as well as the device's name. Unknown keys are rejected.
 `comet element export` writes this file from the cluster's network elements
-(see [comet CLI](#comet-cli)); a hand-written one works the same. With `--output-dir`, every device name must be usable as a
-file name and unique ignoring case, and the directory must be writable, or the
-run stops before any device is contacted.
+(see [comet CLI](#comet-cli)); a hand-written one works the same. With
+`--output-dir`, every device name must be usable as a file name and unique
+ignoring case, and the directory must be writable, or the run stops before any
+device is contacted.
 
 ### Extending
 

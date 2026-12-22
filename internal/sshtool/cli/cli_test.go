@@ -598,6 +598,21 @@ devices:
 	}
 }
 
+// A duplicate device name is an error even when --limit leaves both out.
+func TestDuplicateNameCheckedBeforeLimit(t *testing.T) {
+	var h harness
+
+	err := h.execute(t, "exec", "-c", "x", "-l", "b", "-i", writeInventory(t, `
+devices:
+  - {name: a, host: 192.0.2.1, platform: router-os}
+  - {name: a, host: 192.0.2.2, platform: router-os}
+  - {name: b, host: 192.0.2.3, platform: router-os}
+`))
+	if err == nil || !strings.Contains(err.Error(), `duplicate device name "a"`) {
+		t.Fatalf("error = %v, want the duplicate name", err)
+	}
+}
+
 func TestLimitInvalidPattern(t *testing.T) {
 	var h harness
 

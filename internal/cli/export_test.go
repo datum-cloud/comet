@@ -280,6 +280,7 @@ func TestExportInventoryRefusesIncompleteElement(t *testing.T) {
 	}{
 		"no resolved reach": {func(e *cometv1alpha1.NetworkElement) { e.Status.Resolved = nil }, "no resolved management address"},
 		"no address":        {func(e *cometv1alpha1.NetworkElement) { e.Status.Resolved.GNMI.Addresses = nil }, "no resolved management address"},
+		"control in role":   {func(e *cometv1alpha1.NetworkElement) { e.Status.Resolved.Role = "a\x1bb" }, "contains control characters"},
 		"no platform":       {func(e *cometv1alpha1.NetworkElement) { e.Status.Resolved.PlatformRef = nil }, "no resolved platform"},
 	}
 

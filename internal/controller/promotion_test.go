@@ -121,6 +121,7 @@ func TestPromotionSpec(t *testing.T) {
 			want.ActivationDependencyDigest = m.revision.Spec.ActivationDependencyDigest
 			want.RenderedDigest = renderedDigest(m.revision.Name)
 			want.AuthorizationRef = &cometv1alpha1.ObjectIdentity{Name: "release-1", UID: "release-1-uid"}
+			want.ReleaseSequence = 1
 			want.Activation = settings
 			want.Recovery = &tc.other
 			if tc.restore {
@@ -177,4 +178,33 @@ func TestPromotionSpec(t *testing.T) {
 			t.Errorf("recovery target = %+v, %v, want none", restore, err)
 		}
 	})
+}
+
+// TestPromotionReleaseSequence checks that a promotion keeps the higher of the
+// stored release sequence and its own, and that a drift restore keeps the
+// stored one.
+func TestPromotionReleaseSequence(t *testing.T) {
+	for name, tc := range map[string]struct {
+		typ         cometv1alpha1.ReleaseType
+		stored, own int64
+		want        int64
+	}{
+		"none stored":              {cometv1alpha1.ReleaseTypeRelease, 0, 4, 4},
+		"a higher release":         {cometv1alpha1.ReleaseTypeRelease, 4, 6, 6},
+		"the same release returns": {cometv1alpha1.ReleaseTypeRelease, 5, 5, 5},
+		"a higher withdrawal":      {cometv1alpha1.ReleaseTypeEmergencyWithdrawal, 5, 7, 7},
+		"a lower withdrawal":       {cometv1alpha1.ReleaseTypeEmergencyWithdrawal, 5, 3, 5},
+		"a drift restore":          {cometv1alpha1.ReleaseTypeDriftRestore, 5, 9, 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := member("element-1")
+			m.deployment.Spec.ReleaseSequence = tc.stored
+			release := testRelease("release-1", tc.own, m)
+			release.Spec.Type = tc.typ
+			got := promotionSpec(m.deployment, release, &release.Spec.Deployments[0], &cometv1alpha1.ActivationSettings{}, nil)
+			if got.ReleaseSequence != tc.want {
+				t.Errorf("releaseSequence = %d, want %d", got.ReleaseSequence, tc.want)
+			}
+		})
+	}
 }

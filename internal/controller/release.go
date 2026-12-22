@@ -155,7 +155,7 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 		return wait, nil
 	}
 
-	err = r.checkRelease(ctx, release)
+	err = r.checkRelease(ctx, release, authorizations)
 	var refused *targetError
 	var missing *missingPolicyError
 	switch {
@@ -238,7 +238,7 @@ func outstandingWithdrawal(authorizations []cometv1alpha1.ReleaseAuthorization) 
 
 // checkRelease returns a targetError if a target cannot be promoted, and a
 // missingPolicyError if one has no rollout policy.
-func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) error {
+func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) error {
 	var revisions []*cometv1alpha1.ConfigRevision
 	var missing error
 	for _, target := range sortedTargets(release) {
@@ -247,6 +247,9 @@ func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1al
 			return err
 		}
 		if err := checkTarget(release, target, objects); err != nil {
+			return err
+		}
+		if err := checkSequence(objects.deployment, release, authorizations); err != nil {
 			return err
 		}
 		revisions = append(revisions, objects.revision)
@@ -373,6 +376,9 @@ func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.Rel
 		return reconcile.Result{}, err
 	}
 	err = checkTarget(release, target, objects)
+	if err == nil {
+		err = checkSequence(objects.deployment, release, authorizations)
+	}
 	if err == nil {
 		err = checkWithdrawnSince(release, target, authorizations)
 	}

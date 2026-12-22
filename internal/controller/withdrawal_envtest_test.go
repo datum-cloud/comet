@@ -28,6 +28,7 @@ func TestWithdrawals(t *testing.T) {
 		"second waits":       testSecondWithdrawal,
 		"after a failed one": testWithdrawalAfterFailedOne,
 		"unreleased change":  testWithdrawalWithUnreleasedChange,
+		"lower sequence":     testLowerWithdrawal,
 		"restore":            testRestore,
 		"lift only":          testLiftOnly,
 	} {
@@ -234,6 +235,9 @@ func testWithdrawalWithUnreleasedChange(t *testing.T, f *fixture) {
 	}
 	f.report(t, "element-2", applied)
 	f.waitRelease(t, withdrawal, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	// The withdrawal's higher sequence does not stop the release at element-2.
+	f.wantSequence(t, "element-1", 2)
+	f.wantSequence(t, "element-2", 4)
 
 	// The release ends without its change at element-2, and the next one
 	// brings it there.
@@ -249,6 +253,7 @@ func testWithdrawalWithUnreleasedChange(t *testing.T, f *fixture) {
 	f.waitEpoch(t, "element-2", 3)
 	f.report(t, "element-2", applied)
 	f.waitRelease(t, next, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	f.wantSequence(t, "element-2", 5)
 }
 
 // withdrawAt has a release commit a revision of element-1 that originates
@@ -391,4 +396,34 @@ func (f *fixture) withdrawalTo(t *testing.T, name string, sequence int64, rev *c
 	w.Spec.Deployments[0].Revision, w.Spec.Deployments[0].ActivationDependencyDigest = rev.Name, rev.Spec.ActivationDependencyDigest
 
 	return w
+}
+
+// testLowerWithdrawal runs a withdrawal whose sequence is below the one a
+// release left on its target.
+func testLowerWithdrawal(t *testing.T, f *fixture) {
+	n := &cometv1alpha1.BGPNetwork{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "element-1-network"},
+		Spec: cometv1alpha1.BGPNetworkSpec{
+			NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "element-1"}, AddressFamily: "ipv4",
+			Prefixes: []cometv1alpha1.IPPrefix{withdrawnPrefix, keptPrefix},
+		},
+	}
+	if err := f.Create(t.Context(), n); err != nil {
+		t.Fatal(err)
+	}
+	f.member(t, "element-1")
+	release := f.authorize(t, f.releaseOf(t, "release-5", 5, "element-1"))
+	f.waitEpoch(t, "element-1", 1)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, release, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+
+	before := candidateName(f.deploymentOf(t, "element-1"))
+	f.patch(t, n, func() { n.Spec.Prefixes = []cometv1alpha1.IPPrefix{keptPrefix} })
+	d := f.waitDeploymentOf(t, "element-1", "a new candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != before })
+	f.stageOn(t, "element-1", candidateName(d), cometv1alpha1.ChangeClassNonDisruptive)
+	withdrawal := f.authorize(t, f.withdrawalOf(t, "withdrawal-3", 3, "element-1"))
+	f.waitEpoch(t, "element-1", 2)
+	f.report(t, "element-1", applied)
+	f.waitRelease(t, withdrawal, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	f.wantSequence(t, "element-1", 5)
 }

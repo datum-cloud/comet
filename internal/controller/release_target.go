@@ -190,13 +190,48 @@ func promotedUnder(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 // emergency withdrawal that started after the release. If the withdrawal's
 // epoch did not commit, the release still has the target to deal with.
 func supersededTarget(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) bool {
+	return promotedByLaterWithdrawal(d, release, authorizations) && activeOutcome(d) == epochCommitted
+}
+
+// promotedByLaterWithdrawal reports whether the deployment's last promotion was
+// under an emergency withdrawal that started after the release, whatever its
+// outcome. It cannot tell once that withdrawal is deleted.
+func promotedByLaterWithdrawal(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) bool {
 	if withdraws(release) || release.Status.StartedAt == nil {
 		return false
 	}
 
 	return slices.ContainsFunc(authorizations, func(other cometv1alpha1.ReleaseAuthorization) bool {
-		return withdraws(&other) && promotedUnder(d, &other) && activeOutcome(d) == epochCommitted && release.Status.StartedAt.Before(other.Status.StartedAt)
+		return withdraws(&other) && promotedUnder(d, &other) && release.Status.StartedAt.Before(other.Status.StartedAt)
 	})
+}
+
+// checkSequence returns a targetError if the deployment has a release sequence
+// at or above the Release's own, so that an older release cannot run after a
+// newer one, even once the newer one is deleted. It passes when:
+//
+//   - the authorization is an EmergencyWithdrawal, whose sequence cancels
+//     nothing, or a DriftRestore;
+//   - the release made the deployment's last promotion, so it can return a
+//     member to its previous revision;
+//   - the release has started and an emergency withdrawal that started after
+//     it made that promotion. A Release starts only while every target is
+//     below its sequence and no other Release can start beside it, so only a
+//     withdrawal can have raised the sequence since.
+//
+// Call it before every promotion under a Release, and before one starts.
+func checkSequence(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) error {
+	switch {
+	case release.Spec.Type != cometv1alpha1.ReleaseTypeRelease,
+		d.Spec.ReleaseSequence < release.Spec.Sequence,
+		promotedUnder(d, release),
+		promotedByLaterWithdrawal(d, release, authorizations):
+		return nil
+	}
+
+	return &targetError{cometv1alpha1.ReleaseReasonSuperseded, fmt.Sprintf(
+		"deployment %s: it was promoted under release sequence %d, at or above this release's %d, and sequences only rise",
+		d.Name, d.Spec.ReleaseSequence, release.Spec.Sequence)}
 }
 
 // startTime returns the start time of an authorization that starts now. It is

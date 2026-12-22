@@ -87,7 +87,7 @@ const (
 	ReleaseReasonStartDeadlinePassed = "StartDeadlinePassed"
 
 	// ReleaseReasonSuperseded means an authorization with the same or a higher
-	// sequence started before this Release did.
+	// sequence started before this Release did, or promoted one of its targets.
 	ReleaseReasonSuperseded = "Superseded"
 
 	ReleaseReasonPromoting    = "Promoting"
@@ -196,7 +196,8 @@ type ReleaseAuthorizationSpec struct {
 	ReleaseID string `json:"releaseID"`
 
 	// Sequence orders releases in the installation. It only rises: a Release
-	// is cancelled if one with the same or a higher sequence has started. An
+	// is cancelled if one with the same or a higher sequence has started, or
+	// if a target's deployment has a releaseSequence at or above it. An
 	// EmergencyWithdrawal is not, but later releases must exceed its sequence.
 	// +kubebuilder:validation:Minimum=1
 	Sequence int64 `json:"sequence"`

@@ -577,7 +577,7 @@ func testRestoreNotRetried(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.waitRestore(t, a, "element-3", committed["element-3"], 2)
 	f.commitRestore(t, "element-3", times.restored)
 
-	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreStarted: 1, eventRestoreFailed: 1}, map[string][]string{eventRestoreFailed: {"DriftRestore restore ", "epoch 2", "not retried"}})
+	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreStarted: 1, eventRestoreFailed: 1}, map[string][]string{eventRestoreFailed: {"DriftRestore restore ", "epoch 2", "not retried", "left Degraded", "source Baseline"}})
 	f.waitRestoreEvents(t, "element-2", map[string]int{eventRestoreStarted: 1, eventRestoreRefused: 1}, map[string][]string{eventRestoreRefused: {"DriftRestore restore ", "epoch 2", "refused by the agent"}})
 	f.waitRestoreEvents(t, "element-3", map[string]int{eventRestoreStarted: 1, eventRestoreCommitted: 1}, nil)
 	for _, element := range elements[:2] {

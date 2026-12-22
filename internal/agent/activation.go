@@ -141,6 +141,38 @@ type promotion struct {
 	input         render.Input
 }
 
+// unfinished records as ApplyFailed every epoch of the journal still Accepted
+// with no worker of this agent on it: an agent stopped after accepting it and
+// before its Set finished. The element may hold the change, so it is never
+// sent again, and recovery decides. That holds for an epoch the deployment has
+// moved past too, which would otherwise never get an outcome. It returns the
+// journal to write, or nil if no epoch is left so.
+func (r *activationReconciler) unfinished(key types.NamespacedName, journal *cometv1alpha1.ActivationJournal, element string) (*cometv1alpha1.ActivationJournal, []int64, error) {
+	if journal == nil {
+		return nil, nil, nil
+	}
+	next := journal
+	var epochs []int64
+	for _, e := range journal.Spec.Epochs {
+		if e.Stage != cometv1alpha1.ActivationStageAccepted || r.config.applier.Applying(key, e.Epoch) {
+			continue
+		}
+		var err error
+		next, err = applyFailed(next, e.Epoch, fmt.Sprintf(
+			"the agent stopped after it accepted epoch %d and before its Set to element %s finished, so the element may or may not hold it: the agent never sends it again, and recovery compares the element with the revision",
+			e.Epoch, element), metav1.NewTime(r.clock.Now()))
+		if err != nil {
+			return nil, nil, fmt.Errorf("record epoch %d as ApplyFailed: %w", e.Epoch, err)
+		}
+		epochs = append(epochs, e.Epoch)
+	}
+	if len(epochs) == 0 {
+		return nil, nil, nil
+	}
+
+	return next, epochs, nil
+}
+
 // Reconcile accepts one deployment's active epoch, or records why it does not.
 func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	key := req.NamespacedName
@@ -169,27 +201,21 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		// Without a journal there is no binding to report.
 		return reconcile.Result{}, r.report(ctx, &d, journal, conflict, conflict)
 	}
-	entry, v := journalVerdict(journal, &d)
-	if entry != nil && entry.Stage == cometv1alpha1.ActivationStageAccepted && !r.config.applier.Applying(key, entry.Epoch) {
-		// An agent stopped after accepting the epoch and before its Set
-		// finished. The element may hold the change, so it is never sent
-		// again: recovery decides.
-		next, err := applyFailed(journal, entry.Epoch, fmt.Sprintf(
-			"the agent stopped after it accepted epoch %d and before its Set to element %s finished, so the element may or may not hold it: the agent never sends it again, and recovery compares the element with the revision",
-			entry.Epoch, element.Name), metav1.NewTime(r.clock.Now()))
-		if err == nil {
-			err = r.elements.client.Update(ctx, next)
-		}
+	if next, epochs, err := r.unfinished(key, journal, element.Name); err != nil {
+		return reconcile.Result{}, err
+	} else if next != nil {
+		err := r.elements.client.Update(ctx, next)
 		if apierrors.IsConflict(err) {
 			// The other writer's update queues the deployment.
 			return reconcile.Result{}, nil
 		}
 		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("record epoch %d as ApplyFailed: %w", entry.Epoch, err)
+			return reconcile.Result{}, fmt.Errorf("record epochs %v as ApplyFailed: %w", epochs, err)
 		}
-		log.FromContext(ctx).Info("an accepted epoch was never applied", "epoch", entry.Epoch)
+		log.FromContext(ctx).Info("accepted epochs were never applied", "epochs", epochs)
 		journal = next
 	}
+	entry, v := journalVerdict(journal, &d)
 	if entry != nil {
 		return reconcile.Result{}, r.report(ctx, &d, journal, nil, nil)
 	}
@@ -607,7 +633,10 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 		cometv1alpha1.DeploymentConditionAccepted:         acceptance,
 		cometv1alpha1.DeploymentConditionRecoveryConflict: recovery,
 	}
-	if o, ok := programmed(d, j); ok && declined == nil {
+	applying := func(epoch int64) bool {
+		return r.config.applier != nil && r.config.applier.Applying(client.ObjectKeyFromObject(d), epoch)
+	}
+	if o, ok := programmed(d, j, applying); ok && declined == nil {
 		conditions[cometv1alpha1.DeploymentConditionProgrammed] = o
 		conditions[cometv1alpha1.DeploymentConditionReady] = o
 	}
@@ -637,7 +666,8 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 // epoch, from its journal entry. It reports false while the journal, bound to
 // the deployment, holds no such entry, and for the stages recovery reports.
 // Ready is the same until a watch of health after the commit reports it.
-func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal) (outcome, bool) {
+// applying reports whether a worker of this agent holds an epoch.
+func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal, applying func(int64) bool) (outcome, bool) {
 	if j == nil || j.Spec.DeploymentUID != string(d.UID) {
 		return outcome{}, false
 	}
@@ -655,6 +685,9 @@ func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJo
 	case entry.Stage == cometv1alpha1.ActivationStageApplied && entry.Detail != "":
 		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonHealthCheckFailed,
 			fmt.Sprintf("epoch %d was applied and its health check failed in the stabilization window: %s. The agent did not commit it, and recovery takes it over", entry.Epoch, entry.Detail)}, true
+	case entry.Stage == cometv1alpha1.ActivationStageApplied && !applying(entry.Epoch):
+		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonApplying,
+			fmt.Sprintf("epoch %d, ConfigRevision %s, was applied, and the agent stopped before it finished judging its health, so it was not committed: recovery takes it over", entry.Epoch, entry.Revision)}, true
 	case entry.Stage == cometv1alpha1.ActivationStageAccepted || entry.Stage == cometv1alpha1.ActivationStageApplied:
 		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonApplying,
 			fmt.Sprintf("the agent is applying epoch %d, ConfigRevision %s, and commits it once its health holds", entry.Epoch, entry.Revision)}, true

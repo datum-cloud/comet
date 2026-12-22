@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -46,12 +47,17 @@ func (f *fixture) syncElement(t *testing.T) {
 func (f *fixture) setPorts(t *testing.T, ports []string) {
 	t.Helper()
 	name := syncedElement
-	live := &cometv1alpha1.NetworkElement{}
-	if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: name}, live); err != nil {
-		t.Fatal(err)
-	}
-	live.Status.NetworkPorts = ports
-	if err := f.clients[fleetSync].Status().Update(t.Context(), live); err != nil {
+	// The controller writes the element's status too, so a conflict is retried.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &cometv1alpha1.NetworkElement{}
+		if err := f.Get(t.Context(), client.ObjectKey{Namespace: f.ns, Name: name}, live); err != nil {
+			return err
+		}
+		live.Status.NetworkPorts = ports
+
+		return f.clients[fleetSync].Status().Update(t.Context(), live)
+	})
+	if err != nil {
 		t.Fatalf("status write that sets the port list as the sync: %v", err)
 	}
 }

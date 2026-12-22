@@ -663,8 +663,8 @@ func TestSync(t *testing.T) {
 			return got
 		}
 		before := snapshot()
-		if len(before) != 4 {
-			t.Fatalf("elements before = %v, want sw-a, sw-b, sw-c and sw-d", before)
+		if len(before) != 6 {
+			t.Fatalf("elements before = %v, want sw-a, sw-b, sw-c, sw-d, sw-p and sw-q", before)
 		}
 		// Open watches can hold up its shutdown past the stop timeout, which then
 		// kills it.

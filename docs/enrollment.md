@@ -19,10 +19,12 @@ its own.
 
 ## Before you start
 
-- The element has a `NetworkElement` with its serial recorded in
-  `spec.serial`, and its `Ready` condition is true. The import refuses an
-  element that reports another serial, so a different device at the same
-  address is never imported.
+- The element has a `NetworkElement` whose `Ready` condition is true, with
+  its serial recorded in `spec.serial`. The import refuses an element that
+  reports another serial, so a different device at the same address is never
+  imported. It also refuses an element with no `spec.serial`, unless you pass
+  the serial it must report with `--serial`. The
+  [README](../README.md#element-identity) has the rules.
 - Its `Platform` is ready, and names the paths comet owns on the element in
   `spec.ownedPaths`.
 - Your workstation has a [config file](../README.md#config-file) that names

@@ -1075,12 +1075,15 @@ func TestApplyRestart(t *testing.T) {
 		}
 		stop()
 
-		// The next epoch replaces the BGP config, and the session does not
-		// come back on the element.
+		// The next epoch replaces the BGP config, and the session goes down
+		// after the replace. A peer established in an earlier epoch gets no
+		// grace in this one.
 		env.start(t)
 		next := f.applyRevision(t, 9000, bgpIntent("192.0.2.1")...)
 		rendered = f.stage(t, next)
 		epoch = f.releaseWith(t, "earlier-epoch-2", next, rendered, healthSettings)
+		env.waitWindow(t, f, epoch)
+		f.setLeaf(t, peerState("192.0.2.1"), "ACTIVE")
 		f.waitHealthCheckFailed(t, epoch, "required peer 192.0.2.1 is not Established")
 		wantSets(t, f, 2)
 	})

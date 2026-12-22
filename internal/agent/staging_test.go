@@ -681,8 +681,6 @@ func testStageSecretChangesBack(t *testing.T, f *stagingFixture) {
 	}
 }
 
-// A provider that emits a never-owned path is refused, whatever else it
-// renders.
 // rendersNeverOwned is a compile that replaces the management port mgmt0, a
 // never-owned path of the platform.
 func rendersNeverOwned(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
@@ -694,6 +692,8 @@ func rendersNeverOwned(context.Context, *providerv1alpha1.CompileRequest) (*prov
 	}}, nil
 }
 
+// A provider that emits a never-owned path is refused, whatever else it
+// renders.
 func testStageNeverOwned(t *testing.T, f *stagingFixture) {
 	f.env.provider.onCompile(rendersNeverOwned)
 	name := f.revision(t, eth1Intent(1500))

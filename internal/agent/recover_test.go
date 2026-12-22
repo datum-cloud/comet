@@ -867,7 +867,10 @@ func TestRecoverCommitConfirmed(t *testing.T) {
 	})
 	// An epoch whose Set failed is recovered the same way: its commit, if the
 	// element holds one, is cancelled before anything else is sent, and a
-	// read then finds the element on the target.
+	// read then finds the element on the target. The agent cannot tell
+	// whether a failed Set left a commit pending, so it sends the cancel
+	// after a refused or timed-out Set too, and the element answers that it
+	// holds no such commit.
 	for _, fault := range setFaults {
 		t.Run(fault.name, func(t *testing.T) {
 			f := recoverElement(t, env, fault.name)

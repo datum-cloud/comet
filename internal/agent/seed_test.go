@@ -1,0 +1,170 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package agent
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+)
+
+// seededPeer is Established on the element before the first Set, and
+// removedPeer before a Set that removes it from the config.
+const (
+	seededPeer  = "192.0.2.1"
+	removedPeer = "192.0.2.2"
+)
+
+// releaseHeld releases the revision under a new Release, waits until its Set
+// has arrived and is held, runs during, then lets the element apply the Set.
+// The agent has read the Established peers by then, since it reads them
+// before the Set.
+func releaseHeld(t *testing.T, f *stagingFixture, name, revision, rendered string, settings cometv1alpha1.ActivationSettings, during func()) int64 {
+	t.Helper()
+	sets := len(f.target.SetRequests())
+	release := f.target.HoldNextSet()
+	defer release()
+	epoch := f.releaseWith(t, name, revision, rendered, settings)
+	until(t, "the Set arrives", func() bool { return len(f.target.SetRequests()) == sets+1 })
+	during()
+
+	return epoch
+}
+
+// TestApplySeed applies epochs to elements whose peers are Established before
+// the Set, on one fake clock.
+func TestApplySeed(t *testing.T) {
+	env := newApplyEnv(t)
+	env.start(t)
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *applyEnv, *stagingFixture)
+	}{
+		{"set-breaks-a-seeded-peer", testSeedBroken},
+		{"revision-removes-a-peer", testSeedRemoved},
+		{"health-never-syncs", testSeedNeverSyncs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run(t, env, activationElement(t, env.stagingEnv, "seed-"+tc.name))
+		})
+	}
+}
+
+// testSeedBroken breaks, with the first managed epoch's Set, a peer that was
+// Established before it. The peer is required although the window never sees
+// it Established, so the epoch fails its health check.
+func testSeedBroken(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, seededPeer)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	epoch := releaseHeld(t, f, f.key.Name, revision, rendered, healthSettings, func() {
+		f.target.ReportState(peerState(seededPeer), "ACTIVE")
+	})
+
+	f.waitHealthCheckFailed(t, epoch, "required peer "+seededPeer+" is not Established")
+	if c := f.journal(t).Spec.Committed; c != nil {
+		t.Errorf("committed = %+v, want nothing committed", c)
+	}
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: seededPeer}) {
+		t.Errorf("established peers = %v, want the seeded peer", peers)
+	}
+	wantSets(t, f, 1)
+}
+
+// testSeedRemoved commits an epoch with two peers Established, then one whose
+// revision removes the second. That peer was Established before the Set and is
+// in the journal, but the revision has no session to it: it is not required,
+// and leaves the journal.
+func testSeedRemoved(t *testing.T, env *applyEnv, f *stagingFixture) {
+	settings := healthSettings
+	settings.RequiredPeers = []string{seededPeer, removedPeer}
+	revision, rendered := managedWith(t, f, 1500, seededPeer, removedPeer)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	f.target.ReportState(peerState(removedPeer), "ESTABLISHED")
+	first := f.releaseWith(t, f.key.Name+"-1", revision, rendered, settings)
+	env.waitWindow(t, f, first)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, first, cometv1alpha1.ActivationStageCommitted)
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 2 {
+		t.Fatalf("established peers = %v, want both", peers)
+	}
+
+	next := f.applyRevision(t, 9000, bgpIntent(seededPeer)...)
+	rendered = f.stage(t, next)
+	second := releaseHeld(t, f, f.key.Name+"-2", next, rendered, settings, func() {
+		// The Set removes the neighbor, and its state with it.
+		f.target.ReportState(peerState(removedPeer), "")
+	})
+	env.waitWindow(t, f, second)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, second, cometv1alpha1.ActivationStageCommitted)
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: seededPeer}) {
+		t.Errorf("established peers = %v, want only %s", peers, seededPeer)
+	}
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	wantNotUnhealthy(t, f)
+	wantSets(t, f, 2)
+}
+
+// testSeedNeverSyncs stalls the health subscription the agent opens before the
+// Set. Once the apply timeout has passed, the epoch fails without its Set.
+func testSeedNeverSyncs(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, seededPeer)
+	f.target.StallSubscriptions()
+	defer f.target.ReleaseSubscriptions()
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, healthSettings)
+
+	var entry *cometv1alpha1.JournalEpoch
+	until(t, "the epoch fails before its Set", func() bool {
+		env.clock.Step(time.Duration(healthSettings.ApplyTimeoutSeconds) * time.Second)
+		entry = journalEpoch(f.journal(t), epoch)
+
+		return entry != nil && entry.Stage == cometv1alpha1.ActivationStageApplyFailed
+	})
+	for _, want := range []string{"the subscription to its health table did not sync within the apply timeout of 30s", "the element does not hold the epoch"} {
+		if !strings.Contains(entry.Detail, want) {
+			t.Errorf("detail = %q, want %q", entry.Detail, want)
+		}
+	}
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch)
+	f.target.ReleaseSubscriptions()
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
+	wantSets(t, f, 0)
+}
+
+// TestApplySeedRestart commits an epoch whose peer was Established before the
+// Set, then drops the peer. It is required after the commit, before and after
+// an agent restart.
+func TestApplySeedRestart(t *testing.T) {
+	env := newApplyEnv(t)
+	stop := env.start(t)
+	f := activationElement(t, env.stagingEnv, "seed-restart")
+	revision, rendered := managedWith(t, f, 1500, seededPeer)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: seededPeer}) {
+		t.Fatalf("established peers = %v, want the seeded peer", peers)
+	}
+
+	f.target.ReportState(peerState(seededPeer), "ACTIVE")
+	waitUnhealthy(t, f, "required peer "+seededPeer+" is not Established")
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	stop()
+
+	// The peer drops while no agent runs.
+	f.target.ReportState(peerState(seededPeer), "ACTIVE")
+	env.start(t)
+	waitUnhealthy(t, f, "required peer "+seededPeer+" is not Established")
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	wantSets(t, f, 1)
+}

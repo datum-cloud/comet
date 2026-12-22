@@ -98,8 +98,9 @@ type healthWatch struct {
 // It holds no timer. The caller decides how long health must hold, so the
 // same judge serves the stabilization window and the watch after a commit.
 //
-// A peer of the config is required only once it has been Established: before
-// this activation, as the journal's establishedPeers records, or during it.
+// A peer of the config is required only once it has been Established: in an
+// earlier activation, as the journal's establishedPeers records, just before
+// this activation's Set, as the applier seeds it, or during the window.
 // The health table keys peers by address, so the sessions of one link-local
 // address on several interfaces share one state.
 type healthJudge struct {
@@ -263,6 +264,19 @@ func (j *healthJudge) paths() []*gpb.Path {
 	paths := make([]*gpb.Path, 0, len(j.watches))
 	for _, w := range j.watches {
 		paths = append(paths, w.path)
+	}
+
+	return paths
+}
+
+// peerPaths are the leaves of the peer rules: what says whether each peer is
+// Established.
+func (j *healthJudge) peerPaths() []*gpb.Path {
+	var paths []*gpb.Path
+	for _, w := range j.watches {
+		if w.address != "" {
+			paths = append(paths, w.path)
+		}
 	}
 
 	return paths

@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -26,9 +27,7 @@ const (
 	// Not paused, which the controller sets on a deployment itself.
 	rebindSpec  = `"spec":{"rebind":{"fromDeploymentUID":"uid-4","approvedBy":"operator","approvedAt":"2026-01-01T00:00:00Z"}}`
 	rebindPatch = `{` + rebindSpec + `}`
-	// syncStatusPatch changes only what the Fleet sync owns.
-	syncStatusPatch = `{"status":{"inventorySyncedTime":"2026-01-01T00:00:00Z","conditions":[{"type":"InventorySynced","status":"True","reason":"Synced","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`
-	statusPatch     = `{"status":{"conditions":[{"type":"Test","status":"True","reason":"Test","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`
+	statusPatch = `{"status":{"conditions":[{"type":"Test","status":"True","reason":"Test","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`
 )
 
 func mergePatch(patch string) client.Patch {
@@ -257,11 +256,12 @@ func testWriters(t *testing.T, env *controllerEnv) {
 
 				for _, name := range names {
 					if writesStatus(name) {
-						patch := statusPatch
 						if name == fleetSync {
-							patch = syncStatusPatch
+							wantAllowed(t, "status by "+name, writeSyncStatus(t, env.clients[name], live, "2026-01-01T00:00:00Z"))
+
+							continue
 						}
-						wantAllowed(t, "status by "+name, env.clients[name].Status().Patch(t.Context(), live.DeepCopy(), mergePatch(patch)))
+						wantAllowed(t, "status by "+name, env.clients[name].Status().Patch(t.Context(), live.DeepCopy(), mergePatch(statusPatch)))
 					}
 				}
 				wantAllowed(t, "update by "+owner, env.clients[owner].Patch(t.Context(), live.DeepCopy(), mergePatch(specPatch)))
@@ -316,6 +316,39 @@ func testSpecAndStatus(t *testing.T, env *controllerEnv) {
 			}
 		})
 	}
+}
+
+// writeSyncStatus sets the InventorySynced condition and inventorySyncedTime as
+// the Fleet sync does, keeping every other condition. A merge patch replaces
+// the whole conditions list, so the sync reads and updates instead.
+func writeSyncStatus(t *testing.T, c client.Client, obj *unstructured.Unstructured, at string) error {
+	t.Helper()
+
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(obj.GroupVersionKind())
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), u); err != nil {
+			return err
+		}
+		conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+		conditions = slices.DeleteFunc(conditions, func(c any) bool {
+			m, ok := c.(map[string]any)
+
+			return ok && m["type"] == cometv1alpha1.NetworkElementInventorySynced
+		})
+		conditions = append(conditions, map[string]any{
+			"type": cometv1alpha1.NetworkElementInventorySynced, "status": "True", "reason": "Synced",
+			"message": "", "lastTransitionTime": at,
+		})
+		if err := unstructured.SetNestedSlice(u.Object, conditions, "status", "conditions"); err != nil {
+			return err
+		}
+		if err := unstructured.SetNestedField(u.Object, at, "status", "inventorySyncedTime"); err != nil {
+			return err
+		}
+
+		return c.Status().Update(t.Context(), u)
+	})
 }
 
 // testSyncLimits writes as the Fleet sync's identity, which may set only its
@@ -398,13 +431,16 @@ func testSyncLimits(t *testing.T, env *controllerEnv) {
 	if after := stored(); !reflect.DeepEqual(before, after) {
 		t.Errorf("the refused writes changed the element from %v to %v", before, after)
 	}
-	got := live.DeepCopy()
-	wantAllowed(t, "status write of the sync's fields", sync.Status().Patch(t.Context(), got, mergePatch(syncStatusPatch)))
+	wantAllowed(t, "status write of the sync's fields", writeSyncStatus(t, sync, live, "2026-01-01T00:00:00Z"))
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(live.GroupVersionKind())
+	if err := env.Client.Get(t.Context(), client.ObjectKeyFromObject(live), got); err != nil {
+		t.Fatal(err)
+	}
 	if _, set, _ := unstructured.NestedString(got.Object, "status", "inventorySyncedTime"); !set {
 		t.Error("the sync's status write is not stored")
 	}
-	wantAllowed(t, "a second status write of the sync's fields", sync.Status().Patch(t.Context(), got.DeepCopy(),
-		mergePatch(strings.Replace(syncStatusPatch, "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", 1))))
+	wantAllowed(t, "a second status write of the sync's fields", writeSyncStatus(t, sync, live, "2026-01-02T00:00:00Z"))
 }
 
 // testReleaseDelete deletes a started release, which stays Started because the

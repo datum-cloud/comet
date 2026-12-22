@@ -425,13 +425,16 @@ func testNoElement(t *testing.T, f *fixture) {
 	if d := f.waitAccepted(t, e, cometv1alpha1.EnrollmentReasonElementNotFound); d != nil {
 		t.Fatalf("deployment = %+v, want none", d)
 	}
+	f.waitEnrollmentReady(t, e, metav1.ConditionFalse, cometv1alpha1.EnrollmentReasonElementNotFound)
 
 	element := f.ready(t, unchanged)
 	before := f.waitDeployment(t, "a candidate", func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) != "" })
+	f.waitEnrollmentReady(t, e, metav1.ConditionTrue, cometv1alpha1.EnrollmentReasonReady)
 	if err := f.Delete(t.Context(), element); err != nil {
 		t.Fatal(err)
 	}
 	onlyPaused(t, before, f.waitAccepted(t, e, cometv1alpha1.EnrollmentReasonElementNotFound))
+	f.waitEnrollmentReady(t, e, metav1.ConditionFalse, cometv1alpha1.EnrollmentReasonElementNotFound)
 }
 
 func testElementRecreated(t *testing.T, f *fixture) {
@@ -607,7 +610,7 @@ func testEnrollmentForeignCondition(t *testing.T, f *fixture) {
 	}
 	before := got.DeepCopy()
 	meta.SetStatusCondition(&got.Status.Conditions, metav1.Condition{
-		Type: cometv1alpha1.EnrollmentConditionReady, Status: metav1.ConditionFalse, Reason: cometv1alpha1.EnrollmentReasonPolicyConflict,
+		Type: "Reviewed", Status: metav1.ConditionFalse, Reason: "NotReviewed",
 	})
 	if err := f.clients[cometController].Status().Patch(t.Context(), &got, client.MergeFrom(before)); err != nil {
 		t.Fatal(err)
@@ -616,7 +619,7 @@ func testEnrollmentForeignCondition(t *testing.T, f *fixture) {
 	if err := f.Get(t.Context(), client.ObjectKeyFromObject(e), &got); err != nil {
 		t.Fatal(err)
 	}
-	if meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.EnrollmentConditionReady) == nil {
-		t.Error("the Ready condition is gone")
+	if meta.FindStatusCondition(got.Status.Conditions, "Reviewed") == nil {
+		t.Error("the Reviewed condition is gone")
 	}
 }

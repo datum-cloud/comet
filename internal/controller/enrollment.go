@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -50,7 +51,72 @@ func (r *enrollmentReconciler) setup(mgr ctrl.Manager) error {
 		Watches(&cometv1alpha1.ReleaseAuthorization{}, handler.EnqueueRequestsFromMapFunc(releaseElements), builder.WithPredicates(changed(releaseProgress))).
 		// A revision's spec never changes.
 		WatchesMetadata(&cometv1alpha1.ConfigRevision{}, handler.EnqueueRequestsFromMapFunc(revisionElements), builder.WithPredicates(recreated)).
+		// Every enrollment in a failure domain must name one rollout policy.
+		// An element can leave a domain as well as join one, so a change
+		// looks at the whole namespace.
+		Watches(&cometv1alpha1.Enrollment{}, handler.EnqueueRequestsFromMapFunc(r.namespaceEnrollments),
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, recreated))).
+		Watches(&cometv1alpha1.NetworkElement{}, handler.EnqueueRequestsFromMapFunc(r.namespaceEnrollments), builder.WithPredicates(changed(failureDomain))).
 		Complete(r)
+}
+
+func (r *enrollmentReconciler) namespaceEnrollments(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list cometv1alpha1.EnrollmentList
+	if err := r.client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "list enrollments")
+
+		return nil
+	}
+	requests := make([]reconcile.Request, len(list.Items))
+	for i := range list.Items {
+		requests[i] = reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])}
+	}
+
+	return requests
+}
+
+// ready returns the enrollment's Ready condition: False with ElementNotFound if
+// the element does not exist or is being deleted, and False with
+// PolicyConflict if the enrolled elements of its failure domain name different
+// rollout policies.
+func (r *enrollmentReconciler) ready(ctx context.Context, enrollment *cometv1alpha1.Enrollment) (metav1.Condition, error) {
+	agreed := metav1.Condition{Status: metav1.ConditionTrue, Reason: cometv1alpha1.EnrollmentReasonReady, Message: "the element can take part in a rollout"}
+	element, err := find[cometv1alpha1.NetworkElement](ctx, r.client, client.ObjectKeyFromObject(enrollment))
+	if err != nil {
+		return metav1.Condition{}, err
+	}
+	if element == nil || !element.DeletionTimestamp.IsZero() {
+		return notAccepted(cometv1alpha1.EnrollmentReasonElementNotFound,
+			fmt.Sprintf("network element %s does not exist or is being deleted, so it cannot take part in a rollout", enrollment.Name)), nil
+	}
+	domain := failureDomain(element)
+	if domain == "" {
+		return agreed, nil
+	}
+	var elements cometv1alpha1.NetworkElementList
+	if err := r.client.List(ctx, &elements, client.InNamespace(enrollment.Namespace)); err != nil {
+		return metav1.Condition{}, fmt.Errorf("list network elements: %w", err)
+	}
+	var enrollments cometv1alpha1.EnrollmentList
+	if err := r.client.List(ctx, &enrollments, client.InNamespace(enrollment.Namespace)); err != nil {
+		return metav1.Condition{}, fmt.Errorf("list enrollments: %w", err)
+	}
+	inDomain := map[string]bool{}
+	for i := range elements.Items {
+		inDomain[elements.Items[i].Name] = failureDomain(&elements.Items[i]) == domain
+	}
+	var peers []*cometv1alpha1.Enrollment
+	for i := range enrollments.Items {
+		if e := &enrollments.Items[i]; inDomain[e.Name] {
+			peers = append(peers, e)
+		}
+	}
+	if policies := policyConflict(peers); policies != "" {
+		return notAccepted(cometv1alpha1.EnrollmentReasonPolicyConflict, fmt.Sprintf(
+			"the enrolled elements of failure domain %s name rollout policies %s; give them all one policy, and the rollout manager starts the domain", domain, policies)), nil
+	}
+
+	return agreed, nil
 }
 
 // Reconcile brings one element's deployment in step with its enrollment.
@@ -87,6 +153,13 @@ func (r *enrollmentReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	accepted.Type = cometv1alpha1.EnrollmentConditionAccepted
 	accepted.ObservedGeneration = enrollment.Generation
 	meta.SetStatusCondition(&status.Conditions, accepted)
+	ready, err := r.ready(ctx, enrollment)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	ready.Type = cometv1alpha1.EnrollmentConditionReady
+	ready.ObservedGeneration = enrollment.Generation
+	meta.SetStatusCondition(&status.Conditions, ready)
 	if equality.Semantic.DeepEqual(before.Status, enrollment.Status) {
 		return reconcile.Result{}, nil
 	}

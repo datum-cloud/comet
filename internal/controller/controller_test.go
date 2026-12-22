@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,12 @@ type controllerEnv struct {
 
 	// cached reads through the controller's cache.
 	cached client.Client
+
+	// stop stops the controller.
+	stop func()
+
+	// t is the test that started the API server, which outlives a restart.
+	t *testing.T
 }
 
 // startController runs comet-controller's reconcilers and webhooks, as Setup
@@ -37,11 +44,26 @@ type controllerEnv struct {
 func startController(t *testing.T) *controllerEnv {
 	t.Helper()
 	env := testenv.Start(t, testenv.WithWebhooks())
-	ids := newIdentities(t, env)
-	mgr, err := ctrl.NewManager(ids.configs[cometController], ctrl.Options{
-		Scheme:        env.Scheme,
+	c := &controllerEnv{Env: env, identities: newIdentities(t, env), t: t}
+	c.run(t)
+
+	return c
+}
+
+// restart stops the controller and starts a new one against the same API
+// server, as a new leader takes over. It forgets everything it held in memory.
+func (c *controllerEnv) restart(t *testing.T) {
+	t.Helper()
+	c.stop()
+	c.run(t)
+}
+
+func (c *controllerEnv) run(t *testing.T) {
+	t.Helper()
+	mgr, err := ctrl.NewManager(c.configs[cometController], ctrl.Options{
+		Scheme:        c.Scheme,
 		Metrics:       metricsserver.Options{BindAddress: "0"},
-		WebhookServer: env.WebhookServer(),
+		WebhookServer: c.WebhookServer(),
 		// Controller names are unique per process, and more than one test
 		// runs them.
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
@@ -57,17 +79,21 @@ func startController(t *testing.T) *controllerEnv {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
-	// Runs before the cleanup that stops the API server.
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("manager: %v", err)
-		}
-	})
+	var once sync.Once
+	c.stop = func() {
+		once.Do(func() {
+			cancel()
+			if err := <-done; err != nil {
+				c.t.Errorf("manager: %v", err)
+			}
+		})
+	}
+	// Runs before the cleanup that stops the API server, also after a restart
+	// in a subtest.
+	c.t.Cleanup(c.stop)
 	started := mgr.GetWebhookServer().StartedChecker()
 	eventually(t, func() error { return started(nil) })
-
-	return &controllerEnv{Env: env, identities: ids, cached: mgr.GetClient()}
+	c.cached = mgr.GetClient()
 }
 
 // fixture writes one case's objects as the deployment repo.

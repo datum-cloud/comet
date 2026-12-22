@@ -396,6 +396,26 @@ spec:
                   description: DomainStatus is one failure domain's progress in a
                     release.
                   properties:
+                    failedMember:
+                      description: |-
+                        FailedMember is the member whose failure, or loss of health after it
+                        committed, stopped the domain, or the target in no domain whose failure
+                        did. Once it is set, the domain promotes nothing new and returns the
+                        members that committed; a domain of one that another target stopped
+                        keeps what its member committed.
+                      maxLength: 253
+                      type: string
+                    members:
+                      description: |-
+                        Members are the domain's Active NetworkElements, enrolled or not, as
+                        the controller first saw them. A domain whose members have
+                        changed since does not start.
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 32
+                      type: array
+                      x-kubernetes-list-type: set
                     name:
                       description: Name is the failure domain.
                       maxLength: 63
@@ -404,7 +424,8 @@ spec:
                     phase:
                       description: |-
                         Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
-                        is Complete only when every member has committed the new revision.
+                        is Complete only when every member has committed the new revision, or,
+                        in a domain of one, was left to an emergency withdrawal.
                       enum:
                       - Pending
                       - InProgress
@@ -449,7 +470,9 @@ spec:
                 description: |-
                   StartEpochs records each target deployment's activation epoch when
                   the release started. A Release that restores prefixes does not lift
-                  one that a deployment revoked at a later epoch. It is written with
+                  one that a deployment revoked at a later epoch, and an
+                  EmergencyWithdrawal leaves a target that a Release promoted at a later
+                  epoch to a new withdrawal. It is written with
                   the Started phase and never changes.
                 items:
                   description: |-

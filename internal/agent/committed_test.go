@@ -423,6 +423,32 @@ func TestCommittedHoldDownRestart(t *testing.T) {
 	wantSets(t, f, 1)
 }
 
+// TestCommittedHoldDownSetting checks the applier's hold-down setting: zero
+// is the default, a positive value is kept, and a negative one is refused.
+func TestCommittedHoldDownSetting(t *testing.T) {
+	for _, tc := range []struct {
+		set, want time.Duration
+		refused   bool
+	}{
+		{set: 0, want: defaultHoldDown},
+		{set: 5 * time.Second, want: 5 * time.Second},
+		{set: -time.Second, refused: true},
+	} {
+		c, err := newCommittedWatches(applyConfig{holdDown: tc.set})
+		switch {
+		case tc.refused && err == nil:
+			t.Errorf("hold-down %s: no error, want it refused", tc.set)
+		case !tc.refused && err != nil:
+			t.Errorf("hold-down %s: %v", tc.set, err)
+		case !tc.refused && c.holdDown != tc.want:
+			t.Errorf("hold-down %s: got %s, want %s", tc.set, c.holdDown, tc.want)
+		}
+	}
+	if defaultHoldDown != 30*time.Second {
+		t.Errorf("default hold-down = %s, want the documented 30s", defaultHoldDown)
+	}
+}
+
 func TestCommittedEpoch(t *testing.T) {
 	const uid, other = "uid-a", "uid-b"
 	journal := func(bound, committedUID string, epoch int64, stage cometv1alpha1.ActivationStage) *cometv1alpha1.ActivationJournal {

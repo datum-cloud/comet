@@ -56,7 +56,8 @@ type applyConfig struct {
 	// fake one.
 	clock clock.Clock
 	// holdDown is how long the health of a committed epoch must fail without
-	// a break before Ready reports Unhealthy. Zero means defaultHoldDown.
+	// a break before Ready reports Unhealthy. Zero means defaultHoldDown, and
+	// setup refuses a value below zero.
 	holdDown time.Duration
 	// holding runs when the hold-down of a committed epoch starts. Tests
 	// step the fake clock after it.

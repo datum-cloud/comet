@@ -102,17 +102,21 @@ type committedSpec struct {
 }
 
 // newCommittedWatches builds the watches with the clock, the hold-down and
-// the test hooks of the agent's applier.
-func newCommittedWatches(config applyConfig) *committedWatches {
+// the test hooks of the agent's applier. A hold-down of zero is the default,
+// and one below zero is refused.
+func newCommittedWatches(config applyConfig) (*committedWatches, error) {
 	holdDown := config.holdDown
-	if holdDown <= 0 {
+	switch {
+	case holdDown < 0:
+		return nil, fmt.Errorf("the hold-down of a committed epoch's health is %s: it must be zero, for the default of %s, or more", holdDown, defaultHoldDown)
+	case holdDown == 0:
 		holdDown = defaultHoldDown
 	}
 
 	return &committedWatches{
 		clock: config.clock, holdDown: holdDown, observed: config.observed, holding: config.holding,
 		watches: map[types.NamespacedName]*committedWatch{},
-	}
+	}, nil
 }
 
 // Start waits for ctx to end, then ends every watch.

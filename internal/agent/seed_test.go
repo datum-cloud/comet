@@ -10,11 +10,33 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
+
+// waitApplyFailedEvent waits until the agent has recorded a Warning
+// ApplyFailed event on the deployment whose note holds text.
+func waitApplyFailedEvent(t *testing.T, f *stagingFixture, text string) {
+	t.Helper()
+	until(t, "a Warning ApplyFailed event holding "+text, func() bool {
+		var list eventsv1.EventList
+		if err := f.env.Client.List(t.Context(), &list, client.InNamespace(f.key.Namespace)); err != nil {
+			return false
+		}
+		for _, e := range list.Items {
+			if e.Regarding.Name == f.key.Name && e.Reason == eventApplyFailed && e.Type == corev1.EventTypeWarning && strings.Contains(e.Note, text) {
+				return true
+			}
+		}
+
+		return false
+	})
+}
 
 // seededPeer is Established on the element before the first Set, and
 // removedPeer before a Set that removes it from the config.
@@ -167,6 +189,7 @@ func testSeedSessionEnds(t *testing.T, env *applyEnv, f *stagingFixture) {
 			t.Errorf("detail = %q, want %q", entry.Detail, want)
 		}
 	}
+	waitApplyFailedEvent(t, f, "was checked on ended before its Set")
 	until(t, "the element is back on "+newOSVersion, func() bool {
 		o := f.element(t).Status.Observed
 
@@ -243,6 +266,7 @@ func testSeedNeverSyncs(t *testing.T, env *applyEnv, f *stagingFixture) {
 			t.Errorf("Programmed message = %q, want %q", message, want)
 		}
 	}
+	waitApplyFailedEvent(t, f, wants[0])
 	f.target.ReleaseSubscriptions()
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
 	wantSets(t, f, 0)
@@ -473,4 +497,24 @@ func sessionEndsBeforeSet(t *testing.T, _ *applyEnv, f *stagingFixture, promote 
 	f.target.ReleaseSubscriptions()
 
 	return epoch
+}
+
+// TestTooManyPeersReported records an epoch with too many peers before its
+// Set as ApplyFailed, the way run does, and wants the Warning event and the
+// count every ApplyFailed gets. An envtest cannot reach the cap: activation
+// requires 128 peers at most.
+func TestTooManyPeersReported(t *testing.T) {
+	r := newEpochRig(t)
+	r.accept(t, r.deployment(t, 1, "release-1"))
+	why := tooManyPeers(maxEstablishedPeers+1, "leaf1", 1)
+	r.write(t, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+		return applyFailed(j, 1, notSent(why, 1), now)
+	})
+	wantEvents(t, r.events(),
+		"Normal EpochAccepted authorization release-1, epoch 1: ",
+		"Warning ApplyFailed authorization release-1, epoch 1: "+why+", so the agent sent nothing to the element",
+	)
+	if got := r.count(stepApply, outcomeApplyFailed); got != 1 {
+		t.Errorf("apply step counted %v ApplyFailed, want 1", got)
+	}
 }

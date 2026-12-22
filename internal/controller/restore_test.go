@@ -202,6 +202,9 @@ func TestWithdrawnSince(t *testing.T) {
 		"started after, failed": {func(_, w *cometv1alpha1.ReleaseAuthorization) {
 			w.Status.Phase = cometv1alpha1.ReleasePhaseFailed
 		}, cometv1alpha1.ReleaseReasonPrefixWithdrawnSince},
+		"started in the same second": {func(_, w *cometv1alpha1.ReleaseAuthorization) {
+			w.Status.StartedAt = at(0)
+		}, cometv1alpha1.ReleaseReasonPrefixWithdrawnSince},
 		"started before the release": {func(_, w *cometv1alpha1.ReleaseAuthorization) { w.Status.StartedAt = at(-1) }, ""},
 		"not started":                {func(_, w *cometv1alpha1.ReleaseAuthorization) { w.Status.StartedAt = nil }, ""},
 		"another prefix":             {func(_, w *cometv1alpha1.ReleaseAuthorization) { w.Spec.WithdrawnPrefixes = []string{otherRevoked} }, ""},

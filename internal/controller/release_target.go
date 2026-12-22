@@ -451,7 +451,10 @@ func checkWithdrawnSince(release *cometv1alpha1.ReleaseAuthorization, target *co
 	}
 	for i := range authorizations {
 		other := &authorizations[i]
-		if !withdraws(other) || other.Status.StartedAt == nil || !release.Status.StartedAt.Before(other.Status.StartedAt) {
+		// Start times are kept to the second. A release starts only while no
+		// withdrawal is outstanding, so one that starts in the same second
+		// started after it.
+		if !withdraws(other) || other.Status.StartedAt == nil || other.Status.StartedAt.Before(release.Status.StartedAt) {
 			continue
 		}
 		if !slices.ContainsFunc(other.Spec.Deployments, func(t cometv1alpha1.ReleaseTarget) bool {

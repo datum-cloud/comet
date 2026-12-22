@@ -549,15 +549,17 @@ func testDegradedFlips(t *testing.T, env *applyEnv, f *stagingFixture) {
 	// that read the deployment without it, and so wrote nothing, leaves a
 	// value on the API server that nothing else queues the deployment for.
 	// The agent's watch of its own status puts it right.
-	d := f.deployment(t)
-	meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
-		Type: cometv1alpha1.DeploymentConditionDegraded, Status: metav1.ConditionTrue, ObservedGeneration: d.Generation,
-		Reason: cometv1alpha1.DeploymentReasonCommittedMismatch, Message: "a patch that arrived late",
+	until(t, "the late patch is written", func() bool {
+		// The agent's own writes can win the lock: read again and retry.
+		d := f.deployment(t)
+		meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{
+			Type: cometv1alpha1.DeploymentConditionDegraded, Status: metav1.ConditionTrue, ObservedGeneration: d.Generation,
+			Reason: cometv1alpha1.DeploymentReasonCommittedMismatch, Message: "a patch that arrived late",
+		})
+		d.Status.EffectiveSource = cometv1alpha1.ConfigSourceBaseline
+
+		return f.Status().Update(t.Context(), d) == nil
 	})
-	d.Status.EffectiveSource = cometv1alpha1.ConfigSourceBaseline
-	if err := f.Status().Update(t.Context(), d); err != nil {
-		t.Fatal(err)
-	}
 	f.wantNotDegraded(t)
 	until(t, "the effective source is Managed again", func() bool {
 		return f.deployment(t).Status.EffectiveSource == cometv1alpha1.ConfigSourceManaged

@@ -79,7 +79,7 @@ func newRootCommand(o *globalOptions) *cobra.Command {
 	f.DurationVar(&o.timeout, "timeout", 60*time.Second, "timeout for connecting and for each command")
 	f.IntVarP(&o.workers, "workers", "w", 10, "number of devices to process concurrently")
 	f.StringSliceVarP(&o.limit, "limit", "l", nil,
-		"only run devices whose name matches one of these glob patterns (comma-separated or repeated)")
+		"only run devices whose name or group matches one of these glob patterns (comma-separated or repeated)")
 
 	cmd.AddCommand(newConfigCommand(o), newExecCommand(o))
 
@@ -151,7 +151,6 @@ func (o *globalOptions) targets() ([]driver.Target, error) {
 	username := firstNonEmpty(o.username, os.Getenv("COMET_USERNAME"), os.Getenv("USER"))
 
 	seen := map[string]bool{}
-	targets := make([]driver.Target, 0, len(devs))
 
 	for _, d := range devs {
 		if seen[d.Name] {
@@ -159,7 +158,16 @@ func (o *globalOptions) targets() ([]driver.Target, error) {
 		}
 
 		seen[d.Name] = true
+	}
 
+	devs, err := limitDevices(devs, o.limit)
+	if err != nil {
+		return nil, err
+	}
+
+	targets := make([]driver.Target, 0, len(devs))
+
+	for _, d := range devs {
 		port := d.Port
 		if port == 0 {
 			port = o.port
@@ -177,11 +185,6 @@ func (o *globalOptions) targets() ([]driver.Target, error) {
 			InsecureIgnoreHostKey: o.insecureHost,
 			Timeout:               o.timeout,
 		})
-	}
-
-	targets, err := limitTargets(targets, o.limit)
-	if err != nil {
-		return nil, err
 	}
 
 	return o.resolvePlatforms(targets)
@@ -212,22 +215,23 @@ func (o *globalOptions) resolvePlatforms(targets []driver.Target) ([]driver.Targ
 	return targets, nil
 }
 
-// limitTargets keeps the targets whose name matches any of patterns, using
-// path.Match glob syntax. No patterns keeps every target. A pattern that
-// matches no device is an error, since it usually indicates a typo.
-func limitTargets(targets []driver.Target, patterns []string) ([]driver.Target, error) {
+// limitDevices keeps the devices whose name, or one of whose groups, matches
+// any of patterns, using path.Match glob syntax. No patterns keeps every
+// device. A pattern that matches no name and no group is an error, since it
+// usually indicates a typo.
+func limitDevices(devs []inventory.Device, patterns []string) ([]inventory.Device, error) {
 	if len(patterns) == 0 {
-		return targets, nil
+		return devs, nil
 	}
 
 	matched := make([]bool, len(patterns))
-	kept := make([]driver.Target, 0, len(targets))
+	kept := make([]inventory.Device, 0, len(devs))
 
-	for _, t := range targets {
+	for _, d := range devs {
 		keep := false
 
 		for i, p := range patterns {
-			ok, err := path.Match(p, t.Name)
+			ok, err := matchesDevice(p, d)
 			if err != nil {
 				return nil, fmt.Errorf("invalid --limit pattern %q: %w", p, err)
 			}
@@ -239,7 +243,7 @@ func limitTargets(targets []driver.Target, patterns []string) ([]driver.Target, 
 		}
 
 		if keep {
-			kept = append(kept, t)
+			kept = append(kept, d)
 		}
 	}
 
@@ -250,6 +254,19 @@ func limitTargets(targets []driver.Target, patterns []string) ([]driver.Target, 
 	}
 
 	return kept, nil
+}
+
+// matchesDevice reports whether pattern matches d's name or one of its
+// groups.
+func matchesDevice(pattern string, d inventory.Device) (bool, error) {
+	for _, s := range append([]string{d.Name}, d.Groups...) {
+		ok, err := path.Match(pattern, s)
+		if err != nil || ok {
+			return ok, err
+		}
+	}
+
+	return false, nil
 }
 
 // result is the outcome of running one device's work.

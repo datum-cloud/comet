@@ -278,8 +278,10 @@ func carryState(from, into any, current bool) any {
 	return into
 }
 
-// sameEntry reports whether two list entries have the same top-level leaves,
-// the keys of an OpenConfig list entry. An entry without any is no match.
+// sameEntry reports whether two list entries agree on their top-level
+// leaves, the keys of an OpenConfig list entry: every such leaf of one is in
+// the other with the same value, so a value that carries one more leaf beside
+// the keys still matches. An entry without any is no match.
 func sameEntry(a, b any) bool {
 	leaves := func(v any) map[string]any {
 		m, ok := v.(map[string]any)
@@ -297,7 +299,10 @@ func sameEntry(a, b any) bool {
 		return out
 	}
 	la, lb := leaves(a), leaves(b)
-	if len(la) == 0 || len(la) != len(lb) {
+	if len(la) > len(lb) {
+		la, lb = lb, la
+	}
+	if len(la) == 0 {
 		return false
 	}
 	for k, v := range la {

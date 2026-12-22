@@ -52,6 +52,19 @@ func TestReplaceKeepsState(t *testing.T) {
 	}
 }
 
+// A list entry that carries a leaf beside its keys still matches the entry it
+// replaces, and keeps its state.
+func TestReplaceMatchesEntryWithMoreLeaves(t *testing.T) {
+	f := start(t, Config{InitialConfig: []byte(stateConfig)})
+	if _, err := f.client.Set(ctx(t), replace("/interfaces/interface[name=eth1]/subinterfaces",
+		`{"subinterface": [{"index": 0, "description": "extra", "config": {"index": 0}}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := getString(t, f, "/interfaces/interface[name=eth1]/subinterfaces/subinterface[index=0]/state/oper-status"); got != "UP" {
+		t.Errorf("subinterface oper-status = %q, want UP", got)
+	}
+}
+
 // A replace that brings state of its own, as an out-of-band change may, sets
 // it.
 func TestReplaceSetsStateItBrings(t *testing.T) {

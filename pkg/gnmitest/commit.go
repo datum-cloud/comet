@@ -124,7 +124,8 @@ func (t *Target) lapse(gen uint64) {
 }
 
 // restoreLocked returns the tree's config to what it was before the pending
-// commit. Operational state is not config: it stays as it is now.
+// commit. Operational state is not config: it stays as it is now, except
+// under a node the commit removed, which comes back with its earlier state.
 func (t *Target) restoreLocked() {
 	previous := carryState(t.tree, deepCopy(t.pending.previous), true).(map[string]any)
 	t.pending = nil

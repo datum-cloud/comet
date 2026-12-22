@@ -36,7 +36,7 @@ func meshFabric(h *harness) {
 	h.t.Helper()
 	h.router("m1", member1, "", fabricLabels)
 	h.router("m2", member2, "", fabricLabels)
-	h.element("tor-1", tor, "", fabricLabels)
+	h.element(tor, "", fabricLabels)
 }
 
 func meshTopology(h *harness, settings galacticv1alpha1.FabricSessionSettings, update galacticv1alpha1.FabricUpdateSource) {
@@ -95,8 +95,8 @@ func TestMesh(t *testing.T) {
 		if n.Namespace != installNS || n.Labels[cometv1alpha1.ManagedByLabel] != cometv1alpha1.ManagedByCometGalactic {
 			t.Errorf("neighbor %s is in %q with labels %v, want %q labeled managed by comet-galactic", n.Name, n.Namespace, n.Labels, installNS)
 		}
-		if n.Name != neighborName("tor-1", address) {
-			t.Errorf("neighbor toward %s is named %s, want %s", address, n.Name, neighborName("tor-1", address))
+		if n.Name != neighborName(address) {
+			t.Errorf("neighbor toward %s is named %s, want %s", address, n.Name, neighborName(address))
 		}
 		want := cometv1alpha1.BGPNeighborSpec{
 			NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "tor-1"},
@@ -157,7 +157,7 @@ func TestReflection(t *testing.T) {
 		h := start(t)
 		h.router("m1", member1, "", map[string]string{"role": "reflector"})
 		h.router("m2", member2, "", map[string]string{"role": "reflector"})
-		h.element("tor-1", tor, "", map[string]string{"role": "client"})
+		h.element(tor, "", map[string]string{"role": "client"})
 		h.topology(reflection(nil))
 
 		for address, n := range h.waitNeighbors(member1, member2) {
@@ -174,7 +174,7 @@ func TestReflection(t *testing.T) {
 		h := start(t)
 		h.router("m1", member1, "", map[string]string{"role": "client"})
 		h.router("m2", member2, "", map[string]string{"role": "client"})
-		h.element("tor-1", tor, "", map[string]string{"role": "reflector"})
+		h.element(tor, "", map[string]string{"role": "reflector"})
 		h.topology(reflection(nil))
 
 		for address, n := range h.waitNeighbors(member1, member2) {
@@ -193,7 +193,7 @@ func TestReflection(t *testing.T) {
 	t.Run("reflector with a profile", func(t *testing.T) {
 		h := start(t)
 		h.router("m1", member1, "2001:db8::1", map[string]string{"role": "client"})
-		h.element("tor-1", tor, "2001:db8::10", map[string]string{"role": "reflector"})
+		h.element(tor, "2001:db8::10", map[string]string{"role": "reflector"})
 		h.create(&galacticv1alpha1.BGPPeerProfile{
 			ObjectMeta: metav1.ObjectMeta{Name: "fabric", Namespace: fabricNS},
 			Spec: galacticv1alpha1.BGPPeerProfileSpec{AddressFamilies: []galacticv1alpha1.BGPPeerFamilySettings{
@@ -289,7 +289,7 @@ func TestNoSession(t *testing.T) {
 	h := start(t)
 	h.router("m1", member1, "", fabricLabels)
 	h.router("m2", member2, "", fabricLabels)
-	h.element("tor-1", tor, "", fabricLabels)
+	h.element(tor, "", fabricLabels)
 
 	// An element's record that names an interface is not usable: Galactic
 	// generates no session over one. The field cannot be added after
@@ -341,7 +341,7 @@ func TestMissingElement(t *testing.T) {
 	meshFabric(h)
 	meshTopology(h, galacticv1alpha1.FabricSessionSettings{}, "")
 
-	name := neighborName("tor-1", member1)
+	name := neighborName(member1)
 	eventually(t, func() error {
 		var n cometv1alpha1.BGPNeighbor
 		if err := h.c.Get(t.Context(), client.ObjectKey{Namespace: installNS, Name: name}, &n); err != nil {
@@ -430,7 +430,7 @@ func TestMissingPeerProfile(t *testing.T) {
 func TestOwnership(t *testing.T) {
 	h := start(t)
 	meshFabric(h)
-	name := neighborName("tor-1", member1)
+	name := neighborName(member1)
 	foreign := &cometv1alpha1.BGPNeighbor{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: installNS,

@@ -56,6 +56,7 @@ const (
 	transport     = "fabric"
 	memberASN     = 64512
 	elementASN    = 64999
+	elementName   = "tor-1"
 )
 
 // galacticCRDs returns the module directory of the Galactic version in go.mod
@@ -304,13 +305,12 @@ func (h *harness) endpoint(name, endpointCell, router, v4, v6 string, asn int64,
 	return ep
 }
 
-// element creates the endpoint record of a network element, annotated with
-// the element's name. No Galactic topology generates for its cell.
-func (h *harness) element(name, v4, v6 string, labels map[string]string) *galacticv1alpha1.FabricEndpoint {
+// element creates the endpoint record of the network element tor-1, annotated
+// with its name. No Galactic topology generates for its cell.
+func (h *harness) element(v4, v6 string, labels map[string]string) {
 	h.t.Helper()
-
-	return h.endpoint(name+"-ep", elementCell, name+"-router", v4, v6, elementASN, labels,
-		map[string]string{ElementAnnotation: name})
+	h.endpoint(elementName+"-ep", elementCell, elementName+"-router", v4, v6, elementASN, labels,
+		map[string]string{ElementAnnotation: elementName})
 }
 
 // topology creates cell-a's topology, with m1 and m2 as members.
@@ -342,8 +342,8 @@ func ipv4Only() []galacticv1alpha1.FabricSessionFamily {
 
 // neighborName is the name the module gives the element's neighbor toward the
 // address.
-func neighborName(element, address string) string {
-	return objectName(element, addressToken(netip.MustParseAddr(address)))
+func neighborName(address string) string {
+	return objectName(elementName, addressToken(netip.MustParseAddr(address)))
 }
 
 // neighbors lists the BGPNeighbors in the installation namespace by address.
@@ -416,10 +416,9 @@ func (h *harness) events(reason, kind, name string) ([]eventsv1.Event, error) {
 }
 
 // waitEvent waits for an event with the reason about the object, whose note
-// holds every word, and returns it.
-func (h *harness) waitEvent(reason, kind, name string, words ...string) eventsv1.Event {
+// holds every word.
+func (h *harness) waitEvent(reason, kind, name string, words ...string) {
 	h.t.Helper()
-	var found eventsv1.Event
 	eventually(h.t, func() error {
 		list, err := h.events(reason, kind, name)
 		if err != nil {
@@ -431,16 +430,12 @@ func (h *harness) waitEvent(reason, kind, name string, words ...string) eventsv1
 				ok = ok && strings.Contains(e.Note, w)
 			}
 			if ok {
-				found = e
-
 				return nil
 			}
 		}
 
 		return fmt.Errorf("no %s event about %s %s naming %v, have %d with that reason", reason, kind, name, words, len(list))
 	})
-
-	return found
 }
 
 func condition(n *cometv1alpha1.BGPNeighbor, conditionType string) *metav1.Condition {

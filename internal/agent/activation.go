@@ -290,9 +290,11 @@ func (r *activationReconciler) forget(key types.NamespacedName) {
 const maxApplyTimeout = 900 * time.Second
 
 // acceptedDeadline is a time by which an agent that accepted the epoch has
-// either moved it on from Accepted or stopped: its Set's apply timeout, and
-// the lease duration for the API calls around the Set and the time a leader
-// that lost the lease can still act, after the epoch was recorded. The
+// either moved it on from Accepted or stopped: two apply timeouts, and the
+// lease duration for the API calls around the Set and the time a leader that
+// lost the lease can still act, after the epoch was recorded. While the epoch
+// is Accepted the agent reads the peers already Established and then sends
+// the Set, and the apply timeout bounds each (seed and set in apply.go). The
 // deployment holds the epoch's settings while it is at the epoch. Otherwise
 // the longest apply timeout the settings allow is used.
 //
@@ -309,7 +311,7 @@ func acceptedDeadline(entry *cometv1alpha1.JournalEpoch, d *cometv1alpha1.Config
 	}
 
 	// The recorded time keeps whole seconds only.
-	return entry.UpdatedAt.Add(timeout + manager.LeaseDuration + time.Second)
+	return entry.UpdatedAt.Add(2*timeout + manager.LeaseDuration + time.Second)
 }
 
 // requeueAt is what a reconcile returns once it has run: its own result or

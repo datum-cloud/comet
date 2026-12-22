@@ -254,7 +254,20 @@ func TestForeignEpochReport(t *testing.T) {
 	if entry == nil || entry.Stage != cometv1alpha1.ActivationStageAccepted {
 		t.Fatalf("epoch 1 = %+v, want Accepted", entry)
 	}
+	// The other agent may still be reading the peers before its Set, and
+	// then sending it, each within the apply timeout of 30s. At 1.5 apply
+	// timeouts, past one apply timeout and the lease, the epoch is still its.
+	rig.clock.SetTime(entry.UpdatedAt.Add(45*time.Second + 15*time.Second + time.Second))
+	if e := journalEpoch(settle(), 1); e == nil || e.Stage != cometv1alpha1.ActivationStageAccepted {
+		t.Fatalf("epoch 1 = %+v at 1.5 apply timeouts, want Accepted", e)
+	}
+	if got := rig.events(); len(got) != 0 || rig.count(stepApply, outcomeApplyFailed) != 0 {
+		t.Fatalf("at 1.5 apply timeouts, the epoch reported %q", got)
+	}
 	deadline := acceptedDeadline(entry, d, string(d.UID))
+	if want := entry.UpdatedAt.Add(2*30*time.Second + 15*time.Second + time.Second); !deadline.Equal(want) {
+		t.Fatalf("deadline = %s, want two apply timeouts, the lease and a second after %s", deadline, entry.UpdatedAt)
+	}
 	rig.clock.SetTime(deadline.Add(-time.Millisecond))
 	settle()
 	if got := rig.events(); len(got) != 0 || rig.count(stepApply, outcomeApplyFailed) != 0 {

@@ -191,9 +191,10 @@ func TestUnfinished(t *testing.T) {
 	t.Run("accepted by another agent since", func(t *testing.T) {
 		r, clk := newReconciler()
 		failed(t, r, journal("j1", committed), nil, 0)
-		// The apply timeout, the lease duration, and a second for the
-		// recorded time's precision.
-		window := 30*time.Second + 15*time.Second + time.Second
+		// Two apply timeouts, one for the peer read before the Set and one
+		// for the Set, the lease duration, and a second for the recorded
+		// time's precision.
+		window := 2*30*time.Second + 15*time.Second + time.Second
 		failed(t, r, journal("j1", committed, accepted), nil, window)
 		clk.Step(window - time.Millisecond)
 		failed(t, r, journal("j1", committed, accepted), nil, time.Millisecond)
@@ -204,7 +205,7 @@ func TestUnfinished(t *testing.T) {
 		r, _ := newReconciler()
 		failed(t, r, journal("j1"), nil, 0)
 		// The deployment has moved on, so the longest apply timeout counts.
-		failed(t, r, journal("j1", accepted), nil, maxApplyTimeout+16*time.Second)
+		failed(t, r, journal("j1", accepted), nil, 2*maxApplyTimeout+16*time.Second)
 	})
 	t.Run("accepted by this agent", func(t *testing.T) {
 		r, _ := newReconciler()

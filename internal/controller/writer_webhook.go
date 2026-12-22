@@ -174,10 +174,11 @@ func (v *writerValidator) checkSyncSpec(element *unstructured.Unstructured) erro
 }
 
 // checkSyncStatus refuses a status write by the Fleet sync that changes
-// anything but the InventorySynced condition and status.inventorySyncedTime.
+// anything but the InventorySynced condition, status.inventorySyncedTime and
+// status.networkPorts.
 func checkSyncStatus(before, after *unstructured.Unstructured) error {
 	if !reflect.DeepEqual(withoutSyncStatus(before), withoutSyncStatus(after)) {
-		return fmt.Errorf("the fleet-sync writer may change only the %s condition and status.inventorySyncedTime",
+		return fmt.Errorf("the fleet-sync writer may change only the %s condition, status.inventorySyncedTime and status.networkPorts",
 			cometv1alpha1.NetworkElementInventorySynced)
 	}
 
@@ -192,6 +193,7 @@ func withoutSyncStatus(o *unstructured.Unstructured) map[string]any {
 		status = map[string]any{}
 	}
 	delete(status, "inventorySyncedTime")
+	delete(status, "networkPorts")
 	conditions, _, _ := unstructured.NestedSlice(status, "conditions")
 	conditions = slices.DeleteFunc(conditions, func(c any) bool {
 		m, ok := c.(map[string]any)

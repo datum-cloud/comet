@@ -369,8 +369,14 @@ func TestCheckSyncStatus(t *testing.T) {
 		"the sync's fields changed": {
 			synced, map[string]any{"inventorySyncedTime": "2026-01-02T00:00:00Z", "conditions": []any{map[string]any{"type": "InventorySynced", "status": "False"}}}, false,
 		},
-		"nothing changed":           {nil, nil, false},
-		"the sync's fields removed": {synced, nil, false},
+		"the port list set": {nil, map[string]any{"networkPorts": []any{"Ethernet1", "Ethernet2"}}, false},
+		"the port list set with the sync's other fields": {
+			nil, map[string]any{"networkPorts": []any{"Ethernet1"}, "inventorySyncedTime": "2026-01-01T00:00:00Z", "conditions": synced["conditions"]}, false,
+		},
+		"the port list removed":                       {map[string]any{"networkPorts": []any{"Ethernet1"}}, nil, false},
+		"the port list set with another status field": {nil, map[string]any{"networkPorts": []any{"Ethernet1"}, "observedGeneration": int64(2)}, true},
+		"nothing changed":                             {nil, nil, false},
+		"the sync's fields removed":                   {synced, nil, false},
 		"another condition added": {
 			synced, map[string]any{"inventorySyncedTime": "2026-01-01T00:00:00Z", "conditions": []any{synced["conditions"].([]any)[0], ready}}, true,
 		},

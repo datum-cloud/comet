@@ -237,6 +237,13 @@ func (f *fleetFixture) catalog() {
 // facility when rack is empty.
 func (f *fleetFixture) device(name, deviceType, facility, rack string) *unstructured.Unstructured {
 	f.t.Helper()
+
+	return f.deviceWith(name, deviceType, facility, rack, nil)
+}
+
+// deviceWith is device with the given components, as {id, type} pairs.
+func (f *fleetFixture) deviceWith(name, deviceType, facility, rack string, components [][2]string) *unstructured.Unstructured {
+	f.t.Helper()
 	placement := map[string]any{"scope": "Facility", "facilityRef": ref(facility)}
 	if rack != "" {
 		placement = map[string]any{"scope": "RackMembership", "rackRef": ref(rack)}
@@ -245,10 +252,19 @@ func (f *fleetFixture) device(name, deviceType, facility, rack string) *unstruct
 		"lifecycle": "Installation", "deviceTypeRef": ref(deviceType), "placement": placement,
 	}))
 
-	return f.create(fleetObject(kindDevice, name, map[string]any{
+	spec := map[string]any{
 		"claimRef": ref("claim-" + name), "deviceTypeRef": ref(deviceType),
 		"identity": map[string]any{"model": deviceType, "serial": "SERIAL-" + name},
-	}))
+	}
+	if len(components) > 0 {
+		var list []any
+		for _, c := range components {
+			list = append(list, map[string]any{"id": c[0], "name": c[0], "type": c[1]})
+		}
+		spec["components"] = list
+	}
+
+	return f.create(fleetObject(kindDevice, name, spec))
 }
 
 // harness is one sync against one Fleet and two site clusters.
@@ -427,6 +443,56 @@ func TestSync(t *testing.T) {
 		if got := h.counter("comet_inventory_fleet_objects_written_total", map[string]string{"site": "site-a"}); got < 1 {
 			t.Errorf("objects written to site-a = %v, want at least 1", got)
 		}
+	})
+
+	t.Run("the device's network ports are recorded on its element's status", func(t *testing.T) {
+		h.fleet.deviceWith("sw-p", "switch-model", "facility-a", "", [][2]string{
+			{"Ethernet1", "NetworkPort"}, {"psu1", "PowerInlet"}, {"console0", "ConsolePort"}, {"Ethernet2", "NetworkPort"},
+		})
+		eventually(t, "the ports are written with the synced condition", func() error {
+			e, err := h.element("site-a", "sw-p")
+			if err != nil {
+				return err
+			}
+			if c := syncedCondition(e); c == nil || c.Status != metav1.ConditionTrue {
+				return fmt.Errorf("condition = %v", c)
+			}
+			if !slices.Equal(e.Status.NetworkPorts, []string{"Ethernet1", "Ethernet2"}) {
+				return fmt.Errorf("ports = %v", e.Status.NetworkPorts)
+			}
+
+			return nil
+		})
+
+		patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"components":[{"id":"Ethernet1","name":"Ethernet1","type":"NetworkPort"}]}}`))
+		if err := h.fleet.fleet.Client.Patch(t.Context(), fleetObject(kindDevice, "sw-p", nil), patch); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "a changed port list is written", func() error {
+			e, _ := h.element("site-a", "sw-p")
+			if e == nil || !slices.Equal(e.Status.NetworkPorts, []string{"Ethernet1"}) {
+				return fmt.Errorf("element %v", e)
+			}
+
+			return nil
+		})
+
+		// A device with no network port components leaves the list unset.
+		h.fleet.deviceWith("sw-q", "switch-model", "facility-a", "", [][2]string{{"psu1", "PowerInlet"}})
+		eventually(t, "the element is synced", func() error {
+			e, err := h.element("site-a", "sw-q")
+			if err != nil {
+				return err
+			}
+			if c := syncedCondition(e); c == nil || c.Status != metav1.ConditionTrue {
+				return fmt.Errorf("condition = %v", c)
+			}
+			if e.Status.NetworkPorts != nil {
+				return fmt.Errorf("ports = %v, want unset", e.Status.NetworkPorts)
+			}
+
+			return nil
+		})
 	})
 
 	t.Run("a decommissioning device changes its element, and a deleted one is marked not synced", func(t *testing.T) {

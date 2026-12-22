@@ -165,7 +165,7 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 | `status.currentRevisionRef` | Controller | The name and digest of the `ConfigRevision` the element's intent resolves to (see [Resolving intent](#resolving-intent)) |
 | `status` | Controller | Conditions `Ready` and `IntentResolved` |
 | `status` | Agent | Observed model, serial, OS version, gNMI capabilities, conditions `Reachable`, `IdentityVerified`, `OutOfBandManagement` (see [Ownership of element config](#ownership-of-element-config)) and `PlatformSupported` |
-| `status` | Fleet sync | Condition `InventorySynced`, with the time of the last successful read |
+| `status` | Fleet sync | Condition `InventorySynced`, with the time of the last successful read, and `status.networkPorts`, the IDs of the Fleet device's `NetworkPort` components. The controller checks each Ethernet `Interface` of the element against them and sets the interface's `FleetPort` condition |
 
 **`NetworkElementBinding`** supplies the `reach` fields Fleet does not hold. It shrinks to access settings and credentials as Fleet takes over the inventory facts (see [Inventory](#inventory)). It selects elements by name or by label and carries `role`, `platformRef`, `gnmi`, `credentialsRef` and, where the rack is not the right set, `failureDomain`. The controller resolves each element's effective values into `status.resolved`:
 
@@ -1047,7 +1047,7 @@ Every `comet-controller` replica serves the webhooks, leader or not. These flags
 | Flag | Meaning |
 |---|---|
 | `--writer-identity=<label value>=<username>` | The one username behind a `managed-by` value. Repeat it for each value. `deployment-repo`, `comet-controller` and `comet-agent` are required. While `fleet-sync` or `comet-galactic` is unset, admission refuses its label |
-| `--site=<site>` | The site this cluster serves. Required with `--writer-identity=fleet-sync=...`. The sync may write only elements whose `spec.site` is this site, and may not set `spec.reach`. On status it may change only the `InventorySynced` condition and `status.inventorySyncedTime` |
+| `--site=<site>` | The site this cluster serves. Required with `--writer-identity=fleet-sync=...`. The sync may write only elements whose `spec.site` is this site, and may not set `spec.reach`. On status it may change only the `InventorySynced` condition, `status.inventorySyncedTime` and `status.networkPorts` |
 | `--installation-namespace` | The namespace that holds comet objects, `comet-system` by default |
 | `--namespace-controller-username`, `--garbage-collector-username` | The two Kubernetes controllers below, for a cluster that does not run them under their usual ServiceAccounts |
 

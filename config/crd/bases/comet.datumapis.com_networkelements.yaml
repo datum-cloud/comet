@@ -321,6 +321,19 @@ spec:
                   Fleet record.
                 format: date-time
                 type: string
+              networkPorts:
+                description: |-
+                  NetworkPorts are the IDs of the network port components of the
+                  element's Fleet device, written by the Fleet sync in the same status
+                  write as InventorySynced. It is unset when the device has none, and on
+                  an element that is not synced from Fleet. The controller checks each
+                  Ethernet interface's name against it.
+                items:
+                  maxLength: 63
+                  type: string
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: set
               observed:
                 description: Observed is what the agent read from the element.
                 properties:

@@ -55,6 +55,18 @@ type DeviceSpec struct {
 	Identity      DeviceIdentity  `json:"identity"`
 	Lifecycle     DeviceLifecycle `json:"lifecycle,omitempty"`
 	Function      Function        `json:"function,omitempty"`
+	Components    []Component     `json:"components,omitempty"`
+}
+
+// ComponentTypeNetworkPort is the type of a Device component that is a network
+// port, in Device.spec.components.
+const ComponentTypeNetworkPort = "NetworkPort"
+
+// Component is one entry of Device.spec.components. The sync reads the ID and
+// the type only.
+type Component struct {
+	ID   string `json:"id,omitempty"`
+	Type string `json:"type,omitempty"`
 }
 
 // DeviceIdentity is the Device's detected chassis identity.

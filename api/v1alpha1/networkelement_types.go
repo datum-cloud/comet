@@ -296,6 +296,18 @@ type NetworkElementStatus struct {
 	// +optional
 	InventorySyncedTime *metav1.Time `json:"inventorySyncedTime,omitempty"`
 
+	// NetworkPorts are the IDs of the network port components of the
+	// element's Fleet device, written by the Fleet sync in the same status
+	// write as InventorySynced. It is unset when the device has none, and on
+	// an element that is not synced from Fleet. The controller checks each
+	// Ethernet interface's name against it.
+	//
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MaxLength=63
+	NetworkPorts []string `json:"networkPorts,omitempty"`
+
 	// Conditions are Ready, Reachable, IdentityVerified, OutOfBandManagement,
 	// PlatformSupported, InventorySynced and IntentResolved.
 	//

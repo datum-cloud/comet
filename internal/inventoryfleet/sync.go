@@ -570,7 +570,7 @@ func (r *reconciler) ensure(ctx context.Context, s *site, res *Result, current m
 	// Work out from the cached object whether anything needs writing, so that
 	// a pass over a site that is up to date makes no live reads.
 	needSpec := applySpec(stored.DeepCopy(), want, res)
-	if !needSpec && !setSynced(stored.DeepCopy(), r.clock.Now(), false) {
+	if !needSpec && !setSynced(stored.DeepCopy(), r.clock.Now(), false, want.Status.NetworkPorts) {
 		return nil
 	}
 	wrote, err := r.update(ctx, s, stored, false, func(live *cometv1alpha1.NetworkElement) bool {
@@ -581,7 +581,7 @@ func (r *reconciler) ensure(ctx context.Context, s *site, res *Result, current m
 	}
 	specWritten := wrote
 	wroteStatus, err := r.update(ctx, s, stored, true, func(live *cometv1alpha1.NetworkElement) bool {
-		return setSynced(live, r.clock.Now(), specWritten)
+		return setSynced(live, r.clock.Now(), specWritten, want.Status.NetworkPorts)
 	})
 	if err != nil {
 		return err
@@ -606,7 +606,7 @@ func (r *reconciler) create(ctx context.Context, s *site, res *Result) error {
 		return fmt.Errorf("create: %w", err)
 	}
 	if _, err := r.update(ctx, s, obj, true, func(live *cometv1alpha1.NetworkElement) bool {
-		return setSynced(live, r.clock.Now(), true)
+		return setSynced(live, r.clock.Now(), true, res.Element.Status.NetworkPorts)
 	}); err != nil {
 		return err
 	}
@@ -693,12 +693,14 @@ func applySpec(live, want *cometv1alpha1.NetworkElement, res *Result) bool {
 	return !apiequality.Semantic.DeepEqual(before, &live.Spec)
 }
 
-// setSynced sets InventorySynced true and the time of this read, unless they
-// are current and nothing else changed, in which case it returns false.
-func setSynced(live *cometv1alpha1.NetworkElement, now time.Time, force bool) bool {
+// setSynced sets InventorySynced true, the time of this read and the device's
+// network ports, unless they are current and nothing else changed, in which
+// case it returns false. All three are written in one status update.
+func setSynced(live *cometv1alpha1.NetworkElement, now time.Time, force bool, ports []string) bool {
 	cond := meta.FindStatusCondition(live.Status.Conditions, cometv1alpha1.NetworkElementInventorySynced)
 	current := cond != nil && cond.Status == metav1.ConditionTrue && cond.ObservedGeneration == live.Generation &&
-		live.Status.InventorySyncedTime != nil && now.Sub(live.Status.InventorySyncedTime.Time) < statusRefreshAfter
+		live.Status.InventorySyncedTime != nil && now.Sub(live.Status.InventorySyncedTime.Time) < statusRefreshAfter &&
+		slices.Equal(live.Status.NetworkPorts, ports)
 	if current && !force {
 		return false
 	}
@@ -708,6 +710,7 @@ func setSynced(live *cometv1alpha1.NetworkElement, now time.Time, force bool) bo
 	})
 	t := metav1.NewTime(now)
 	live.Status.InventorySyncedTime = &t
+	live.Status.NetworkPorts = slices.Clone(ports)
 
 	return true
 }

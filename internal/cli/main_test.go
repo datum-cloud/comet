@@ -142,15 +142,15 @@ func wantNoSocketDir(t *testing.T, parent string) {
 	}
 }
 
-// wantConnections fails unless the fake target comes to hold want open
-// connections. It waits, because the target sees a connection close after the
+// wantNoConnections fails unless the fake target comes to hold no open
+// connection. It waits, because the target sees a connection close after the
 // client has closed it.
-func wantConnections(t *testing.T, target *gnmitest.Target, want int) {
+func wantNoConnections(t *testing.T, target *gnmitest.Target) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for target.Connections() != want {
+	for target.Connections() != 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("target connections = %d, want %d", target.Connections(), want)
+			t.Fatalf("target connections = %d, want none", target.Connections())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

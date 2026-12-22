@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/spf13/pflag"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -168,6 +169,9 @@ func Connect(ctx context.Context, cfg *Config, target Target) (*Connection, func
 	}, nil
 }
 
+// identityTimeout bounds how long an element may take to report its serial.
+const identityTimeout = 30 * time.Second
+
 // checkSerial refuses a session to an element that does not report the
 // expected serial. The agent makes the same comparison before it uses a
 // session. An empty expected serial is not checked.
@@ -175,6 +179,9 @@ func checkSerial(ctx context.Context, session *gnmi.Session, expected string) er
 	if expected == "" {
 		return nil
 	}
+	// Bounded, because a device that is not the element may never answer.
+	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
+	defer cancel()
 	identity, err := session.Identity(ctx)
 	if err != nil {
 		return fmt.Errorf("read the serial the element reports: %w", err)

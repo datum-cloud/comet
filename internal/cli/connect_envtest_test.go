@@ -156,7 +156,7 @@ func TestConnectByNameIdentity(t *testing.T) {
 			}
 		}
 		// The session that read the serial is closed.
-		wantConnections(t, f.target, 0)
+		wantNoConnections(t, f.target)
 		wantNoSocketDir(t, parent)
 	})
 
@@ -173,13 +173,17 @@ func TestConnectByNameIdentity(t *testing.T) {
 			t.Errorf("element serial = %q, want %q", conn.Element.Spec.Serial, testSerial)
 		}
 		cleanup()
-		wantConnections(t, f.target, 0)
+		wantNoConnections(t, f.target)
 		wantNoSocketDir(t, parent)
 	})
 
 	t.Run("retired", func(t *testing.T) {
 		gets := len(f.target.GetRequests())
-		_, _, err := Connect(ctx, f.config(t), Target{Element: "retired", Namespace: namespace, Reader: env.Client})
+		// With no binary for the provider, a check that came after the
+		// provider lookup would fail naming the provider instead.
+		cfg := f.config(t)
+		delete(cfg.Providers, testProvider)
+		_, _, err := Connect(ctx, cfg, Target{Element: "retired", Namespace: namespace, Reader: env.Client})
 		if err == nil {
 			t.Fatal("Connect returned a session to a Retired element")
 		}

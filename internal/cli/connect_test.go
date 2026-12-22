@@ -85,7 +85,7 @@ func TestConnectByFlagsSerial(t *testing.T) {
 				t.Errorf("error = %q, want it to name serial %s", err, want)
 			}
 		}
-		wantConnections(t, f.target, 0)
+		wantNoConnections(t, f.target)
 		wantNoSocketDir(t, parent)
 	})
 
@@ -102,7 +102,7 @@ func TestConnectByFlagsSerial(t *testing.T) {
 				t.Errorf("target connections = %d, want 1", got)
 			}
 			cleanup()
-			wantConnections(t, f.target, 0)
+			wantNoConnections(t, f.target)
 			wantNoSocketDir(t, parent)
 		})
 	}

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build unix
+//go:build linux || darwin
 
 package cli
 
@@ -85,7 +85,7 @@ func removeStaleSocketDirs() {
 		}
 		info, err := lock.Stat()
 		if stat, ok := info.Sys().(*syscall.Stat_t); err == nil && ok && int(stat.Uid) == os.Geteuid() {
-			_ = os.RemoveAll(path) //nolint:gosec // G703: a directory of this user's under the runner's own prefix
+			_ = os.RemoveAll(path)
 		}
 		_ = lock.Close()
 	}

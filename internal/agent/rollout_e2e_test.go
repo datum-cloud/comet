@@ -6,7 +6,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
+	"google.golang.org/grpc"
 	eventsv1 "k8s.io/api/events/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +29,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/cli"
 	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/internal/providers/reference"
 	"go.datum.net/comet/internal/testenv"
@@ -258,10 +259,19 @@ func (r *rollout) element(t *testing.T, name, domain string) *fixture {
 	return f
 }
 
-// importIntent reads the element's owned config over gNMI, as the agent
-// does, has the reference provider import it, and creates every object the
-// import returns as the deployment repo. It returns the name of the
-// Interface that holds eth1.
+// inProcess calls a provider without a connection.
+type inProcess struct {
+	providerv1alpha1.ProviderServer
+}
+
+func (p inProcess) Import(ctx context.Context, in *providerv1alpha1.ImportRequest, _ ...grpc.CallOption) (*providerv1alpha1.ImportResponse, error) {
+	return p.ProviderServer.Import(ctx, in)
+}
+
+// importIntent imports the element's owned config with the CLI's import, as
+// "comet element import" does, and creates every object it returns as the
+// deployment repo. The reference provider runs in the test's own process. It
+// returns the name of the Interface that holds eth1.
 func (r *rollout) importIntent(t *testing.T, f *fixture) string {
 	t.Helper()
 	reach := f.resolved(t).GNMI
@@ -273,50 +283,33 @@ func (r *rollout) importIntent(t *testing.T, f *fixture) string {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	paths := func(in []string) []*gpb.Path {
-		var out []*gpb.Path
-		for _, p := range in {
-			out = append(out, gnmitest.MustParsePath(p))
-		}
-
-		return out
-	}
-	owned, err := session.ReadOwned(t.Context(), paths(r.platform.Spec.OwnedPaths), paths(r.platform.Spec.NeverOwnedPaths))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := reference.New().Import(t.Context(), &providerv1alpha1.ImportRequest{
-		Target: &providerv1alpha1.Target{Platform: reference.Platform, OsTrain: reference.OSTrain},
-		Payload: &providerv1alpha1.Payload{
-			Transport: providerv1alpha1.TransportGNMI,
-			Body: &providerv1alpha1.Payload_Gnmi{Gnmi: &providerv1alpha1.GNMIPayload{
-				Notifications: []*gpb.Notification{{Prefix: &gpb.Path{Target: f.key.Name}, Update: owned.Updates}},
-			}},
-		},
+	result, err := cli.Import(t.Context(), cli.ImportSource{
+		Session:   session,
+		Provider:  inProcess{reference.New()},
+		Platform:  r.platform,
+		Element:   f.key.Name,
+		Namespace: installNamespace,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(resp.GetRefusals()); n != 0 {
-		t.Fatalf("the import refused %d leaves: %v", n, resp.GetRefusals())
+	if n := len(result.Refusals); n != 0 {
+		t.Fatalf("the import refused %d leaves: %v", n, result.Refusals)
 	}
 	eth1 := ""
-	for _, res := range resp.GetResources() {
-		obj := &unstructured.Unstructured{}
-		if err := json.Unmarshal(res.GetJson(), &obj.Object); err != nil {
-			t.Fatal(err)
+	for _, obj := range result.Objects {
+		if name, _, _ := unstructured.NestedString(obj.Object, "spec", "name"); obj.GetKind() == "Interface" && name == "eth1" {
+			eth1 = obj.GetName()
 		}
-		obj.SetAPIVersion(res.GetApiVersion())
-		obj.SetKind(res.GetKind())
-		obj.SetName(res.GetName())
-		obj.SetNamespace(installNamespace)
-		if name, _, _ := unstructured.NestedString(obj.Object, "spec", "name"); res.GetKind() == "Interface" && name == "eth1" {
-			eth1 = res.GetName()
+		if got := obj.GetLabels()[cometv1alpha1.ManagedByLabel]; got != cometv1alpha1.ManagedByDeploymentRepo || obj.GetNamespace() != installNamespace {
+			t.Fatalf("the import returned %s %s in namespace %q with writer %q", obj.GetKind(), obj.GetName(), obj.GetNamespace(), got)
 		}
-		r.create(t, obj)
+		if err := r.repo.Create(t.Context(), obj); err != nil {
+			t.Fatalf("create %s %s: %v", obj.GetKind(), obj.GetName(), err)
+		}
 	}
 	if eth1 == "" {
-		t.Fatalf("the import of %s holds no Interface for eth1: %v", f.key.Name, resp.GetResources())
+		t.Fatalf("the import of %s holds no Interface for eth1: %v", f.key.Name, result.Objects)
 	}
 
 	return eth1

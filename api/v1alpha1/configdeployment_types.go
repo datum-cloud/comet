@@ -74,6 +74,34 @@ const (
 	DeploymentReasonAuthorizationKindUnsupported = "AuthorizationKindUnsupported"
 )
 
+// Reasons of the Programmed and Ready conditions, with Committed and
+// FailedEpoch above. Both describe the active epoch, from its journal entry,
+// and their observedGeneration is the generation the agent reported for, as
+// for Accepted.
+const (
+	// DeploymentReasonApplying means the agent has accepted the active epoch
+	// and is sending it, or is judging its health before it commits it.
+	DeploymentReasonApplying = "Applying"
+
+	// DeploymentReasonUnhealthy means the active epoch was applied and its
+	// health failed before the agent committed it. Recovery takes it over.
+	DeploymentReasonUnhealthy = "Unhealthy"
+)
+
+// Reasons of the RequiresAgentRecovery condition, with NoEligibleRecovery
+// above. It is True when nothing but the agent can undo the active epoch on
+// the element.
+const (
+	// DeploymentReasonCommitConfirmed means the agent sent the active epoch
+	// with the commit-confirmed extension, so the element reverts on its own
+	// if the agent does not confirm it.
+	DeploymentReasonCommitConfirmed = "CommitConfirmed"
+
+	// DeploymentReasonCommitConfirmedUnsupported means the element's Platform
+	// does not declare commit-confirmed.
+	DeploymentReasonCommitConfirmedUnsupported = "CommitConfirmedUnsupported"
+)
+
 // DeploymentReasonJournalBound is the reason of RecoveryConflict=False: the
 // journal is bound to this deployment and this cluster.
 const DeploymentReasonJournalBound = "JournalBound"

@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -179,6 +180,30 @@ func operationsAt(r *Rendered) map[string]string {
 	}
 
 	return out
+}
+
+// TestRequestDigest checks that the digest of the request Render made is the
+// rendered digest, and that an extension the agent adds does not change it.
+func TestRequestDigest(t *testing.T) {
+	in := input(t, ethernetPort("eth1", ""))
+	in.Interfaces = []gnmi.Interface{
+		{Name: "eth1", Type: "ethernetCsmacd", Configured: true},
+		{Name: "lo1", Type: "softwareLoopback", Configured: true},
+	}
+	r := mustRender(t, &provider{}, in)
+	req := proto.Clone(r.Request).(*gpb.SetRequest)
+	req.Extension = append(req.Extension, &gnmi_ext.Extension{Ext: &gnmi_ext.Extension_Commit{Commit: &gnmi_ext.Commit{Id: "commit-1"}}})
+	for name, req := range map[string]*gpb.SetRequest{"as rendered": r.Request, "with an extension": req} {
+		got, err := RequestDigest(req)
+		if err != nil || got != r.Digest {
+			t.Errorf("%s: RequestDigest = %s, %v, want %s", name, got, err, r.Digest)
+		}
+	}
+	changed := proto.Clone(r.Request).(*gpb.SetRequest)
+	changed.Delete = nil
+	if got, err := RequestDigest(changed); err != nil || got == r.Digest {
+		t.Errorf("RequestDigest of a request without its delete = %s, %v, want another digest", got, err)
+	}
 }
 
 func TestRenderCompletesInterfaces(t *testing.T) {

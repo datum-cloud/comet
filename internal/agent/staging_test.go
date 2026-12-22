@@ -156,6 +156,12 @@ type stagingEnv struct {
 	provider *hookedProvider
 	secrets  *changingSecrets
 	watcher  client.WithWatch
+	// net serves the provider, and agent is what an agent connects to the
+	// API server with, for tests that start and stop agents of their own.
+	net   *providerNet
+	agent *testenv.Env
+	// targetConfig changes the config of each element's target.
+	targetConfig func(*gnmitest.Config)
 }
 
 func newStagingEnv(t *testing.T) *stagingEnv {
@@ -185,6 +191,7 @@ func newAgentsEnv(t *testing.T, agents ...activationConfig) *stagingEnv {
 	net := newProviderNet(t)
 	net.serveProvider(t, "provider-reference", "", e.provider)
 	agent := asAgent(t, env)
+	e.net, e.agent = net, agent
 	for i, activation := range agents {
 		mgr, err := ctrl.NewManager(agent.Config, ctrl.Options{
 			Scheme:     env.Scheme,
@@ -227,6 +234,7 @@ func (e *stagingEnv) elementWith(t *testing.T, name, osVersion string, interface
 	t.Helper()
 	f := &stagingFixture{fixture: newFixture(t, e.Env, e.sessions, name), env: e}
 	f.config, f.osVersion = elementConfig(interfaces, instances), osVersion
+	f.targetConfig = e.targetConfig
 	f.startTarget(t, testSerial)
 	f.createSecret(t, f.secretData(t, f.ca))
 	resolved := f.resolved(t)

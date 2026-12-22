@@ -1,0 +1,589 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	gpb "github.com/openconfig/gnmi/proto/gnmi"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/gnmi"
+	"go.datum.net/comet/pkg/gnmitest"
+)
+
+// applyEnv is one API server, a provider and the agents a test starts and
+// stops, which apply epochs on one fake clock. The targets run on it too.
+type applyEnv struct {
+	*stagingEnv
+	clock *clocktesting.FakeClock
+
+	mu      sync.Mutex
+	windows map[types.NamespacedName]chan int64
+	// judged holds the health leaves each element's judge has taken, by
+	// path and value.
+	judged map[types.NamespacedName][]string
+}
+
+func judgedLeaf(path, value string) string { return path + "=" + value }
+
+// waitJudged waits until the judge has taken the leaf with the value. A test
+// steps the fake clock after it, so the timer never wins a race with it.
+func (e *applyEnv) waitJudged(t *testing.T, f *stagingFixture, path, value string) {
+	t.Helper()
+	want := judgedLeaf(watchKey(gnmitest.MustParsePath(path)), fmt.Sprintf("%q", value))
+	until(t, "the judge takes "+want, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+
+		return slices.Contains(e.judged[f.key], want)
+	})
+}
+
+func newApplyEnv(t *testing.T) *applyEnv {
+	t.Helper()
+	e := &applyEnv{
+		stagingEnv: newAgentsEnv(t),
+		clock:      clocktesting.NewFakeClock(time.Now()),
+		windows:    map[types.NamespacedName]chan int64{},
+		judged:     map[types.NamespacedName][]string{},
+	}
+	e.targetConfig = func(c *gnmitest.Config) {
+		// Neighbors are keyed by address, so their state is reported per leaf.
+		c.ListKeys = map[string][]string{"neighbor": {"neighbor-address"}}
+		c.Clock = e.clock
+	}
+
+	return e
+}
+
+func (e *applyEnv) window(key types.NamespacedName) chan int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.windows[key] == nil {
+		e.windows[key] = make(chan int64, 16)
+	}
+
+	return e.windows[key]
+}
+
+// start runs an agent that applies, until stop or the end of the test.
+func (e *applyEnv) start(t *testing.T) (stop func()) {
+	t.Helper()
+	mgr, err := ctrl.NewManager(e.agent.Config, ctrl.Options{
+		Scheme:     e.Scheme,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := &applyConfig{
+		clock:       e.clock,
+		stabilizing: func(key types.NamespacedName, epoch int64) { e.window(key) <- epoch },
+		observed: func(key types.NamespacedName, l gnmi.Leaf) {
+			value, _ := scalarJSON(l.Value)
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.judged[key] = append(e.judged[key], judgedLeaf(watchKey(l.Path), value))
+		},
+	}
+	if err := setup(mgr, testSite, installNamespace, newSessions(clock.RealClock{}), e.net.providers(clock.RealClock{}), activationConfig{apply: apply}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("manager: %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+
+	return stop
+}
+
+// waitWindow waits until the epoch's stabilization window has started.
+func (e *applyEnv) waitWindow(t *testing.T, f *stagingFixture, epoch int64) {
+	t.Helper()
+	select {
+	case got := <-e.window(f.key):
+		if got != epoch {
+			t.Fatalf("a window started for epoch %d, want %d", got, epoch)
+		}
+	case <-time.After(waitTimeout):
+		t.Fatalf("no stabilization window started for epoch %d; journal %+v", epoch, f.journal(t).Spec)
+	}
+}
+
+// bgpIntent is a BGP instance in the default network instance and a neighbor
+// per address.
+func bgpIntent(element string, addresses ...string) []cometv1alpha1.RevisionResource {
+	families := []map[string]string{{"afi": "ipv4", "safi": "unicast"}}
+	resource := func(kind, name string, spec map[string]any) cometv1alpha1.RevisionResource {
+		spec["networkElementRef"] = map[string]string{"name": element}
+		raw, _ := json.Marshal(spec)
+
+		return cometv1alpha1.RevisionResource{APIVersion: cometv1alpha1.GroupVersion.String(), Kind: kind, Name: name, Spec: runtime.RawExtension{Raw: raw}}
+	}
+	out := []cometv1alpha1.RevisionResource{resource("BGPInstance", element+"-default", map[string]any{
+		"networkInstance": "default", "localASN": 64500, "routerID": "203.0.113.1", "addressFamilies": families,
+	})}
+	for i, a := range addresses {
+		out = append(out, resource("BGPNeighbor", fmt.Sprintf("%s-peer%d", element, i), map[string]any{
+			"address": a, "peerASN": 64501, "addressFamilies": families,
+		}))
+	}
+
+	return out
+}
+
+// applyRevision is a revision with eth1 at the MTU and the BGP intent.
+func (f *stagingFixture) applyRevision(t *testing.T, mtu int, extra ...cometv1alpha1.RevisionResource) string {
+	t.Helper()
+	r := newRevision(t, f.element(t), f.env.platform, append([]cometv1alpha1.RevisionResource{eth1Intent(mtu)}, extra...)...)
+	if err := f.Create(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	revisionDigests.Store(r.Name, r.Spec.ActivationDependencyDigest)
+
+	return r.Name
+}
+
+// promoteWith writes the next epoch as comet-controller does, with the
+// activation settings and recovery.
+func (f *stagingFixture) promoteWith(t *testing.T, revision, rendered string, authorization cometv1alpha1.ObjectIdentity,
+	settings cometv1alpha1.ActivationSettings, recovery *cometv1alpha1.Recovery) {
+	t.Helper()
+	f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
+		s.ActivationEpoch++
+		s.ActiveRevisionRef = &cometv1alpha1.RolloutObjectReference{Name: revision}
+		s.ActivationDependencyDigest, s.RenderedDigest = digestOf(revision), rendered
+		s.AuthorizationRef = &authorization
+		s.Activation = &settings
+		s.Recovery = recovery
+		for i := range ptr.Deref(recovery, cometv1alpha1.Recovery{}).Revocations {
+			recovery.Revocations[i].Epoch = s.ActivationEpoch
+		}
+	})
+}
+
+// release promotes a revision to the next epoch with the settings, under a
+// new Release, and returns the epoch.
+func (f *stagingFixture) releaseWith(t *testing.T, name, revision, rendered string, settings cometv1alpha1.ActivationSettings) int64 {
+	t.Helper()
+	release := f.release(t, name, f.releaseTarget(t, revision))
+	f.promoteWith(t, revision, rendered, identity(release), settings, nil)
+
+	return f.deployment(t).Spec.ActivationEpoch
+}
+
+// waitStage waits until the journal holds the epoch at the stage, and returns
+// its entry.
+func (f *stagingFixture) waitStage(t *testing.T, epoch int64, stage cometv1alpha1.ActivationStage) *cometv1alpha1.JournalEpoch {
+	t.Helper()
+	var entry *cometv1alpha1.JournalEpoch
+	defer func() {
+		if t.Failed() {
+			t.Logf("journal: %+v", f.journal(t).Spec)
+		}
+	}()
+	until(t, fmt.Sprintf("epoch %d is %s", epoch, stage), func() bool {
+		var j cometv1alpha1.ActivationJournal
+		if f.Get(t.Context(), f.key, &j) != nil {
+			return false
+		}
+		entry = journalEpoch(&j, epoch)
+
+		return entry != nil && entry.Stage == stage
+	})
+
+	return entry
+}
+
+// waitUnhealthy waits until the epoch is Applied with a detail that holds
+// text, and the deployment reports it.
+func (f *stagingFixture) waitUnhealthy(t *testing.T, epoch int64, text string) {
+	t.Helper()
+	var entry *cometv1alpha1.JournalEpoch
+	until(t, fmt.Sprintf("epoch %d is unhealthy", epoch), func() bool {
+		var j cometv1alpha1.ActivationJournal
+		if f.Get(t.Context(), f.key, &j) != nil {
+			return false
+		}
+		entry = journalEpoch(&j, epoch)
+
+		return entry != nil && entry.Stage == cometv1alpha1.ActivationStageApplied && entry.Detail != ""
+	})
+	if !strings.Contains(entry.Detail, text) {
+		t.Errorf("detail = %q, want %q", entry.Detail, text)
+	}
+	f.waitCondition(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+}
+
+// waitCondition waits until the deployment's condition has the status and
+// reason for its generation.
+func (f *stagingFixture) waitCondition(t *testing.T, conditionType string, status metav1.ConditionStatus, reason string) *cometv1alpha1.ConfigDeployment {
+	t.Helper()
+	var d *cometv1alpha1.ConfigDeployment
+	defer func() {
+		if t.Failed() && d != nil {
+			t.Logf("conditions: %+v", d.Status.Conditions)
+		}
+	}()
+	until(t, fmt.Sprintf("%s is %s with reason %s", conditionType, status, reason), func() bool {
+		d = f.deployment(t)
+		c := meta.FindStatusCondition(d.Status.Conditions, conditionType)
+
+		return c != nil && c.Status == status && c.Reason == reason && c.ObservedGeneration == d.Generation
+	})
+
+	return d
+}
+
+// wantStage checks, for a while, that the epoch stays at the stage, and an
+// Applied epoch also healthy.
+func (f *stagingFixture) wantStage(t *testing.T, epoch int64, stage cometv1alpha1.ActivationStage) {
+	t.Helper()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		entry := journalEpoch(f.journal(t), epoch)
+		if entry == nil || entry.Stage != stage || stage == cometv1alpha1.ActivationStageApplied && entry.Detail != "" {
+			t.Fatalf("epoch %d = %+v, want it %s", epoch, entry, stage)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func wantSets(t *testing.T, f *stagingFixture, n int) {
+	t.Helper()
+	if got := len(f.target.SetRequests()); got != n {
+		t.Errorf("the target received %d Sets, want %d", got, n)
+	}
+}
+
+// setLeaf changes a leaf on the element as something other than the agent
+// would.
+func (f *stagingFixture) setLeaf(t *testing.T, path, value string) {
+	t.Helper()
+	f.changeOutOfBand(t, path, fmt.Sprintf("%q", value))
+}
+
+func (f *stagingFixture) deleteLeaf(t *testing.T, path string) {
+	t.Helper()
+	if err := f.target.ChangeOutOfBand(&gpb.SetRequest{Delete: []*gpb.Path{gnmitest.MustParsePath(path)}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const stabilization = 60
+
+var healthSettings = cometv1alpha1.ActivationSettings{StabilizationSeconds: stabilization, ApplyTimeoutSeconds: 30, RequiredPeers: []string{"192.0.2.1"}}
+
+// TestApply runs agents that apply epochs against one API server and fake
+// targets on one fake clock.
+func TestApply(t *testing.T) {
+	env := newApplyEnv(t)
+	env.start(t)
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *applyEnv, *stagingFixture)
+	}{
+		{"healthy", testApplyHealthy},
+		{"peer-drops", testApplyPeerDrops},
+		{"owned-config-changes", testApplyOwnedChange},
+		{"operational-state-changes", testApplyOperationalChange},
+		{"set-refused", testApplyRefused},
+		{"set-times-out", testApplyTimesOut},
+		{"connection-dropped-after-set", testApplyDropped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run(t, env, activationElement(t, env.stagingEnv, tc.name))
+		})
+	}
+}
+
+// managedWith moves the deployment to Managed with a revision of the BGP
+// intent staged, and returns the revision and its rendered digest.
+func managedWith(t *testing.T, f *stagingFixture, mtu int, peers ...string) (string, string) {
+	t.Helper()
+	// eth1Intent names element leaf1, and a revision's objects all name one.
+	revision := f.applyRevision(t, mtu, bgpIntent("leaf1", peers...)...)
+	defer func() {
+		if t.Failed() {
+			t.Logf("deployment status: %+v", f.deployment(t).Status)
+		}
+	}()
+	rendered := f.managed(t, revision)
+	f.waitJournal(t)
+
+	return revision, rendered
+}
+
+func testApplyHealthy(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, "192.0.2.1")
+	epoch := f.releaseWith(t, "healthy", revision, rendered, healthSettings)
+
+	// The neighbor's remote end does not exist: it never comes up, and is not
+	// required, because it was never Established.
+	env.waitWindow(t, f, epoch)
+	f.waitCondition(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonApplying)
+	env.clock.Step((stabilization - 1) * time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	env.clock.Step(time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+
+	d := f.waitCondition(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	f.waitCondition(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	f.waitCondition(t, cometv1alpha1.DeploymentConditionRequiresAgentRecovery, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitConfirmedUnsupported)
+	until(t, "status reports the commit", func() bool {
+		d = f.deployment(t)
+
+		return d.Status.AppliedEpoch == epoch
+	})
+	if s := d.Status; s.AppliedRevision != revision || s.AppliedRenderedDigest != rendered || s.AppliedDigest != digestOf(revision) {
+		t.Errorf("status = %+v, want the commit of %s", s, revision)
+	}
+	j := f.journal(t)
+	if c := j.Spec.Committed; c == nil || c.DeploymentUID != string(d.UID) || c.Epoch != epoch || c.RenderedDigest != rendered {
+		t.Errorf("committed = %+v, want epoch %d under the deployment", c, epoch)
+	}
+	if len(j.Spec.EstablishedPeers) != 0 {
+		t.Errorf("established peers = %v, want none: the peer never came up", j.Spec.EstablishedPeers)
+	}
+	wantSets(t, f, 1)
+	if req := f.target.SetRequests()[0]; len(req.GetExtension()) != 0 {
+		t.Errorf("the Set carries %d extensions, want none: the platform has no commit-confirmed", len(req.GetExtension()))
+	}
+}
+
+func testApplyPeerDrops(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, "192.0.2.1")
+	epoch := f.releaseWith(t, "peer-drops", revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+
+	f.setLeaf(t, peerState("192.0.2.1"), "ESTABLISHED")
+	env.waitJudged(t, f, peerState("192.0.2.1"), "ESTABLISHED")
+	env.clock.Step(time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	f.setLeaf(t, peerState("192.0.2.1"), "ACTIVE")
+	f.waitUnhealthy(t, epoch, "required peer 192.0.2.1 is not Established")
+
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: "192.0.2.1"}) {
+		t.Errorf("established peers = %v, want the peer that came up", peers)
+	}
+	// The window is over: the end of the timer commits nothing.
+	env.clock.Step(stabilization * time.Second)
+	time.Sleep(500 * time.Millisecond)
+	f.wantStageWithDetail(t, epoch, cometv1alpha1.ActivationStageApplied)
+	if c := f.journal(t).Spec.Committed; c != nil {
+		t.Errorf("committed = %+v, want nothing committed", c)
+	}
+	wantSets(t, f, 1)
+}
+
+func testApplyOwnedChange(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500)
+	epoch := f.releaseWith(t, "owned-config-changes", revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
+	f.waitUnhealthy(t, epoch, "the owned config of element owned-config-changes changed")
+	wantSets(t, f, 1)
+}
+
+func testApplyOperationalChange(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500)
+	epoch := f.releaseWith(t, "operational-state-changes", revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	f.setLeaf(t, "/interfaces/interface[name=eth1]/state/counters/in-octets", "1000")
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	wantSets(t, f, 1)
+}
+
+// wantApplyFailed waits until the epoch is ApplyFailed with the detail, and
+// checks that the agent never sends it again, also when the element comes
+// back.
+func wantApplyFailed(t *testing.T, f *stagingFixture, epoch int64, text string) {
+	t.Helper()
+	entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
+	if !strings.Contains(entry.Detail, text) || !strings.Contains(entry.Detail, "may or may not hold it") {
+		t.Errorf("detail = %q, want %q", entry.Detail, text)
+	}
+	f.waitCondition(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch)
+	f.target.DropConnections()
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
+	wantSets(t, f, 1)
+}
+
+func (f *stagingFixture) wantStageWithDetail(t *testing.T, epoch int64, stage cometv1alpha1.ActivationStage) {
+	t.Helper()
+	if entry := journalEpoch(f.journal(t), epoch); entry == nil || entry.Stage != stage {
+		t.Fatalf("epoch %d = %+v, want it %s", epoch, entry, stage)
+	}
+}
+
+func testApplyRefused(t *testing.T, _ *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 9000)
+	f.target.RefuseLastOperation()
+	epoch := f.releaseWith(t, "set-refused", revision, rendered, healthSettings)
+	wantApplyFailed(t, f, epoch, "was refused by the element")
+}
+
+func testApplyTimesOut(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 9000)
+	f.target.HoldNextSet()
+	epoch := f.releaseWith(t, "set-times-out", revision, rendered, healthSettings)
+	until(t, "the Set arrives", func() bool { return len(f.target.SetRequests()) == 1 })
+	env.clock.Step(29 * time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageAccepted)
+	env.clock.Step(time.Second)
+	wantApplyFailed(t, f, epoch, "got no answer within the apply timeout of 30s")
+}
+
+func testApplyDropped(t *testing.T, _ *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 9000)
+	f.target.DropAfterSet()
+	epoch := f.releaseWith(t, "connection-dropped-after-set", revision, rendered, healthSettings)
+	wantApplyFailed(t, f, epoch, "lost its connection")
+}
+
+// TestReturnRevoked checks a return to the previous revision under the
+// release that replaced it, after a promotion revoked a prefix (#133).
+func TestReturnRevoked(t *testing.T) {
+	applier := newRecordingApplier()
+	env := newAgentsEnv(t, activationConfig{applier: applier})
+	settings := cometv1alpha1.ActivationSettings{ApplyTimeoutSeconds: 30}
+	// returnAfter commits revision B under its release with revision A as
+	// recovery target, then returns to A under B's release with the prefix
+	// revoked. A originates 198.51.100.0/24 if originates is set. The
+	// reference provider renders no BGPNetwork, so such an A is never staged:
+	// the return is refused from the API server, before any render.
+	returnAfter := func(t *testing.T, name string, originates bool, revoked string) *stagingFixture {
+		t.Helper()
+		f := activationElement(t, env, name)
+		defer func() {
+			if t.Failed() {
+				t.Logf("deployment status: %+v", f.deployment(t).Status)
+			}
+		}()
+		intentA := bgpIntent("leaf1")
+		if originates {
+			intentA = append(intentA, bgpNetwork("198.51.100.0/24"))
+		}
+		revA := f.applyRevision(t, 1500, intentA...)
+		revB := f.applyRevision(t, 9000, bgpIntent("leaf1")...)
+		renderedB := f.managed(t, revB)
+		releaseB := f.release(t, name+"-b", f.releaseTarget(t, revB))
+		f.promoteWith(t, revB, renderedB, identity(releaseB), settings, &cometv1alpha1.Recovery{
+			TargetRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: revA}, TargetDependencyDigest: digestOf(revA),
+		})
+		f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
+		f.commit(t)
+		// An A that cannot render is refused before its digest counts.
+		renderedA := renderedB
+		if !originates {
+			renderedA = f.stage(t, revA)
+		}
+		f.promoteWith(t, revA, renderedA, identity(releaseB), settings, &cometv1alpha1.Recovery{
+			TargetRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: revB}, TargetDependencyDigest: digestOf(revB),
+			RevokedPrefixes: []string{revoked}, Revocations: []cometv1alpha1.Revocation{{Prefix: revoked}},
+		})
+
+		return f
+	}
+
+	t.Run("originates-a-revoked-prefix", func(t *testing.T) {
+		f := returnAfter(t, "return-revoked", true, "198.51.100.0/24")
+		d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonPromotionRefused)
+		wantRefusedFor(t, f, d, cometv1alpha1.DeploymentReasonPromotionRefused)
+		if c := acceptedCondition(d); !strings.Contains(c.Message, "originates 198.51.100.0/24") {
+			t.Errorf("Accepted message = %q, want the revoked prefix", c.Message)
+		}
+		if calls := applier.epochs(f.key); len(calls) != 1 {
+			t.Errorf("the Applier applied epochs %v, want [1]", calls)
+		}
+	})
+	t.Run("originates-no-revoked-prefix", func(t *testing.T) {
+		f := returnAfter(t, "return-unrevoked", false, "198.51.100.0/24")
+		f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
+		if calls := applier.epochs(f.key); len(calls) != 2 || calls[1] != 2 {
+			t.Errorf("the Applier applied epochs %v, want [1 2]", calls)
+		}
+	})
+}
+
+// TestApplyRestart restarts the agent between epochs and in the middle of
+// one.
+func TestApplyRestart(t *testing.T) {
+	env := newApplyEnv(t)
+	t.Run("established-in-an-earlier-epoch", func(t *testing.T) {
+		stop := env.start(t)
+		f := activationElement(t, env.stagingEnv, "earlier-epoch")
+		revision, rendered := managedWith(t, f, 1500, "192.0.2.1")
+		epoch := f.releaseWith(t, "earlier-epoch-1", revision, rendered, healthSettings)
+		env.waitWindow(t, f, epoch)
+		f.setLeaf(t, peerState("192.0.2.1"), "ESTABLISHED")
+		env.waitJudged(t, f, peerState("192.0.2.1"), "ESTABLISHED")
+		env.clock.Step(stabilization * time.Second)
+		f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+		if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0].Address != "192.0.2.1" {
+			t.Fatalf("established peers = %v, want 192.0.2.1", peers)
+		}
+		stop()
+
+		// The next epoch replaces the BGP config, and the session does not
+		// come back on the element.
+		env.start(t)
+		next := f.applyRevision(t, 9000, bgpIntent("leaf1", "192.0.2.1")...)
+		rendered = f.stage(t, next)
+		epoch = f.releaseWith(t, "earlier-epoch-2", next, rendered, healthSettings)
+		f.waitUnhealthy(t, epoch, "required peer 192.0.2.1 is not Established")
+		wantSets(t, f, 2)
+	})
+	t.Run("accepted-never-applied", func(t *testing.T) {
+		stop := env.start(t)
+		f := activationElement(t, env.stagingEnv, "never-applied")
+		revision, rendered := managedWith(t, f, 9000)
+		before := f.target.TreeJSON()
+		f.target.HoldNextSet()
+		epoch := f.releaseWith(t, "never-applied", revision, rendered, healthSettings)
+		until(t, "the Set arrives", func() bool { return len(f.target.SetRequests()) == 1 })
+		f.wantStage(t, epoch, cometv1alpha1.ActivationStageAccepted)
+		// The agent stops in the middle of the Set, which the element never
+		// applies.
+		stop()
+		f.wantStageWithDetail(t, epoch, cometv1alpha1.ActivationStageAccepted)
+
+		env.start(t)
+		wantApplyFailed(t, f, epoch, "the agent stopped after it accepted epoch")
+		if got := f.target.TreeJSON(); string(got) != string(before) {
+			t.Errorf("the element's config changed:\n%s\nwant\n%s", got, before)
+		}
+	})
+}

@@ -100,6 +100,33 @@ type ActivationJournalSpec struct {
 	// +listMapKey=epoch
 	// +kubebuilder:validation:MaxItems=64
 	Epochs []JournalEpoch `json:"epochs,omitempty"`
+
+	// EstablishedPeers are the BGP peers of the element's config that have
+	// reached Established while the agent watched them. A required peer is
+	// required to be up only once it is listed here, so adding one end of a
+	// session does not fail health while the other end does not exist yet.
+	// The agent drops a peer once it leaves the config. A rebind keeps the
+	// list, because it describes the element, not the deployment.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=256
+	EstablishedPeers []EstablishedPeer `json:"establishedPeers,omitempty"`
+}
+
+// EstablishedPeer is a BGP peer that has been Established. Two unnumbered
+// sessions with the same link-local address on different interfaces are two
+// peers.
+type EstablishedPeer struct {
+	// Address is the peer's address.
+	// +kubebuilder:validation:MaxLength=45
+	// +kubebuilder:validation:XValidation:rule="isIP(self)",message="a peer address is an IP address"
+	Address string `json:"address"`
+
+	// Interface is the interface an unnumbered session runs on, the
+	// element's name for it. Empty for any other session.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Interface string `json:"interface,omitempty"`
 }
 
 // JournalCommit is a committed epoch.

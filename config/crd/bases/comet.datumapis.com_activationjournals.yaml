@@ -220,6 +220,39 @@ spec:
                 x-kubernetes-list-map-keys:
                 - epoch
                 x-kubernetes-list-type: map
+              establishedPeers:
+                description: |-
+                  EstablishedPeers are the BGP peers of the element's config that have
+                  reached Established while the agent watched them. A required peer is
+                  required to be up only once it is listed here, so adding one end of a
+                  session does not fail health while the other end does not exist yet.
+                  The agent drops a peer once it leaves the config. A rebind keeps the
+                  list, because it describes the element, not the deployment.
+                items:
+                  description: |-
+                    EstablishedPeer is a BGP peer that has been Established. Two unnumbered
+                    sessions with the same link-local address on different interfaces are two
+                    peers.
+                  properties:
+                    address:
+                      description: Address is the peer's address.
+                      maxLength: 45
+                      type: string
+                      x-kubernetes-validations:
+                      - message: a peer address is an IP address
+                        rule: isIP(self)
+                    interface:
+                      description: |-
+                        Interface is the interface an unnumbered session runs on, the
+                        element's name for it. Empty for any other session.
+                      maxLength: 253
+                      type: string
+                  required:
+                  - address
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: atomic
               highWater:
                 description: |-
                   HighWater is the highest epoch of deploymentUID that the agent

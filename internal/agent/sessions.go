@@ -65,6 +65,8 @@ type state struct {
 // closes every session when it stops.
 type Sessions struct {
 	clock clock.Clock
+	// metrics holds each element's session state. It may be nil.
+	metrics *agentMetrics
 
 	mu      sync.Mutex
 	workers map[types.NamespacedName]*worker
@@ -133,8 +135,9 @@ func (s *Sessions) Start(ctx context.Context) error {
 	for _, w := range workers {
 		w.cancel()
 	}
-	for _, w := range workers {
+	for key, w := range workers {
 		<-w.done
+		s.metrics.sessionGone(key)
 	}
 
 	return nil
@@ -160,6 +163,7 @@ func (s *Sessions) ensure(key types.NamespacedName, want settings) state {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &worker{settings: want, cancel: cancel, done: make(chan struct{})}
 	s.workers[key] = w
+	s.metrics.session(key, w.state.phase)
 	if old != nil {
 		old.cancel()
 	}
@@ -198,6 +202,7 @@ func (s *Sessions) stop(key types.NamespacedName) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.workers, key)
+	s.metrics.sessionGone(key)
 }
 
 // publish records a worker's state and queues its element.
@@ -205,6 +210,10 @@ func (s *Sessions) publish(key types.NamespacedName, w *worker, st state) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w.state = st
+	if s.workers[key] == w {
+		// A worker that was replaced reports nothing.
+		s.metrics.session(key, st.phase)
+	}
 	for _, queue := range s.queues {
 		queue.Add(reconcile.Request{NamespacedName: key})
 	}

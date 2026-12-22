@@ -14,6 +14,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
@@ -238,22 +240,33 @@ func recordWait(release *cometv1alpha1.ReleaseAuthorization, waiting *agentWait,
 // returns when to look again. A release whose agent is silent keeps what it
 // recorded, because the agent's conditions are stale; one that is not
 // running has nothing in flight.
-func (r *releaseReconciler) trackWait(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) (time.Duration, error) {
+//
+// It reads the deployments from the cache: it decides nothing about a
+// promotion, and every deployment change reconciles the release again, so a
+// stale read is corrected on the next one. A failed read leaves the wait as
+// it was rather than holding up the status write of the reconcile.
+func (r *releaseReconciler) trackWait(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization) time.Duration {
 	switch release.Status.Phase {
 	case cometv1alpha1.ReleasePhaseUnknown:
-		return 0, nil
+		return 0
 	case cometv1alpha1.ReleasePhaseStarted:
 	default:
 		recordWait(release, nil, r.clock.Now(), r.stuckAfter)
 
-		return 0, nil
+		return 0
 	}
-	deployments, err := r.deployments(ctx, release.Namespace)
-	if err != nil {
-		return 0, err
+	var list cometv1alpha1.ConfigDeploymentList
+	if err := r.client.List(ctx, &list, client.InNamespace(release.Namespace)); err != nil {
+		log.FromContext(ctx).Error(err, "list deployments for a stuck target", "release", release.Name)
+
+		return 0
+	}
+	deployments := make(map[string]*cometv1alpha1.ConfigDeployment, len(list.Items))
+	for i := range list.Items {
+		deployments[list.Items[i].Name] = &list.Items[i]
 	}
 
-	return recordWait(release, waitingTarget(release, deployments), r.clock.Now(), r.stuckAfter), nil
+	return recordWait(release, waitingTarget(release, deployments), r.clock.Now(), r.stuckAfter)
 }
 
 // sooner returns the earlier of two requeue delays, where zero means none.

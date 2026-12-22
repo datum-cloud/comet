@@ -156,11 +156,7 @@ func (r *releaseReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	stuck, err := r.trackWait(ctx, release)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
-	result.RequeueAfter = sooner(result.RequeueAfter, stuck)
+	result.RequeueAfter = sooner(result.RequeueAfter, r.trackWait(ctx, release))
 	if equality.Semantic.DeepEqual(before.Status, release.Status) {
 		return result, nil
 	}

@@ -40,7 +40,7 @@ func TestConnectByName(t *testing.T) {
 		t.Helper()
 		element := &cometv1alpha1.NetworkElement{
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-			Spec:       cometv1alpha1.NetworkElementSpec{Site: "site-1"},
+			Spec:       cometv1alpha1.NetworkElementSpec{Site: "site-1", Serial: testSerial},
 		}
 		if err := env.Client.Create(ctx, element); err != nil {
 			t.Fatal(err)
@@ -144,6 +144,7 @@ func TestConnectByNameIdentity(t *testing.T) {
 	newElement("other-serial", otherSerial, cometv1alpha1.LifecycleActive)
 	newElement("same-serial", testSerial, cometv1alpha1.LifecycleActive)
 	newElement("retired", testSerial, cometv1alpha1.LifecycleRetired)
+	newElement("no-serial", "", cometv1alpha1.LifecycleActive)
 
 	t.Run("another serial", func(t *testing.T) {
 		_, _, err := Connect(ctx, f.config(t), Target{Element: "other-serial", Namespace: namespace, Reader: env.Client})
@@ -197,6 +198,78 @@ func TestConnectByNameIdentity(t *testing.T) {
 		}
 		if got := len(f.target.GetRequests()); got != gets {
 			t.Errorf("the target received %d Get requests for a Retired element", got-gets)
+		}
+		wantNoSocketDir(t, parent)
+	})
+
+	t.Run("no serial", func(t *testing.T) {
+		gets := len(f.target.GetRequests())
+		// With no binary for the provider, a check that came after the
+		// provider lookup would fail naming the provider instead.
+		cfg := f.config(t)
+		delete(cfg.Providers, testProvider)
+		_, _, err := Connect(ctx, cfg, Target{Element: "no-serial", Namespace: namespace, Reader: env.Client})
+		if err == nil {
+			t.Fatal("Connect returned a session to an element with no serial to verify")
+		}
+		for _, want := range []string{"element " + namespace + "/no-serial", "--serial"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to hold %q", err, want)
+			}
+		}
+		if got := f.target.Connections(); got != 0 {
+			t.Errorf("target connections = %d, want none", got)
+		}
+		if got := len(f.target.GetRequests()); got != gets {
+			t.Errorf("the target received %d Get requests for an element with no serial", got-gets)
+		}
+		wantNoSocketDir(t, parent)
+	})
+
+	t.Run("no serial, matching expected serial", func(t *testing.T) {
+		_, cleanup, err := Connect(ctx, f.config(t), Target{Element: "no-serial", Namespace: namespace, Serial: testSerial, Reader: env.Client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		if got := f.target.Connections(); got != 1 {
+			t.Errorf("target connections = %d, want 1", got)
+		}
+		cleanup()
+		wantNoConnections(t, f.target)
+		wantNoSocketDir(t, parent)
+	})
+
+	t.Run("no serial, another expected serial", func(t *testing.T) {
+		_, _, err := Connect(ctx, f.config(t), Target{Element: "no-serial", Namespace: namespace, Serial: otherSerial, Reader: env.Client})
+		if err == nil {
+			t.Fatal("Connect returned a session to an element that reports another serial than the expected one")
+		}
+		for _, want := range []string{`"` + testSerial + `"`, `"` + otherSerial + `"`, "element " + namespace + "/no-serial"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to hold %s", err, want)
+			}
+		}
+		wantNoConnections(t, f.target)
+		wantNoSocketDir(t, parent)
+	})
+
+	// The spec's serial is the one compared. An expected serial that
+	// contradicts it is refused before any connection.
+	t.Run("expected serial other than the spec's", func(t *testing.T) {
+		cfg := f.config(t)
+		delete(cfg.Providers, testProvider)
+		_, _, err := Connect(ctx, cfg, Target{Element: "same-serial", Namespace: namespace, Serial: otherSerial, Reader: env.Client})
+		if err == nil {
+			t.Fatal("Connect accepted an expected serial that differs from spec.serial")
+		}
+		for _, want := range []string{`"` + testSerial + `"`, `"` + otherSerial + `"`, "element " + namespace + "/same-serial"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to hold %s", err, want)
+			}
+		}
+		if got := f.target.Connections(); got != 0 {
+			t.Errorf("target connections = %d, want none", got)
 		}
 		wantNoSocketDir(t, parent)
 	})

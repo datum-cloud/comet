@@ -7,11 +7,14 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,6 +29,8 @@ import (
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=enrollments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=enrollments/status,verbs=get;patch
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=configdeployments,verbs=create;patch
+// +kubebuilder:rbac:groups=comet.datumapis.com,resources=rolloutpolicies,verbs=get;list;watch
+// +kubebuilder:rbac:groups=comet.datumapis.com,resources=activationjournals,verbs=get
 
 // enrollmentReconciler creates each enrolled element's ConfigDeployment, copies
 // the operator's fields into it and sets its candidate. An enrollment, its
@@ -37,12 +42,19 @@ type enrollmentReconciler struct {
 	client client.Client
 	// live reads from the API server, past the cache.
 	live client.Reader
+	// events records the warning of a restore that no authorization gives. A
+	// nil recorder records nothing.
+	events events.EventRecorder
+	// warned holds the warning last recorded for each deployment. The one
+	// worker alone reads and writes it.
+	warned map[types.NamespacedName]string
 }
 
 func (r *enrollmentReconciler) setup(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("enrollment").
-		For(&cometv1alpha1.Enrollment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, recreated))).
+		// The enrollment's labels are copied to the deployment.
+		For(&cometv1alpha1.Enrollment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}, recreated))).
 		Watches(&cometv1alpha1.NetworkElement{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(changed(candidateInputs))).
 		// This also finds a deployment whose enrollment was deleted while no
 		// controller ran.
@@ -57,6 +69,11 @@ func (r *enrollmentReconciler) setup(mgr ctrl.Manager) error {
 		Watches(&cometv1alpha1.Enrollment{}, handler.EnqueueRequestsFromMapFunc(r.namespaceEnrollments),
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, recreated))).
 		Watches(&cometv1alpha1.NetworkElement{}, handler.EnqueueRequestsFromMapFunc(r.namespaceEnrollments), builder.WithPredicates(changed(failureDomain))).
+		// A drifted deployment's candidate depends on its rollout policy and on
+		// the standing DriftRestore that the policy names.
+		Watches(&cometv1alpha1.RolloutPolicy{}, handler.EnqueueRequestsFromMapFunc(r.namespaceEnrollments),
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, recreated))).
+		Watches(&cometv1alpha1.ReleaseAuthorization{}, handler.EnqueueRequestsFromMapFunc(r.namespaceEnrollments), builder.WithPredicates(standing, changed(restoreInputs))).
 		Complete(r)
 }
 
@@ -228,21 +245,23 @@ func (r *enrollmentReconciler) desired(ctx context.Context, enrollment *cometv1a
 	var candidate *cometv1alpha1.RolloutObjectReference
 	if enrollment.Spec.Source != cometv1alpha1.ConfigSourceBaseline {
 		var err error
-		if candidate, err = r.candidate(ctx, element, stored); err != nil {
+		if candidate, err = r.candidate(ctx, enrollment, element, stored); err != nil {
 			return nil, metav1.Condition{}, err
 		}
 	}
 	desired, accepted := follow(stored, &enrollment.Spec, candidate)
+	desired.Labels = deploymentLabels(stored.Labels, enrollment.Labels)
 
 	return desired, accepted, nil
 }
 
 // candidate returns the revision the agent is to stage for the deployment. A
 // started release that has not finished with the deployment decides it.
-// Otherwise it is held, the candidate the deployment has, unless
-// currentRevisionRef names another revision that is safe to take:
+// After it a drift restore does, with the deployment's committed revision:
+// docs/design.md#drift. Otherwise it is held, the candidate the deployment
+// has, unless currentRevisionRef names another revision that is safe to take:
 // docs/design.md#resolving-intent.
-func (r *enrollmentReconciler) candidate(ctx context.Context, element *cometv1alpha1.NetworkElement, stored *cometv1alpha1.ConfigDeployment) (*cometv1alpha1.RolloutObjectReference, error) {
+func (r *enrollmentReconciler) candidate(ctx context.Context, enrollment *cometv1alpha1.Enrollment, element *cometv1alpha1.NetworkElement, stored *cometv1alpha1.ConfigDeployment) (*cometv1alpha1.RolloutObjectReference, error) {
 	held := stored.Spec.CandidateRevisionRef
 	var releases cometv1alpha1.ReleaseAuthorizationList
 	if err := r.client.List(ctx, &releases, client.InNamespace(element.Namespace)); err != nil {
@@ -251,6 +270,13 @@ func (r *enrollmentReconciler) candidate(ctx context.Context, element *cometv1al
 	if name := heldRevision(stored, releases.Items); name != "" {
 		// Its release keeps the revision from cleanup. If it is missing all the
 		// same, the release fails.
+		return &cometv1alpha1.RolloutObjectReference{Name: name}, nil
+	}
+	name, err := r.restoreCandidate(ctx, enrollment, stored, releases.Items)
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
 		return &cometv1alpha1.RolloutObjectReference{Name: name}, nil
 	}
 
@@ -310,7 +336,7 @@ func (r *enrollmentReconciler) store(ctx context.Context, stored, desired *comet
 
 		return desired, nil
 	}
-	if equality.Semantic.DeepEqual(stored.Spec, desired.Spec) {
+	if equality.Semantic.DeepEqual(stored.Spec, desired.Spec) && maps.Equal(stored.Labels, desired.Labels) {
 		return stored, nil
 	}
 	if err := r.client.Patch(ctx, desired, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -460,6 +486,9 @@ type deploymentState struct {
 	condition          metav1.Condition
 	// outcome of the active epoch ends a release's hold on the candidate.
 	outcome epochOutcome
+	// drifted, detectedAt and degraded decide a drift restore's candidate.
+	drifted, degraded bool
+	detectedAt        metav1.Time
 }
 
 func deploymentInputs(deployment *cometv1alpha1.ConfigDeployment) deploymentState {
@@ -467,6 +496,11 @@ func deploymentInputs(deployment *cometv1alpha1.ConfigDeployment) deploymentStat
 		generation:         deployment.Generation,
 		observedGeneration: deployment.Status.ObservedGeneration,
 		outcome:            activeOutcome(deployment),
+		drifted:            drifted(deployment),
+		degraded:           meta.IsStatusConditionTrue(deployment.Status.Conditions, cometv1alpha1.DeploymentConditionDegraded),
+	}
+	if drift := deployment.Status.Drift; drift != nil {
+		s.detectedAt = drift.DetectedAt
 	}
 	if staged := deployment.Status.Staged; staged != nil {
 		s.staged, s.class = staged.Revision, staged.Class

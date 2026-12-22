@@ -41,9 +41,11 @@ type Target struct {
 	Port          int32
 	TLSServerName string
 
-	// Serial is the serial an element reached by flags must report. Empty
-	// means the serial is not checked. An element in a cluster is checked
-	// against its spec.serial instead.
+	// Serial is the serial the element must report. An element reached by
+	// flags is not checked when it is empty. An element in a cluster is
+	// checked against its spec.serial, and against Serial only when it has
+	// none: it is then required, and a Serial that differs from spec.serial
+	// is refused.
 	Serial string
 
 	// PlatformFile is a Platform manifest on disk, for an element outside a
@@ -62,13 +64,13 @@ func (t *Target) AddFlags(fs *pflag.FlagSet) {
 	fs.StringSliceVar(&t.Addresses, "address", nil, "Reach the element at this address or host name instead of reading it from the cluster; repeat to try several in order")
 	fs.Int32Var(&t.Port, "port", 0, fmt.Sprintf("gNMI port, with --address (default %d)", cometv1alpha1.DefaultGNMIPort))
 	fs.StringVar(&t.TLSServerName, "tls-server-name", "", "Name the element's certificate must carry, with --address (default: the address)")
-	fs.StringVar(&t.Serial, "serial", "", "Serial the element must report, with --address (default: not checked)")
+	fs.StringVar(&t.Serial, "serial", "", "Serial the element must report (default: the element's spec.serial; with --address, not checked)")
 	fs.StringVar(&t.PlatformFile, "platform-file", "", "Platform manifest file, with --address")
 }
 
 // offCluster reports whether t reaches the element by flags.
 func (t *Target) offCluster() bool {
-	return len(t.Addresses) > 0 || t.PlatformFile != "" || t.Port != 0 || t.TLSServerName != "" || t.Serial != ""
+	return len(t.Addresses) > 0 || t.PlatformFile != "" || t.Port != 0 || t.TLSServerName != ""
 }
 
 // Connection is an open gNMI session to one element and the provider that
@@ -103,8 +105,10 @@ type Connection struct {
 // none to an element whose spec.lifecycle is Retired.
 //
 // It returns no session unless the element reports the expected serial: the
-// spec.serial of an element in a cluster, or Target.Serial for one reached by
-// flags. Without an expected serial the element's identity is not checked.
+// spec.serial of an element in a cluster, or Target.Serial when the element
+// has none or is reached by flags. An element in a cluster with neither is
+// refused before the provider starts. An element reached by flags without
+// Target.Serial is not checked.
 func Connect(ctx context.Context, cfg *Config, target Target) (*Connection, func(), error) {
 	conn := &Connection{}
 	reach, err := resolve(ctx, cfg, &target, conn)
@@ -150,7 +154,7 @@ func Connect(ctx context.Context, cfg *Config, target Target) (*Connection, func
 	}
 
 	expected := target.Serial
-	if conn.Element != nil {
+	if conn.Element != nil && conn.Element.Spec.Serial != "" {
 		expected = conn.Element.Spec.Serial
 	}
 	if err := checkSerial(ctx, conn.Session, expected); err != nil {
@@ -256,6 +260,14 @@ func resolve(ctx context.Context, cfg *Config, target *Target, conn *Connection)
 	conn.Element = element
 	if element.Spec.Lifecycle == cometv1alpha1.LifecycleRetired {
 		return nil, fmt.Errorf("%s is Retired (spec.lifecycle): comet opens no session to a retired element", target.describe())
+	}
+	switch serial := element.Spec.Serial; {
+	case serial == "" && target.Serial == "":
+		// The agent refuses such an element too. Nothing says which device
+		// should answer, so nothing could tell another one from it.
+		return nil, fmt.Errorf("%s has no spec.serial to verify the device against: pass the serial it must report with --serial", target.describe())
+	case serial != "" && target.Serial != "" && serial != target.Serial:
+		return nil, fmt.Errorf("%s has spec.serial %q, but --serial names %q: drop --serial, or correct the one that is wrong", target.describe(), serial, target.Serial)
 	}
 	resolved := element.Status.Resolved
 	switch {

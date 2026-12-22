@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -52,6 +53,12 @@ type releaseReconciler struct {
 	// stuckAfter is how long a promoted target may wait for the agent to
 	// accept its epoch before the release reports it as stuck.
 	stuckAfter time.Duration
+
+	// restoring holds the drift restores seen in flight, by deployment UID,
+	// and restoreRefusals the last refusal reported for each. Both serve
+	// events only, and the one worker alone reads and writes them.
+	restoring       map[types.UID]restoreSeen
+	restoreRefusals map[types.UID]string
 }
 
 func (r *releaseReconciler) setup(mgr ctrl.Manager) error {
@@ -110,7 +117,9 @@ func (r *releaseReconciler) outstandingReleases(ctx context.Context, obj client.
 	}
 	var requests []reconcile.Request
 	for i := range releases.Items {
-		if releases.Items[i].Outstanding() {
+		// A standing DriftRestore is not outstanding, and restores on the
+		// same changes.
+		if a := &releases.Items[i]; a.Outstanding() || restores(a) && a.DeletionTimestamp.IsZero() {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&releases.Items[i])})
 		}
 	}
@@ -123,6 +132,13 @@ func (r *releaseReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	release, err := find[cometv1alpha1.ReleaseAuthorization](ctx, r.live, req.NamespacedName)
 	if err != nil || release == nil {
 		return reconcile.Result{}, err
+	}
+	if restores(release) {
+		if !release.DeletionTimestamp.IsZero() {
+			return reconcile.Result{}, nil
+		}
+
+		return r.restoreDrift(ctx, release)
 	}
 	// A started release is deleted only together with its namespace.
 	if !release.Outstanding() || !release.DeletionTimestamp.IsZero() {

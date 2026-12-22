@@ -270,6 +270,17 @@ func TestCheckReturn(t *testing.T) {
 	if v, err := checkReturn(d, release, previous); err != nil || v != nil {
 		t.Errorf("the release's own revision: verdict %+v, %v, want none", v, err)
 	}
+	// A drift restore names no revision, so no release checked the committed
+	// one against what is revoked now.
+	restore := &cometv1alpha1.ReleaseAuthorization{Spec: cometv1alpha1.ReleaseAuthorizationSpec{Type: cometv1alpha1.ReleaseTypeDriftRestore}}
+	v, err = checkReturn(d, restore, previous)
+	if err != nil || v == nil || !v.final || v.reason != cometv1alpha1.DeploymentReasonPromotionRefused || !strings.Contains(v.message, "originates 192.0.2.0/25") {
+		t.Errorf("a drift restore of a revision that originates a revoked prefix: verdict %+v, %v, want final PromotionRefused", v, err)
+	}
+	d.Spec.Recovery.RevokedPrefixes = []string{"203.0.113.0/24"}
+	if v, err := checkReturn(d, restore, previous); err != nil || v != nil {
+		t.Errorf("a drift restore of a revision that originates no revoked prefix: verdict %+v, %v, want none", v, err)
+	}
 }
 
 // Leaves of the reference platform's health table.

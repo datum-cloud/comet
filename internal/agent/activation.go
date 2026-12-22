@@ -49,6 +49,11 @@ const clusterNamespace = "kube-system"
 // An agent that stops after the Accepted write and before Apply returns
 // leaves the epoch Accepted and never applied. Only resuming or recovering
 // it from the journal, which #54 adds, moves it on.
+//
+// An agent without an Applier still creates and binds each element's journal
+// while its deployment is at epoch zero, so a deployment promoted before the
+// agent can apply needs no adoption. It accepts no epoch and reports
+// ActivationNotSupported.
 type Applier interface {
 	Apply(ctx context.Context, a *Activation) error
 }
@@ -137,18 +142,16 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	} else if err != nil || !r.elements.holds(&element) {
 		return reconcile.Result{}, nil
 	}
-	if r.config.applier == nil {
-		if d.Spec.ActivationEpoch == 0 {
-			return reconcile.Result{}, nil
-		}
-
-		return reconcile.Result{}, r.report(ctx, &d, nil, waiting(cometv1alpha1.DeploymentReasonActivationNotSupported,
-			"this agent cannot apply a revision yet, so it accepts no epoch of deployment %s", d.Name), nil)
-	}
-
+	// The journal is bound first, also by an agent that cannot apply, so a
+	// deployment promoted later has one. Binding reads and writes only the
+	// API server, never the element.
 	journal, conflict, err := r.bind(ctx, &d)
 	if err != nil {
 		return reconcile.Result{}, err
+	}
+	if r.config.applier == nil {
+		return reconcile.Result{}, r.report(ctx, &d, journal, waiting(cometv1alpha1.DeploymentReasonActivationNotSupported,
+			"this agent cannot apply a revision yet, so it accepts no epoch of deployment %s", d.Name), conflict)
 	}
 	if conflict != nil {
 		// Without a journal there is no binding to report.

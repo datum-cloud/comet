@@ -624,7 +624,7 @@ sequenceDiagram
 
 ### Accepting an epoch
 
-The agent decides on each deployment's active epoch before it sends anything, and reports the answer in the `Accepted` condition, whose `observedGeneration` is the generation it decided for. An epoch it accepts goes to the `Applier`, once. Until comet-agent has an `Applier`, it reports `ActivationNotSupported` for every promoted deployment and does nothing else.
+The agent decides on each deployment's active epoch before it sends anything, and reports the answer in the `Accepted` condition, whose `observedGeneration` is the generation it decided for. An epoch it accepts goes to the `Applier`, once. Until comet-agent has an `Applier`, it creates and binds journals by the rules below, which touches only the API server, reports `ActivationNotSupported` for every deployment, and does nothing else.
 
 **The journal comes first.** One `ActivationJournal` per element, named after it and bound to a deployment UID and the cluster ID, the UID of the `kube-system` namespace.
 

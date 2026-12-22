@@ -741,11 +741,28 @@ func testActivationMissingJournal(t *testing.T, env *testenv.Env, applier *recor
 }
 
 // TestActivationNotSupported runs an agent without an Applier, as
-// comet-agent is until it can apply. It accepts nothing and creates no
-// journal.
+// comet-agent is until it can apply. It accepts nothing, and binds a journal
+// only for a deployment that was never promoted.
 func TestActivationNotSupported(t *testing.T) {
 	env := newAgentsEnv(t, activationConfig{})
-	testActivationMissingJournal(t, env.Env, newRecordingApplier(), cometv1alpha1.DeploymentReasonActivationNotSupported)
+	t.Run("epoch-zero", func(t *testing.T) {
+		f := activationElement(t, env, "not-supported")
+		t.Cleanup(func() { wantNoSets(t, env, f) })
+		f.deploy(t, cometv1alpha1.ConfigSourceShadow, "")
+		d := f.waitAccepted(t, cometv1alpha1.DeploymentReasonActivationNotSupported)
+		j := f.waitJournal(t)
+		if j.Spec.DeploymentUID != string(d.UID) || j.Spec.ClusterID == "" || j.Spec.HighWater != 0 || len(j.Spec.Epochs) != 0 {
+			t.Errorf("journal = %+v, want one bound to deployment %s at high-water mark 0", j.Spec, d.UID)
+		}
+		until(t, "the binding is reported", func() bool {
+			d = f.deployment(t)
+
+			return d.Status.BoundDeploymentUID == string(d.UID) && d.Status.ClusterID == j.Spec.ClusterID
+		})
+	})
+	t.Run("promoted", func(t *testing.T) {
+		testActivationMissingJournal(t, env.Env, newRecordingApplier(), cometv1alpha1.DeploymentReasonActivationNotSupported)
+	})
 }
 
 // TestActivationChangedBetweenPasses refuses an epoch for good on the first

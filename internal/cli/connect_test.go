@@ -108,8 +108,8 @@ func TestConnectByFlagsSerial(t *testing.T) {
 	}
 }
 
-// The serial flag is registered beside the address flag, and belongs to an
-// element reached by flags.
+// The serial flag is registered beside the address flag, and goes with an
+// element named in the cluster as well as with one reached by flags.
 func TestSerialFlag(t *testing.T) {
 	var target Target
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
@@ -120,10 +120,8 @@ func TestSerialFlag(t *testing.T) {
 	if target.Serial != testSerial {
 		t.Errorf("serial = %q, want %q", target.Serial, testSerial)
 	}
-	target.Element = "leaf-1"
-	_, _, err := Connect(t.Context(), &Config{}, target)
-	if err == nil || !strings.Contains(err.Error(), "--address") {
-		t.Errorf("error = %v, want --serial alone to need --address", err)
+	if target.offCluster() {
+		t.Error("--serial alone makes the element one reached by flags")
 	}
 }
 

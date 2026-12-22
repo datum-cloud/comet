@@ -182,8 +182,13 @@ refuses a provider that makes no such declaration or declares another version.
 `comet` checks that the device that answers is the element you named:
 
 - An element read from the cluster must report the serial in its
-  `spec.serial`. `comet` refuses another serial and names both. An element
-  without `spec.serial` is not checked.
+  `spec.serial`. `comet` refuses another serial and names both.
+- An element read from the cluster without `spec.serial` is refused before
+  `comet` starts a provider or connects to it, as the agent refuses it. Pass
+  `--serial` to name the serial it must report. `comet` then compares that
+  one.
+- `--serial` for an element that has a `spec.serial` must name the same
+  serial. `comet` refuses another one and names both.
 - With `--address`, pass `--serial` to name the serial the element must
   report. Without it the serial is not checked.
 - An element whose `spec.lifecycle` is `Retired` is refused before `comet`

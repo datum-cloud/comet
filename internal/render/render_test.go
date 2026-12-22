@@ -185,9 +185,9 @@ func operationsAt(r *Rendered) map[string]string {
 // TestRequestDigest checks that the digest of the request Render made is the
 // rendered digest, and that an extension the agent adds does not change it.
 func TestRequestDigest(t *testing.T) {
-	in := input(t, ethernetPort("eth1", ""))
+	in := input(t, ethernetPort("eth2", ""))
 	in.Interfaces = []gnmi.Interface{
-		{Name: "eth1", Type: "ethernetCsmacd", Configured: true},
+		{Name: "eth2", Type: "ethernetCsmacd", Configured: true},
 		{Name: "lo1", Type: "softwareLoopback", Configured: true},
 	}
 	r := mustRender(t, &provider{}, in)

@@ -277,9 +277,9 @@ func peerState(address string) string {
 	return fmt.Sprintf("/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp/neighbors/neighbor[neighbor-address=%s]/state/session-state", address)
 }
 
-func operState(name string) string {
-	return fmt.Sprintf("/interfaces/interface[name=%s]/state/oper-status", name)
-}
+// eth1OperState is eth1's oper-status leaf, the only interface the judge's
+// cases require.
+const eth1OperState = "/interfaces/interface[name=eth1]/state/oper-status"
 
 func leafAt(t *testing.T, path, value string) gnmi.Leaf {
 	t.Helper()
@@ -314,7 +314,7 @@ func TestHealthJudge(t *testing.T) {
 		for _, p := range newJudge().paths() {
 			got = append(got, watchKey(p))
 		}
-		want := []string{peerState("192.0.2.1"), peerState("192.0.2.2"), peerState("fe80::1"), operState("eth1")}
+		want := []string{peerState("192.0.2.1"), peerState("192.0.2.2"), peerState("fe80::1"), eth1OperState}
 		slices.Sort(got)
 		slices.Sort(want)
 		if !slices.Equal(got, want) {
@@ -324,7 +324,7 @@ func TestHealthJudge(t *testing.T) {
 	t.Run("healthy", func(t *testing.T) {
 		j := newJudge()
 		j.observe(leafAt(t, peerState("192.0.2.1"), "ESTABLISHED"))
-		j.observe(leafAt(t, operState("eth1"), "UP"))
+		j.observe(leafAt(t, eth1OperState, "UP"))
 		if pending, why := j.verdict(); !pending || why != "" {
 			t.Errorf("before the sync: verdict = %v, %q, want pending", pending, why)
 		}
@@ -336,7 +336,7 @@ func TestHealthJudge(t *testing.T) {
 	})
 	t.Run("established before and down now", func(t *testing.T) {
 		j := newJudge()
-		j.observe(leafAt(t, operState("eth1"), "UP"))
+		j.observe(leafAt(t, eth1OperState, "UP"))
 		j.observe(leafAt(t, peerState("192.0.2.1"), "ACTIVE"))
 		j.sync()
 		if _, why := j.verdict(); why != "required peer 192.0.2.1 is not Established" {
@@ -345,7 +345,7 @@ func TestHealthJudge(t *testing.T) {
 	})
 	t.Run("new peer drops once up", func(t *testing.T) {
 		j := newJudge()
-		j.observe(leafAt(t, operState("eth1"), "UP"))
+		j.observe(leafAt(t, eth1OperState, "UP"))
 		j.observe(leafAt(t, peerState("192.0.2.1"), "ESTABLISHED"))
 		j.sync()
 		j.observe(leafAt(t, peerState("192.0.2.2"), "ESTABLISHED"))
@@ -360,7 +360,7 @@ func TestHealthJudge(t *testing.T) {
 	t.Run("interface down", func(t *testing.T) {
 		j := newJudge()
 		j.observe(leafAt(t, peerState("192.0.2.1"), "ESTABLISHED"))
-		j.observe(leafAt(t, operState("eth1"), "DOWN"))
+		j.observe(leafAt(t, eth1OperState, "DOWN"))
 		j.sync()
 		if _, why := j.verdict(); why != "required interface eth1 is not up" {
 			t.Errorf("verdict = %q, want eth1 down", why)
@@ -369,7 +369,7 @@ func TestHealthJudge(t *testing.T) {
 	t.Run("config changed", func(t *testing.T) {
 		j := newJudge()
 		j.observe(leafAt(t, peerState("192.0.2.1"), "ESTABLISHED"))
-		j.observe(leafAt(t, operState("eth1"), "UP"))
+		j.observe(leafAt(t, eth1OperState, "UP"))
 		j.sync()
 		j.configChanged("the owned config changed")
 		if _, why := j.verdict(); why != "the owned config changed" {

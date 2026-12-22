@@ -139,9 +139,11 @@ func (e *applyEnv) waitWindow(t *testing.T, f *stagingFixture, epoch int64) {
 	}
 }
 
-// bgpIntent is a BGP instance in the default network instance and a neighbor
-// per address.
-func bgpIntent(element string, addresses ...string) []cometv1alpha1.RevisionResource {
+// bgpIntent is a BGP instance of element leaf1 in the default network
+// instance, and a neighbor per address. eth1Intent names leaf1 too, and a
+// revision's objects all name one element.
+func bgpIntent(addresses ...string) []cometv1alpha1.RevisionResource {
+	const element = "leaf1"
 	families := []map[string]string{{"afi": "ipv4", "safi": "unicast"}}
 	resource := func(kind, name string, spec map[string]any) cometv1alpha1.RevisionResource {
 		spec["networkElementRef"] = map[string]string{"name": element}
@@ -323,8 +325,7 @@ func TestApply(t *testing.T) {
 // intent staged, and returns the revision and its rendered digest.
 func managedWith(t *testing.T, f *stagingFixture, mtu int, peers ...string) (string, string) {
 	t.Helper()
-	// eth1Intent names element leaf1, and a revision's objects all name one.
-	revision := f.applyRevision(t, mtu, bgpIntent("leaf1", peers...)...)
+	revision :=f.applyRevision(t, mtu, bgpIntent(peers...)...)
 	defer func() {
 		if t.Failed() {
 			t.Logf("deployment status: %+v", f.deployment(t).Status)
@@ -484,12 +485,12 @@ func TestReturnRevoked(t *testing.T) {
 				t.Logf("deployment status: %+v", f.deployment(t).Status)
 			}
 		}()
-		intentA := bgpIntent("leaf1")
+		intentA := bgpIntent()
 		if originates {
 			intentA = append(intentA, bgpNetwork("198.51.100.0/24"))
 		}
 		revA := f.applyRevision(t, 1500, intentA...)
-		revB := f.applyRevision(t, 9000, bgpIntent("leaf1")...)
+		revB := f.applyRevision(t, 9000, bgpIntent()...)
 		renderedB := f.managed(t, revB)
 		releaseB := f.release(t, name+"-b", f.releaseTarget(t, revB))
 		f.promoteWith(t, revB, renderedB, identity(releaseB), settings, &cometv1alpha1.Recovery{
@@ -552,7 +553,7 @@ func TestApplyRestart(t *testing.T) {
 		// The next epoch replaces the BGP config, and the session does not
 		// come back on the element.
 		env.start(t)
-		next := f.applyRevision(t, 9000, bgpIntent("leaf1", "192.0.2.1")...)
+		next := f.applyRevision(t, 9000, bgpIntent("192.0.2.1")...)
 		rendered = f.stage(t, next)
 		epoch = f.releaseWith(t, "earlier-epoch-2", next, rendered, healthSettings)
 		f.waitUnhealthy(t, epoch, "required peer 192.0.2.1 is not Established")

@@ -231,6 +231,14 @@ type NetworkElementSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	FailureDomain string `json:"failureDomain,omitempty"`
 
+	// PlatformRef names the Platform the Fleet sync derived for the element,
+	// from the element's Fleet device type. Only the sync writes it. It is
+	// the last resort: spec.reach.platformRef and a NetworkElementBinding
+	// both win over it.
+	//
+	// +optional
+	PlatformRef *InventoryObjectReference `json:"platformRef,omitempty"`
+
 	// Reach is how to reach the element. A value here wins over a
 	// NetworkElementBinding.
 	//
@@ -342,7 +350,7 @@ type ResolvedReach struct {
 
 // ResolvedSource is the kind of place a resolved value came from.
 //
-// +kubebuilder:validation:Enum=Spec;Binding;Default
+// +kubebuilder:validation:Enum=Spec;Binding;Default;Inventory
 type ResolvedSource string
 
 const (
@@ -354,6 +362,10 @@ const (
 
 	// ResolvedSourceDefault is comet's own default.
 	ResolvedSourceDefault ResolvedSource = "Default"
+
+	// ResolvedSourceInventory is a value the Fleet sync derived and wrote to
+	// the element's spec outside spec.reach, such as spec.platformRef.
+	ResolvedSourceInventory ResolvedSource = "Inventory"
 )
 
 // ResolvedFieldSource is where one resolved value came from.

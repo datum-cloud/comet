@@ -19,8 +19,10 @@ its own.
 
 ## Before you start
 
-- The element has a `NetworkElement` with its serial, and its `Ready`
-  condition is true.
+- The element has a `NetworkElement` with its serial recorded in
+  `spec.serial`, and its `Ready` condition is true. The import refuses an
+  element that reports another serial, so a different device at the same
+  address is never imported.
 - Its `Platform` is ready, and names the paths comet owns on the element in
   `spec.ownedPaths`.
 - Your workstation has a [config file](../README.md#config-file) that names
@@ -98,8 +100,8 @@ Error: the provider of platform router-os cannot represent 1 of the leaves that 
 ```
 
 It then writes nothing for the element: no file, and nothing on standard
-output. Files already in the directory stay as they were. Objects without those leaves would remove them from the element on the
-first release.
+output. Files already in the directory stay as they were. Objects without
+those leaves would remove them from the element on the first release.
 
 To go on, do one of these and import again:
 
@@ -112,11 +114,13 @@ To go on, do one of these and import again:
 ### An element that is not in the cluster
 
 `--address` and `--platform-file` reach an element without reading a cluster.
-`--namespace` is then required, because the objects are written for it:
+`--namespace` is then required, because the objects are written for it. Pass
+`--serial` with the serial the element must report:
 
 ```sh
 comet element import leaf-1 --namespace network \
-  --address 192.0.2.10 --platform-file platform.yaml --output-dir network/leaf-1
+  --address 192.0.2.10 --serial SN0001 --platform-file platform.yaml \
+  --output-dir network/leaf-1
 ```
 
 ## 3. Shadow

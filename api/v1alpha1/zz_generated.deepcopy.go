@@ -1851,6 +1851,11 @@ func (in *NetworkElementSpec) DeepCopyInto(out *NetworkElementSpec) {
 		*out = new(FleetDeviceReference)
 		**out = **in
 	}
+	if in.PlatformRef != nil {
+		in, out := &in.PlatformRef, &out.PlatformRef
+		*out = new(InventoryObjectReference)
+		**out = **in
+	}
 	if in.Reach != nil {
 		in, out := &in.Reach, &out.Reach
 		*out = new(ElementReach)

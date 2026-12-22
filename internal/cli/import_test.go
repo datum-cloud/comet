@@ -31,7 +31,6 @@ import (
 const (
 	importElement   = "leaf-1"
 	importNamespace = "fabric-1"
-	importSerial    = "SN-0001"
 )
 
 // Config that the reference provider covers. Nothing refers to the prefix
@@ -75,7 +74,6 @@ type importFixture struct {
 func newImportFixture(t *testing.T, config string) *importFixture {
 	t.Helper()
 	f := &importFixture{connectFixture: newConnectFixture(t, func(c *gnmitest.Config) {
-		c.Serial = importSerial
 		c.SoftwareVersion = reference.OSTrain
 		c.InitialConfig = []byte(config)
 	})}
@@ -106,7 +104,7 @@ spec:
 
 // byFlags reaches the fixture's element by flags.
 func (f *importFixture) byFlags() Target {
-	return Target{Element: importElement, Namespace: importNamespace, Addresses: []string{f.host}, Port: f.port, PlatformFile: f.platformFile}
+	return Target{Element: importElement, Namespace: importNamespace, Addresses: []string{f.host}, Port: f.port, Serial: testSerial, PlatformFile: f.platformFile}
 }
 
 // run runs "comet element import" on the fixture's element with the extra
@@ -115,7 +113,7 @@ func (f *importFixture) run(t *testing.T, extra ...string) (stdout, stderr strin
 	t.Helper()
 	args := append([]string{
 		"--config", f.configFile, "element", "import", importElement, "--namespace", importNamespace,
-		"--address", f.host, "--port", strconv.Itoa(int(f.port)), "--platform-file", f.platformFile,
+		"--address", f.host, "--port", strconv.Itoa(int(f.port)), "--serial", testSerial, "--platform-file", f.platformFile,
 	}, extra...)
 	var out, errOut bytes.Buffer
 	code = Run(args, &out, &errOut, "test")
@@ -424,7 +422,7 @@ func TestElementImportByFlagsNeedsNamespace(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := Run([]string{
 		"--config", f.configFile, "element", "import", importElement,
-		"--address", f.host, "--port", strconv.Itoa(int(f.port)), "--platform-file", f.platformFile,
+		"--address", f.host, "--port", strconv.Itoa(int(f.port)), "--serial", testSerial, "--platform-file", f.platformFile,
 	}, &out, &errOut, "test")
 	if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "--namespace") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want exit 1 naming --namespace", code, out.String(), errOut.String())
@@ -437,7 +435,7 @@ func TestElementImportByFlagsNeedsNamespace(t *testing.T) {
 // An element whose ports are all at the unused-port config, with no
 // definition, imports to no object. The command says so and writes nothing.
 func TestElementImportNothingToWrite(t *testing.T) {
-	f := newImportFixture(t, `{"interfaces": {"interface": [`+importUnusedPort+`]}}`)
+	f := newImportFixture(t, strings.TrimSuffix(chassisConfig, "}")+`, "interfaces": {"interface": [`+importUnusedPort+`]}}`)
 	dir := filepath.Join(t.TempDir(), "not-created")
 	for mode, extra := range map[string][]string{"directory": {"--output-dir", dir}, "standard output": nil} {
 		stdout, stderr, code := f.run(t, extra...)

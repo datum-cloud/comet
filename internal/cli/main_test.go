@@ -142,6 +142,20 @@ func wantNoSocketDir(t *testing.T, parent string) {
 	}
 }
 
+// wantConnections fails unless the fake target comes to hold want open
+// connections. It waits, because the target sees a connection close after the
+// client has closed it.
+func wantConnections(t *testing.T, target *gnmitest.Target, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for target.Connections() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("target connections = %d, want %d", target.Connections(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // wantExited fails unless the process pid has exited and been reaped.
 func wantExited(t *testing.T, pid int) {
 	t.Helper()
@@ -163,7 +177,14 @@ const (
 	testPassword   = "not-a-real-password"
 	testProvider   = "reference"
 	testServerName = "element.example.com"
+
+	// testSerial is the serial the fake target reports.
+	testSerial = "SN0001"
 )
+
+// chassisConfig gives the fake target the one chassis component that carries
+// its serial.
+const chassisConfig = `{"components": {"component": [{"name": "chassis", "state": {"type": "openconfig-platform-types:CHASSIS"}}]}}`
 
 // connectFixture is a fake gNMI target and a config file whose credentials it
 // accepts.
@@ -194,7 +215,10 @@ func newConnectFixture(t *testing.T) *connectFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := gnmitest.Start(gnmitest.Config{Certificate: server, ClientCAs: ca.Pool(), Username: testUsername, Password: testPassword})
+	target, err := gnmitest.Start(gnmitest.Config{
+		Certificate: server, ClientCAs: ca.Pool(), Username: testUsername, Password: testPassword,
+		Serial: testSerial, InitialConfig: []byte(chassisConfig),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

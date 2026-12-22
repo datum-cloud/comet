@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -256,4 +257,43 @@ func TestCredentialsNameWhatIsMissing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A key file and a password file that others than the owner can read are
+// each refused by name, before either is read.
+func TestCredentialsRefusePublicFiles(t *testing.T) {
+	for name, file := range map[string]string{"key": "client.key", "password file": "password"} {
+		for _, mode := range []os.FileMode{0o640, 0o604, 0o644} {
+			t.Run(fmt.Sprintf("%s %04o", name, mode), func(t *testing.T) {
+				f := newConnectFixture(t)
+				path := filepath.Join(f.dir, file)
+				if err := os.Chmod(path, mode); err != nil {
+					t.Fatal(err)
+				}
+				_, err := f.config(t).credentials()
+				if err == nil {
+					t.Fatalf("credentials accepted %s with mode %04o", file, mode)
+				}
+				if !strings.Contains(err.Error(), path) {
+					t.Errorf("error = %q, want it to name %s", err, path)
+				}
+				if strings.Contains(err.Error(), testPassword) {
+					t.Errorf("error = %q holds the password", err)
+				}
+			})
+		}
+	}
+
+	// Files only the owner can use are accepted, whatever the owner's bits.
+	t.Run("private", func(t *testing.T) {
+		f := newConnectFixture(t)
+		for _, file := range []string{"client.key", "password"} {
+			if err := os.Chmod(filepath.Join(f.dir, file), 0o400); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := f.config(t).credentials(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

@@ -40,6 +40,11 @@ type Target struct {
 	Port          int32
 	TLSServerName string
 
+	// Serial is the serial an element reached by flags must report. Empty
+	// means the serial is not checked. An element in a cluster is checked
+	// against its spec.serial instead.
+	Serial string
+
 	// PlatformFile is a Platform manifest on disk, for an element outside a
 	// cluster.
 	PlatformFile string
@@ -56,12 +61,13 @@ func (t *Target) AddFlags(fs *pflag.FlagSet) {
 	fs.StringSliceVar(&t.Addresses, "address", nil, "Reach the element at this address or host name instead of reading it from the cluster; repeat to try several in order")
 	fs.Int32Var(&t.Port, "port", 0, fmt.Sprintf("gNMI port, with --address (default %d)", cometv1alpha1.DefaultGNMIPort))
 	fs.StringVar(&t.TLSServerName, "tls-server-name", "", "Name the element's certificate must carry, with --address (default: the address)")
+	fs.StringVar(&t.Serial, "serial", "", "Serial the element must report, with --address (default: not checked)")
 	fs.StringVar(&t.PlatformFile, "platform-file", "", "Platform manifest file, with --address")
 }
 
 // offCluster reports whether t reaches the element by flags.
 func (t *Target) offCluster() bool {
-	return len(t.Addresses) > 0 || t.PlatformFile != "" || t.Port != 0 || t.TLSServerName != ""
+	return len(t.Addresses) > 0 || t.PlatformFile != "" || t.Port != 0 || t.TLSServerName != "" || t.Serial != ""
 }
 
 // Connection is an open gNMI session to one element and the provider that
@@ -92,7 +98,12 @@ type Connection struct {
 // function waits for it, so call it before the process exits.
 //
 // It opens no gNMI connection unless the provider's declaration for
-// Platform.spec.providerPlatform carries Platform.spec.semanticsVersion.
+// Platform.spec.providerPlatform carries Platform.spec.semanticsVersion, and
+// none to an element whose spec.lifecycle is Retired.
+//
+// It returns no session unless the element reports the expected serial: the
+// spec.serial of an element in a cluster, or Target.Serial for one reached by
+// flags. Without an expected serial the element's identity is not checked.
 func Connect(ctx context.Context, cfg *Config, target Target) (*Connection, func(), error) {
 	conn := &Connection{}
 	reach, err := resolve(ctx, cfg, &target, conn)
@@ -137,6 +148,17 @@ func Connect(ctx context.Context, cfg *Config, target Target) (*Connection, func
 		return nil, nil, fmt.Errorf("connect to %s: %w", target.describe(), err)
 	}
 
+	expected := target.Serial
+	if conn.Element != nil {
+		expected = conn.Element.Spec.Serial
+	}
+	if err := checkSerial(ctx, conn.Session, expected); err != nil {
+		conn.Session.Close()
+		provider.Stop()
+
+		return nil, nil, fmt.Errorf("%s: %w", target.describe(), err)
+	}
+
 	release := context.AfterFunc(ctx, conn.Session.Close)
 
 	return conn, func() {
@@ -144,6 +166,28 @@ func Connect(ctx context.Context, cfg *Config, target Target) (*Connection, func
 		conn.Session.Close()
 		provider.Stop()
 	}, nil
+}
+
+// checkSerial refuses a session to an element that does not report the
+// expected serial. The agent makes the same comparison before it uses a
+// session. An empty expected serial is not checked.
+func checkSerial(ctx context.Context, session *gnmi.Session, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	identity, err := session.Identity(ctx)
+	if err != nil {
+		return fmt.Errorf("read the serial the element reports: %w", err)
+	}
+	switch identity.Serial {
+	case expected:
+		return nil
+	case "":
+		return fmt.Errorf("the element does not report exactly one chassis with a serial, want serial %q: refusing the session", expected)
+	default:
+		// Quoted, because the element chose the text.
+		return fmt.Errorf("the element reports serial %q, want serial %q: refusing the session, because another device may be answering at this address", identity.Serial, expected)
+	}
 }
 
 // describe names the element in an error.
@@ -203,6 +247,9 @@ func resolve(ctx context.Context, cfg *Config, target *Target, conn *Connection)
 		return nil, fmt.Errorf("read %s: %w", target.describe(), err)
 	}
 	conn.Element = element
+	if element.Spec.Lifecycle == cometv1alpha1.LifecycleRetired {
+		return nil, fmt.Errorf("%s is Retired (spec.lifecycle): comet opens no session to a retired element", target.describe())
+	}
 	resolved := element.Status.Resolved
 	switch {
 	case resolved == nil || resolved.GNMI == nil || len(resolved.GNMI.Addresses) == 0:

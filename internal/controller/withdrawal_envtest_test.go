@@ -433,11 +433,13 @@ func testRestoreAfterDeletedWithdrawal(t *testing.T, f *fixture) {
 
 	// R finishes element-1. The order is fixed: element-1 reaches epoch 3
 	// while W still exists, W is deleted, and only then does element-1 commit.
-	// Deleted before element-1 reaches epoch 3, W leaves R with no domain in
-	// progress: element-2's domain is no longer superseded and is refused at
-	// start, so R fails before element-1 is promoted. Deleted after element-1
-	// commits, W leaves element-2's domain completed as superseded, and R
-	// ends Completed without reaching element-2.
+	// R reads W live, so once W is gone it refuses element-2's domain at
+	// start, whether element-1 is still activating or has committed by then.
+	// Element-1's domain of one keeps its commit, because the failure is
+	// element-2's, and R fails once it is over. Deleted before element-1
+	// reaches epoch 3, W leaves R with no domain in progress, so R fails
+	// before element-1 is promoted. Deleted after element-1 commits, W can
+	// leave element-2's domain completed as superseded, and R ends Completed.
 	f.stageOn(t, "element-1", originating["element-1"], cometv1alpha1.ChangeClassNonDisruptive)
 	f.waitEpoch(t, "element-1", 3)
 	f.remove(t, later)

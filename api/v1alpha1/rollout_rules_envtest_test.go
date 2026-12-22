@@ -885,6 +885,7 @@ func releaseRuleCases() []ruleCase {
 		msgWithdrawal  = "an emergency withdrawal names the prefixes it withdraws, and only it does"
 		msgReactivate  = "only a Release reactivates"
 		msgRestore     = "only a Release restores prefixes"
+		msgRepair      = "only a Release repairs, and a repair restores no prefix and retires nothing"
 		msgStartEpochs = "start epochs are recorded when the release starts"
 		msgStartFixed  = "start epochs never change once recorded"
 		msgRestoreCIDR = "restored prefixes are prefixes"
@@ -938,6 +939,32 @@ func releaseRuleCases() []ruleCase {
 		{name: "emergency withdrawal with a withdrawn address", want: msgCIDR, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
 			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
 			ra.Spec.WithdrawnPrefixes = []string{"192.0.2.1"}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "repair", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.Repair = true
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "emergency withdrawal repairs", want: msgRepair, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
+			ra.Spec.WithdrawnPrefixes = []string{withdrawPrefix}
+			ra.Spec.Repair = true
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "repair restores prefixes", want: msgRepair, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.Repair, ra.Spec.RestoredPrefixes = true, []string{withdrawPrefix}
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "repair retires", want: msgRepair, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.Repair = true
+			ra.Spec.Deployments[0].Retire = true
 
 			return c.Create(ctx, ra)
 		}},

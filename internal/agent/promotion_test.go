@@ -187,6 +187,13 @@ func TestCheckAuthorization(t *testing.T) {
 		d.Spec.ActiveRevisionRef.Name, d.Spec.ActivationDependencyDigest = revA, unitDigestA
 		d.Spec.Recovery = nil
 	}
+	// restoreA is epoch 3 that promotes the committed revision A again under
+	// r2 as a standing DriftRestore with the selector given.
+	restoreA := func(d *cometv1alpha1.ConfigDeployment, r *cometv1alpha1.ReleaseAuthorization, selector *cometv1alpha1.DeploymentSelector) {
+		r.Spec.Type, r.Spec.Deployments, r.Spec.DeploymentSelector = cometv1alpha1.ReleaseTypeDriftRestore, nil, selector
+		d.Spec.ActiveRevisionRef.Name, d.Spec.ActivationDependencyDigest = revA, unitDigestA
+		d.Spec.Recovery = nil
+	}
 	for name, tc := range map[string]struct {
 		change  func(*cometv1alpha1.ActivationJournal, *cometv1alpha1.ConfigDeployment, **cometv1alpha1.ReleaseAuthorization)
 		refused string
@@ -204,9 +211,46 @@ func TestCheckAuthorization(t *testing.T) {
 		"recreated": {change: func(_ *cometv1alpha1.ActivationJournal, _ *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
 			(*r).UID = "auth-3"
 		}, refused: "has UID auth-3"},
-		"drift restore": {change: func(_ *cometv1alpha1.ActivationJournal, _ *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
-			(*r).Spec.Type = cometv1alpha1.ReleaseTypeDriftRestore
-		}, refused: "a DriftRestore, which this agent cannot check", waiting: cometv1alpha1.DeploymentReasonAuthorizationKindUnsupported},
+		"unknown type": {change: func(_ *cometv1alpha1.ActivationJournal, _ *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			(*r).Spec.Type = "Later"
+		}, refused: "a Later, which this agent cannot check", waiting: cometv1alpha1.DeploymentReasonAuthorizationKindUnsupported},
+		"drift restore by name": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{Names: []string{"other", "leaf1"}})
+		}},
+		"drift restore by label": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": "leaf"}}})
+			d.Labels = map[string]string{"role": "leaf"}
+		}},
+		"drift restore of another name": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{Names: []string{"other"}})
+		}, refused: "does not select the deployment"},
+		"drift restore of another label": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": "leaf"}}})
+			d.Labels = map[string]string{"role": "spine"}
+		}, refused: "does not select the deployment"},
+		"drift restore without a selector": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, nil)
+		}, refused: "does not select the deployment"},
+		"drift restore of another revision": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{Names: []string{"leaf1"}})
+			d.Spec.ActiveRevisionRef.Name = revB
+		}, refused: "permits only the committed revision " + revA},
+		"drift restore with another digest": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{Names: []string{"leaf1"}})
+			d.Spec.ActivationDependencyDigest = unitDigestB
+		}, refused: "with digest " + unitDigestB},
+		"drift restore of a commit before managed": {change: func(_ *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{Names: []string{"leaf1"}})
+			d.Spec.ManagedFromEpoch = 2
+		}, refused: "holds no commit of this deployment"},
+		"drift restore of a carried commit": {change: func(j *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{Names: []string{"leaf1"}})
+			j.Spec.Committed.DeploymentUID = "dep-0"
+		}, refused: "holds no commit of this deployment"},
+		"drift restore without a commit": {change: func(j *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
+			restoreA(d, *r, &cometv1alpha1.DeploymentSelector{Names: []string{"leaf1"}})
+			j.Spec.Committed = nil
+		}, refused: "holds no commit of this deployment"},
 		"another deployment": {change: func(_ *cometv1alpha1.ActivationJournal, _ *cometv1alpha1.ConfigDeployment, r **cometv1alpha1.ReleaseAuthorization) {
 			(*r).Spec.Deployments = (*r).Spec.Deployments[:1]
 		}, refused: "does not name the deployment"},

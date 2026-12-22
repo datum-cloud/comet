@@ -113,6 +113,10 @@ const (
 	// that has not started.
 	ReleaseReasonSuperseded = "Superseded"
 
+	// ReleaseReasonStanding is the reason of a started DriftRestore, which
+	// restores drift at the deployments it selects and never completes.
+	ReleaseReasonStanding = "Standing"
+
 	ReleaseReasonPromoting    = "Promoting"
 	ReleaseReasonAgentSilent  = "AgentSilent"
 	ReleaseReasonCompleted    = "Completed"

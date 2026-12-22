@@ -40,7 +40,7 @@ func Setup(mgr ctrl.Manager, cfg *Config) error {
 	if err := revisions.setup(mgr); err != nil {
 		return fmt.Errorf("revision reconciler: %w", err)
 	}
-	enrollments := &enrollmentReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader()}
+	enrollments := &enrollmentReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader(), events: mgr.GetEventRecorder("comet-controller")}
 	if err := enrollments.setup(mgr); err != nil {
 		return fmt.Errorf("enrollment reconciler: %w", err)
 	}

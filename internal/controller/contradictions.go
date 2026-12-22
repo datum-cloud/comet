@@ -99,7 +99,8 @@ func setTypeContradictions(policy intentItem, setTypes map[string]cometv1alpha1.
 				return
 			}
 			want := cometv1alpha1.CommunitySetTypeStandard
-			if strings.Contains(field, "Large") {
+			// The field is largeCommunitySetRef or deleteLargeCommunitySetRef.
+			if strings.Contains(strings.ToLower(field), "large") {
 				want = cometv1alpha1.CommunitySetTypeLarge
 			}
 			if got, ok := setTypes[ref.Name]; ok && got != want {

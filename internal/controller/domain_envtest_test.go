@@ -46,6 +46,10 @@ func TestFailureDomains(t *testing.T) {
 		"decommissioning element":              testDecommissioningElement,
 		"withdrawal after the domain returns":  testWithdrawalAfterDomainReturns,
 		"return revokes a restored prefix":     testReturnRevokesRestoredPrefix,
+		"events, complete":                     testEventsComplete,
+		"events, rolled back":                  testEventsRolledBack,
+		"events, split":                        testEventsSplit,
+		"stuck on a recovery conflict":         testStuckRecoveryConflict,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, env)

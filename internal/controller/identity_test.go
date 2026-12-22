@@ -38,6 +38,8 @@ func testConfig() *Config {
 		WriterIdentities:      map[string]string{},
 		NamespaceController:   "system:serviceaccount:kube-system:namespace-controller",
 		GarbageCollector:      "system:serviceaccount:kube-system:generic-garbage-collector",
+		// Short, so that the envtest cases see a target stuck.
+		StuckTargetAfter: testStuckTargetAfter,
 	}
 	for _, writer := range slices.Concat(requiredWriters, optionalWriters) {
 		c.WriterIdentities[writer] = testUsername(writer)

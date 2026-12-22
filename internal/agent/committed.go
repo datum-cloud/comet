@@ -73,10 +73,12 @@ type committedWatch struct {
 	hold    *holdDown
 }
 
-// holdDown is the timer of a failure the watch has not reported yet.
+// holdDown is the timer of a failure the watch has not reported yet, which
+// fires at end.
 type holdDown struct {
 	timer clock.Timer
 	stop  chan struct{}
+	end   time.Time
 }
 
 // endHold stops the hold-down, if one runs. The failure it held is not
@@ -240,6 +242,12 @@ func (c *committedWatches) report(key types.NamespacedName, w *committedWatch, o
 // set is report with c.mu held.
 func (c *committedWatches) set(key types.NamespacedName, w *committedWatch, o outcome) {
 	w.endHold()
+	c.show(key, w, o)
+}
+
+// show records what the watch reports, with c.mu held, and leaves any
+// hold-down running.
+func (c *committedWatches) show(key types.NamespacedName, w *committedWatch, o outcome) {
 	if w.health == o {
 		return
 	}
@@ -249,11 +257,14 @@ func (c *committedWatches) set(key types.NamespacedName, w *committedWatch, o ou
 	}
 }
 
-// judged reports the judge's verdict on a live subscription. A failure the
-// watch does not report yet starts the hold-down and changes nothing else:
-// the watch reports it only if the judge still fails when the hold-down
-// ends. While the watch reports Unhealthy, a failure is reported at once.
-func (c *committedWatches) judged(key types.NamespacedName, w *committedWatch, o outcome) {
+// judged reports the judge's verdict on a live subscription, and why is what
+// fails, if anything. A failure the watch does not report yet starts the
+// hold-down and keeps the reason the watch reports: the watch reports
+// Unhealthy only if the judge still fails when the hold-down ends. If that
+// reason is SubscriptionPending, its message says what fails and when the
+// hold-down ends, because the subscription has synced. While the watch
+// reports Unhealthy, a failure is reported at once.
+func (c *committedWatches) judged(key types.NamespacedName, w *committedWatch, o outcome, why string) {
 	c.mu.Lock()
 	if c.watches[key] != w {
 		c.mu.Unlock()
@@ -267,15 +278,20 @@ func (c *committedWatches) judged(key types.NamespacedName, w *committedWatch, o
 		return
 	}
 	w.failing = o
-	if w.hold != nil {
-		// The failure goes on: the hold-down keeps its end.
-		c.mu.Unlock()
-
+	h := w.hold
+	started := h == nil
+	if started {
+		h = &holdDown{timer: c.clock.NewTimer(c.holdDown), stop: make(chan struct{}), end: c.clock.Now().Add(c.holdDown)}
+		w.hold = h
+	}
+	// Otherwise the failure goes on, and the hold-down keeps its end.
+	if w.health.reason == cometv1alpha1.DeploymentReasonSubscriptionPending {
+		c.show(key, w, holdingCommitted(w.spec, why, h.end))
+	}
+	c.mu.Unlock()
+	if !started {
 		return
 	}
-	h := &holdDown{timer: c.clock.NewTimer(c.holdDown), stop: make(chan struct{})}
-	w.hold = h
-	c.mu.Unlock()
 	go func() {
 		select {
 		case <-h.timer.C():
@@ -322,7 +338,8 @@ func (w *committedWatch) run(ctx context.Context, c *committedWatches, key types
 	logger := log.FromContext(ctx).WithValues("deployment", key, "epoch", w.spec.epoch)
 	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
 	judgeNow := func() {
-		c.judged(key, w, committedHealth(w.spec, judge))
+		_, why := judge.verdict()
+		c.judged(key, w, committedHealth(w.spec, judge), why)
 	}
 	paths := judge.paths()
 	for ctx.Err() == nil && w.session.Err() == nil {
@@ -394,6 +411,14 @@ func pendingCommitted(spec committedSpec) outcome {
 	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending,
 		fmt.Sprintf("the agent waits for element %s to confirm its subscription to the health table, to judge the health of committed epoch %d",
 			spec.element, spec.epoch)}
+}
+
+// holdingCommitted is SubscriptionPending once the subscription has synced
+// and a failure is held down until end.
+func holdingCommitted(spec committedSpec, why string, end time.Time) outcome {
+	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending,
+		fmt.Sprintf("the agent is judging the health of committed epoch %d on element %s: %s; it reports Unhealthy at %s unless health holds again",
+			spec.epoch, spec.element, why, end.UTC().Format(time.RFC3339))}
 }
 
 func noCommittedSession(spec committedSpec) outcome {

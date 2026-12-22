@@ -99,6 +99,22 @@ func (e *applyEnv) waitHoldDown(t *testing.T, f *stagingFixture) {
 	})
 }
 
+// waitJudging waits until the deployment reports SubscriptionPending with a
+// message that names the element, the failure in why, and the time the
+// hold-down that has just started ends: one hold-down from now on the fake
+// clock.
+func (e *applyEnv) waitJudging(t *testing.T, f *stagingFixture, why string) {
+	t.Helper()
+	end := e.clock.Now().Add(defaultHoldDown).UTC().Format(time.RFC3339)
+	want := "the agent is judging the health of committed epoch 1 on element " + f.key.Name + ": " + why +
+		"; it reports Unhealthy at " + end + " unless health holds again"
+	until(t, "Ready says the agent is judging", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == cometv1alpha1.DeploymentReasonSubscriptionPending && c.Message == want
+	})
+}
+
 // waitHeldUnhealthy waits until a hold-down starts, steps the fake clock
 // through it and waits until the deployment reports Unhealthy with text.
 func (e *applyEnv) waitHeldUnhealthy(t *testing.T, f *stagingFixture, text string) {
@@ -271,6 +287,7 @@ func testCommittedHoldDownLost(t *testing.T, env *applyEnv, f *stagingFixture) {
 
 	f.target.ReleaseSubscriptions()
 	env.waitHoldDown(t, f)
+	env.waitJudging(t, f, "required peer "+committedPeer+" is not Established")
 	env.clock.Step(defaultHoldDown - time.Second)
 	wantNotUnhealthy(t, f)
 	env.clock.Step(time.Second)
@@ -460,6 +477,7 @@ func TestCommittedHoldDownRestart(t *testing.T) {
 
 	env.start(t)
 	env.waitHoldDown(t, f)
+	env.waitJudging(t, f, "required peer "+committedPeer+" is not Established")
 	// The first agent's hold-down would have ended here.
 	env.clock.Step(defaultHoldDown / 2)
 	wantNotUnhealthy(t, f)

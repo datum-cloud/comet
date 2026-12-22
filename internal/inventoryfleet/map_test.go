@@ -5,6 +5,7 @@
 package inventoryfleet
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -277,5 +278,40 @@ func TestMapDevicePlatform(t *testing.T) {
 	}
 	if got.Element.Spec.Site != "east" {
 		t.Errorf("the rest of the element is still mapped: %+v", got.Element.Spec)
+	}
+}
+
+func TestMapDeviceNetworkPorts(t *testing.T) {
+	catalog, config := fixture()
+	components := func(c ...Component) func(*DeviceSpec) {
+		return func(s *DeviceSpec) { s.Components = c }
+	}
+	for name, tc := range map[string]struct {
+		components []Component
+		want       []string
+	}{
+		"none":     {nil, nil},
+		"no ports": {[]Component{{ID: "psu1", Type: "PowerInlet"}, {ID: "console0", Type: "ConsolePort"}}, nil},
+		"only network ports, in order": {
+			[]Component{
+				{ID: "Ethernet2", Type: ComponentTypeNetworkPort}, {ID: "psu1", Type: "PowerInlet"}, {ID: "console0", Type: "ConsolePort"},
+				{ID: "front1", Type: "FrontPort"}, {ID: "Ethernet1", Type: ComponentTypeNetworkPort}, {ID: "slot1", Type: "Module"},
+			},
+			[]string{"Ethernet2", "Ethernet1"},
+		},
+		"a repeated ID once": {[]Component{{ID: "Ethernet1", Type: ComponentTypeNetworkPort}, {ID: "Ethernet1", Type: ComponentTypeNetworkPort}}, []string{"Ethernet1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := MapDevice(device("tor-1", "switch-a", "claim-rack", components(tc.components...)), catalog, config)
+			if got.Element == nil {
+				t.Fatalf("result = %+v", got)
+			}
+			if !slices.Equal(got.Element.Status.NetworkPorts, tc.want) {
+				t.Errorf("ports = %v, want %v", got.Element.Status.NetworkPorts, tc.want)
+			}
+			if tc.want == nil && got.Element.Status.NetworkPorts != nil {
+				t.Errorf("ports = %#v, want unset", got.Element.Status.NetworkPorts)
+			}
+		})
 	}
 }

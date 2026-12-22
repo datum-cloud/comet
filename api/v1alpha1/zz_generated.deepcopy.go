@@ -1895,6 +1895,11 @@ func (in *NetworkElementStatus) DeepCopyInto(out *NetworkElementStatus) {
 		in, out := &in.InventorySyncedTime, &out.InventorySyncedTime
 		*out = (*in).DeepCopy()
 	}
+	if in.NetworkPorts != nil {
+		in, out := &in.NetworkPorts, &out.NetworkPorts
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

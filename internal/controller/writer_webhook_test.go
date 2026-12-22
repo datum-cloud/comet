@@ -353,7 +353,8 @@ func writeSyncStatus(t *testing.T, c client.Client, obj *unstructured.Unstructur
 
 // testSyncLimits writes as the Fleet sync's identity, which may set only its
 // own elements of the cluster's site, without reach, and change only the
-// InventorySynced condition and inventorySyncedTime of their status.
+// InventorySynced condition, inventorySyncedTime and networkPorts of their
+// status.
 func testSyncLimits(t *testing.T, env *controllerEnv) {
 	newFixture(t, env)
 	sync := env.clients[fleetSync]
@@ -439,6 +440,14 @@ func testSyncLimits(t *testing.T, env *controllerEnv) {
 	}
 	if _, set, _ := unstructured.NestedString(got.Object, "status", "inventorySyncedTime"); !set {
 		t.Error("the sync's status write is not stored")
+	}
+	wantAllowed(t, "a status write that sets the port list", sync.Status().Patch(t.Context(), live.DeepCopy(),
+		mergePatch(`{"status":{"networkPorts":["Ethernet1","Ethernet2"]}}`)))
+	if err := env.Client.Get(t.Context(), client.ObjectKeyFromObject(live), got); err != nil {
+		t.Fatal(err)
+	}
+	if ports, _, _ := unstructured.NestedStringSlice(got.Object, "status", "networkPorts"); !slices.Equal(ports, []string{"Ethernet1", "Ethernet2"}) {
+		t.Errorf("stored ports = %v", ports)
 	}
 	wantAllowed(t, "a second status write of the sync's fields", writeSyncStatus(t, sync, live, "2026-01-02T00:00:00Z"))
 }

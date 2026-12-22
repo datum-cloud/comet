@@ -22,6 +22,23 @@ const (
 	InterfaceTypeSubinterface InterfaceType = "Subinterface"
 )
 
+// InterfaceFleetPort is a condition on an Ethernet Interface whose element
+// records the network ports of its Fleet device (status.networkPorts). It is
+// true while spec.name is one of them, and false while it is not. Other
+// interfaces, and those of an element that records no ports, have none.
+const InterfaceFleetPort = "FleetPort"
+
+// Reasons of the FleetPort condition.
+const (
+	// ReasonFleetPortFound means the interface's name is one of the element's
+	// Fleet network ports.
+	ReasonFleetPortFound = "FleetPortFound"
+
+	// ReasonFleetPortNotFound means the interface's name is none of the
+	// element's Fleet network ports. The message names the port.
+	ReasonFleetPortNotFound = "FleetPortNotFound"
+)
+
 // AdminState is whether an interface is administratively up.
 //
 // +kubebuilder:validation:Enum=Up;Down

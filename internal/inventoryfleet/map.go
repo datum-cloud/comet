@@ -6,6 +6,7 @@ package inventoryfleet
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -167,6 +168,8 @@ func MapDevice(device *Device, catalog Catalog, config Config) Result {
 		element.Spec.Serial = strings.TrimSpace(device.Spec.Identity.Serial)
 	}
 
+	element.Status.NetworkPorts = networkPortsOf(device)
+
 	result := Result{Element: element}
 	switch {
 	case rack == "":
@@ -245,6 +248,20 @@ func siteOf(facility string, catalog Catalog, config Config) (site string, ambig
 	default:
 		return "", matches
 	}
+}
+
+// networkPortsOf returns the IDs of the Device's NetworkPort components, in
+// the Device's order and without repeats, or nil when there are none. Other
+// component types, such as power and console ports, are left out.
+func networkPortsOf(device *Device) []string {
+	var ports []string
+	for _, c := range device.Spec.Components {
+		if c.Type == ComponentTypeNetworkPort && c.ID != "" && !slices.Contains(ports, c.ID) {
+			ports = append(ports, c.ID)
+		}
+	}
+
+	return ports
 }
 
 func platformOf(device *Device, config Config) string {

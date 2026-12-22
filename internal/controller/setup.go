@@ -36,6 +36,9 @@ func Setup(mgr ctrl.Manager, cfg *Config) error {
 		return err
 	}
 	// After setupCoverage, whose cache indexes it uses.
+	if err := (&interfacePortReconciler{client: mgr.GetClient()}).setup(mgr); err != nil {
+		return fmt.Errorf("interface port reconciler: %w", err)
+	}
 	revisions := &revisionReconciler{client: mgr.GetClient(), live: mgr.GetAPIReader(), scheme: mgr.GetScheme()}
 	if err := revisions.setup(mgr); err != nil {
 		return fmt.Errorf("revision reconciler: %w", err)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -156,6 +157,107 @@ func unhealthyJournal(j *cometv1alpha1.ActivationJournal, epoch int64, why strin
 	return out, nil
 }
 
+// settled is the journal with a pending epoch, Applied or ApplyFailed,
+// moved to its outcome: Recovered or Degraded. A Recovered epoch keeps the
+// detail of its failure, and a Degraded one gets why.
+func settled(j *cometv1alpha1.ActivationJournal, epoch int64, to cometv1alpha1.ActivationStage, why string, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+	out := j.DeepCopy()
+	entry := journalEpoch(out, epoch)
+	if entry == nil || (entry.Stage != cometv1alpha1.ActivationStageApplied && entry.Stage != cometv1alpha1.ActivationStageApplyFailed) {
+		return nil, errStage
+	}
+	entry.Stage, entry.UpdatedAt = to, now
+	if why != "" {
+		entry.Detail = detail(why)
+	}
+
+	return out, nil
+}
+
+// A Degraded epoch's detail starts with the phrase of its reason, which is
+// how the agent reports the reason again after a restart.
+var degradedPhrases = []struct{ reason, phrase string }{
+	{cometv1alpha1.DeploymentReasonNoEligibleRecovery, "no eligible recovery target: "},
+	{cometv1alpha1.DeploymentReasonRecoveryUnverified, "recovery not verified: "},
+}
+
+// degradedDetail is the detail of an epoch that recovery left Degraded for
+// the reason.
+func degradedDetail(reason, why string) string {
+	for _, p := range degradedPhrases {
+		if p.reason == reason {
+			return p.phrase + why
+		}
+	}
+
+	return why
+}
+
+// degradedReason is the reason of a Degraded epoch, from its detail.
+func degradedReason(detail string) string {
+	for _, p := range degradedPhrases {
+		if strings.HasPrefix(detail, p.phrase) {
+			return p.reason
+		}
+	}
+
+	return cometv1alpha1.DeploymentReasonRecoveryUnverified
+}
+
+// adopted is the journal of a promoted deployment whose journal was lost: the
+// high-water mark at the active epoch, so no spent epoch runs again, and the
+// commit, if the agent may compare with it, or none.
+func adopted(d *cometv1alpha1.ConfigDeployment, cluster string, commit *cometv1alpha1.JournalCommit) *cometv1alpha1.ActivationJournal {
+	j := newJournal(d, cluster)
+	j.Spec.HighWater = d.Spec.ActivationEpoch
+	j.Spec.Committed = commit
+
+	return j
+}
+
+// adoptable returns the commit a lost journal can be adopted from: the one
+// the deployment's status reports, which is recorded under its own UID, if it
+// is above spec.managedFromEpoch. ignored reports that a commit exists that
+// the agent may not compare with: one at or below spec.managedFromEpoch, or
+// one a rebind carried over, which status never reports.
+func adoptable(d *cometv1alpha1.ConfigDeployment, now metav1.Time) (commit *cometv1alpha1.JournalCommit, ignored bool) {
+	s := &d.Status
+	switch {
+	case s.AppliedEpoch > d.Spec.ManagedFromEpoch && s.AppliedRevision != "" && s.AppliedDigest != "" && s.AppliedRenderedDigest != "":
+		return &cometv1alpha1.JournalCommit{
+			DeploymentUID: string(d.UID), Epoch: s.AppliedEpoch, Revision: s.AppliedRevision,
+			ActivationDependencyDigest: s.AppliedDigest, RenderedDigest: s.AppliedRenderedDigest, CommittedAt: now,
+		}, false
+	case s.AppliedEpoch > 0:
+		return nil, true
+	}
+
+	return nil, d.Spec.Rebind != nil
+}
+
+// usableCommit is the journal's commit if the agent may compare the element
+// with it: committed under the deployment's UID, above spec.managedFromEpoch.
+func usableCommit(j *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment) *cometv1alpha1.JournalCommit {
+	c := j.Spec.Committed
+	if c == nil || c.DeploymentUID != string(d.UID) || j.Spec.DeploymentUID != string(d.UID) || c.Epoch <= d.Spec.ManagedFromEpoch {
+		return nil
+	}
+
+	return c
+}
+
+// latestEpoch is the journal's newest epoch, or nil.
+func latestEpoch(j *cometv1alpha1.ActivationJournal) *cometv1alpha1.JournalEpoch {
+	var latest *cometv1alpha1.JournalEpoch
+	for i := range j.Spec.Epochs {
+		if latest == nil || j.Spec.Epochs[i].Epoch > latest.Epoch {
+			latest = &j.Spec.Epochs[i]
+		}
+	}
+
+	return latest
+}
+
 // refused is the journal with the active epoch refused for good: the
 // high-water mark at it, and the refusal recorded, in one write.
 func refused(j *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, v *verdict, now metav1.Time) *cometv1alpha1.ActivationJournal {
@@ -174,16 +276,17 @@ func detail(message string) string {
 }
 
 // reportJournal writes what the journal says about the deployment to its
-// status. The journal is nil while there is none. The applied fields come
-// only from a commit under the deployment's own UID, so a commit carried over
-// by a rebind is not reported as this deployment's.
+// status. The journal is nil while there is none; status then keeps what it
+// last reported, because its applied fields are what adoption starts from.
+// The applied fields come only from a commit under the deployment's own UID,
+// so a commit carried over by a rebind is not reported as this deployment's.
 func reportJournal(status *cometv1alpha1.ConfigDeploymentStatus, d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal) {
-	status.BoundDeploymentUID, status.ClusterID = "", ""
-	status.JournalHighWater, status.Epochs = 0, nil
-	status.AppliedEpoch, status.AppliedRevision, status.AppliedDigest, status.AppliedRenderedDigest = 0, "", "", ""
 	if j == nil {
 		return
 	}
+	status.BoundDeploymentUID, status.ClusterID = "", ""
+	status.JournalHighWater, status.Epochs = 0, nil
+	status.AppliedEpoch, status.AppliedRevision, status.AppliedDigest, status.AppliedRenderedDigest = 0, "", "", ""
 	status.BoundDeploymentUID, status.ClusterID = j.Spec.DeploymentUID, j.Spec.ClusterID
 	if j.Spec.DeploymentUID != string(d.UID) {
 		return

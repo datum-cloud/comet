@@ -51,7 +51,8 @@ const clusterNamespace = "kube-system"
 // judging its health. An epoch the journal holds as Accepted that no Applier
 // is applying was left by an agent that stopped before its Set finished. The
 // element may or may not hold the change, so the agent journals it as
-// ApplyFailed and never sends it again. Recovering it is #54's.
+// ApplyFailed and never sends it again. The agent's own Applier then
+// recovers it (see recoverer).
 //
 // An agent without an Applier still creates and binds each element's journal
 // while its deployment is at epoch zero, so a deployment promoted before the
@@ -120,6 +121,10 @@ type activationReconciler struct {
 
 	mu      sync.Mutex
 	cluster string
+	// baselines are the last comparisons of each element with its committed
+	// revision. They are not kept across a restart: the next session is
+	// compared again.
+	baselines map[types.NamespacedName]*baseline
 }
 
 func newActivationReconciler(elements networkElementReconciler, live client.Reader, providers *providers, c clock.Clock, config activationConfig) *activationReconciler {
@@ -179,8 +184,17 @@ func (r *activationReconciler) unfinished(key types.NamespacedName, journal *com
 }
 
 // Reconcile accepts one deployment's active epoch, or records why it does not.
-func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Request) (result reconcile.Result, err error) {
 	key := req.NamespacedName
+	// A comparison with the committed revision that failed is tried again
+	// with backoff, once the rest of the reconcile has run: it never holds up
+	// an epoch.
+	var baselineErr error
+	defer func() {
+		if err == nil && result.IsZero() {
+			err = baselineErr
+		}
+	}()
 	var d cometv1alpha1.ConfigDeployment
 	if err := r.elements.client.Get(ctx, key, &d); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -202,6 +216,11 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	// API server, never the element.
 	journal, conflict, err := r.bind(ctx, &d)
 	if err != nil {
+		if conflict != nil {
+			// Adoption could not compare yet, and says why.
+			err = errors.Join(err, r.report(ctx, &d, journal, conflict, conflict))
+		}
+
 		return reconcile.Result{}, err
 	}
 	if r.config.applier == nil {
@@ -210,22 +229,29 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 	if conflict != nil {
 		r.unwatch(key)
+		cluster, err := r.clusterID(ctx)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if rebindWaits(&d, journal, cluster) {
+			// The rebind waits for the old deployment's epoch, so its
+			// recovery goes ahead.
+			if _, err := r.settlePending(ctx, key, journal, element.Name); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+
 		// Without a journal there is no binding to report.
 		return reconcile.Result{}, r.report(ctx, &d, journal, conflict, conflict)
 	}
-	if next, epochs, err := r.unfinished(key, journal, element.Name); err != nil {
+	journal, err = r.settlePending(ctx, key, journal, element.Name)
+	if err != nil || journal == nil {
 		return reconcile.Result{}, err
-	} else if next != nil {
-		err := r.elements.client.Update(ctx, next)
-		if apierrors.IsConflict(err) {
-			// The other writer's update queues the deployment.
-			return reconcile.Result{}, nil
+	}
+	if _, ok := r.config.applier.(recoverer); ok {
+		if baselineErr = r.compareBaseline(ctx, &d, journal); baselineErr != nil {
+			log.FromContext(ctx).Info("could not compare the element with its committed revision", "error", baselineErr)
 		}
-		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("record epochs %v as ApplyFailed: %w", epochs, err)
-		}
-		log.FromContext(ctx).Info("accepted epochs were never applied", "epochs", epochs)
-		journal = next
 	}
 	// Before the next epoch is accepted, so its window alone judges it.
 	if err := r.watchCommitted(ctx, &d, &element, journal); err != nil {
@@ -306,6 +332,11 @@ func (r *activationReconciler) bind(ctx context.Context, d *cometv1alpha1.Config
 		return nil, nil, fmt.Errorf("get the activation journal: %w", err)
 	}
 	if err != nil {
+		if _, ok := r.config.applier.(recoverer); ok && d.Spec.ActivationEpoch != 0 {
+			// An empty journal would accept a spent epoch again: adoption
+			// raises its high-water mark to the active epoch.
+			return r.adopt(ctx, d, cluster)
+		}
 		if d.Spec.ActivationEpoch != 0 {
 			// An empty journal would accept a spent epoch again.
 			return nil, waiting(cometv1alpha1.DeploymentReasonJournalMissing,
@@ -663,6 +694,12 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 			}
 		}
 	}
+	d.Status.EffectiveSource = effectiveSource(d, j, applying)
+	if o, known := r.degraded(d, j); known && o == nil {
+		meta.RemoveStatusCondition(&d.Status.Conditions, cometv1alpha1.DeploymentConditionDegraded)
+	} else if known {
+		conditions[cometv1alpha1.DeploymentConditionDegraded] = *o
+	}
 	for conditionType, o := range conditions {
 		if conditionType == cometv1alpha1.DeploymentConditionRecoveryConflict && j == nil {
 			continue
@@ -687,9 +724,10 @@ func (r *activationReconciler) patchReport(ctx context.Context, d *cometv1alpha1
 
 // programmed is what the Programmed and Ready conditions say about the active
 // epoch, from its journal entry. It reports false while the journal, bound to
-// the deployment, holds no such entry, and for the stages recovery reports.
-// Ready is the same, except for a committed epoch whose health committed.go
-// watches. applying reports whether a worker of this agent holds an epoch.
+// the deployment, holds no such entry. Ready is the same, except for a
+// committed epoch whose health committed.go watches: a Recovered or Degraded
+// epoch reports its stage whatever that watch says. applying reports whether
+// a worker of this agent holds an epoch.
 func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJournal, applying func(int64) bool) (outcome, bool) {
 	if j == nil || j.Spec.DeploymentUID != string(d.UID) {
 		return outcome{}, false
@@ -702,6 +740,13 @@ func programmed(d *cometv1alpha1.ConfigDeployment, j *cometv1alpha1.ActivationJo
 	case entry.Stage == cometv1alpha1.ActivationStageCommitted:
 		return outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted,
 			fmt.Sprintf("element %s runs ConfigRevision %s, committed at epoch %d after its health held", d.Name, entry.Revision, entry.Epoch)}, true
+	case entry.Stage == cometv1alpha1.ActivationStageRecovered:
+		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered,
+			fmt.Sprintf("epoch %d, ConfigRevision %s, failed, and a read confirmed that element %s is back on ConfigRevision %s, its recovery target. The epoch failed because: %s",
+				entry.Epoch, entry.Revision, d.Name, entry.RecoveryTarget, entry.Detail)}, true
+	case entry.Stage == cometv1alpha1.ActivationStageDegraded:
+		return outcome{metav1.ConditionFalse, degradedReason(entry.Detail),
+			fmt.Sprintf("epoch %d, ConfigRevision %s, failed, and element %s is on no confirmed revision: %s", entry.Epoch, entry.Revision, d.Name, entry.Detail)}, true
 	case entry.Stage == cometv1alpha1.ActivationStageApplyFailed:
 		return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch,
 			fmt.Sprintf("epoch %d failed to apply: %s", entry.Epoch, entry.Detail)}, true

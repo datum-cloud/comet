@@ -91,6 +91,7 @@ type Target struct {
 	sets       []*gpb.SetRequest
 	gets       []*gpb.GetRequest
 	refuseLast bool
+	failSets   codes.Code
 	drop       dropFault
 	held       chan struct{}
 	stalled    bool
@@ -289,6 +290,15 @@ func (t *Target) RefuseLastOperation() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.refuseLast = true
+}
+
+// FailSets makes every Set fail with the code, applying nothing, including
+// a commit-confirmed confirm or cancel, until FailSets(codes.OK). The Sets
+// are still recorded.
+func (t *Target) FailSets(code codes.Code) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.failSets = code
 }
 
 // DropBeforeSet makes the target close the connection carrying the next Set
@@ -623,6 +633,10 @@ func (s *server) Set(ctx context.Context, req *gpb.SetRequest) (*gpb.SetResponse
 	t.sets = append(t.sets, proto.Clone(req).(*gpb.SetRequest))
 	drop, refuse := t.drop, t.refuseLast
 	t.drop, t.refuseLast = dropNone, false
+	if code := t.failSets; code != codes.OK {
+		t.mu.Unlock()
+		return nil, status.Errorf(code, "gnmitest: Set failed with %s", code)
+	}
 	if drop == dropBefore {
 		t.mu.Unlock()
 		t.dropConn(ctx)

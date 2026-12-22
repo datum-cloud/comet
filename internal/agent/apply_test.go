@@ -667,6 +667,8 @@ func TestReturnRevoked(t *testing.T) {
 		revA := f.applyRevision(t, 1500, intentA...)
 		revB := f.applyRevision(t, 9000, bgpIntent()...)
 		renderedB := f.managed(t, revB)
+		// The agent creates the journal only at epoch 0.
+		f.waitJournal(t)
 		releaseB := f.release(t, name+"-b", f.releaseTarget(t, revB))
 		f.promoteWith(t, revB, renderedB, identity(releaseB), settings, &cometv1alpha1.Recovery{
 			TargetRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: revA}, TargetDependencyDigest: digestOf(revA),

@@ -430,8 +430,8 @@ func testDriftLeavesManaged(t *testing.T, env *applyEnv, f *stagingFixture) {
 func testDriftUndoneAfterSession(t *testing.T, env *applyEnv, f *stagingFixture) {
 	revA, _ := commitFirst(t, env, f)
 	f.waitInSync(t)
-	f.setLeaf(t, descriptionPath, "changed by hand")
-	f.waitDriftAt(t, descriptionPath)
+	f.changeOutOfBand(t, mtuPath, "9000")
+	f.waitDriftAt(t, mtuPath)
 
 	f.target.DropConnections()
 	d := f.waitDegraded(t, cometv1alpha1.DeploymentReasonCommittedMismatch)
@@ -439,10 +439,10 @@ func testDriftUndoneAfterSession(t *testing.T, env *applyEnv, f *stagingFixture)
 		t.Errorf("Degraded message = %q, want the committed revision", c.Message)
 	}
 	// The new session's comparison is no drift comparison: the report stays.
-	f.waitDriftAt(t, descriptionPath)
+	f.waitDriftAt(t, mtuPath)
 	until(t, "the agent holds one session again", func() bool { return f.target.Connections() == 1 })
 
-	f.deleteOutOfBand(t, descriptionPath)
+	f.changeOutOfBand(t, mtuPath, "1500")
 	f.waitInSync(t)
 	f.wantNotDegraded(t)
 	f.wantDriftEvents(t, 1, 1)
@@ -465,12 +465,14 @@ func testDriftUndoneKeepsDegraded(t *testing.T, env *applyEnv, f *stagingFixture
 	f.waitInSync(t)
 	// Drifted before the epoch, so that the comparison that matches at the
 	// end shows as the condition's change.
-	f.setLeaf(t, descriptionPath, "changed by hand")
-	f.waitDriftAt(t, descriptionPath)
+	f.changeOutOfBand(t, mtuPath, "9100")
+	f.waitDriftAt(t, mtuPath)
 	revA := f.applyRevision(t, 1500, append(bgpIntent(), bgpNetwork("198.51.100.0/24"))...)
 	revC := f.applyRevision(t, 9000, bgpIntent()...)
 	epoch, _ := promoteNext(t, env, f, revC, recoveryTo(revA, "198.51.100.0/24"))
-	failHealth(t, f)
+	// A change by hand fails the window, and the element is on neither
+	// revision.
+	f.changeOutOfBand(t, mtuPath, "9100")
 	f.waitStage(t, epoch, cometv1alpha1.ActivationStageDegraded)
 	f.waitDegraded(t, cometv1alpha1.DeploymentReasonNoEligibleRecovery)
 	if !isDrifted(f.deployment(t)) {
@@ -480,7 +482,6 @@ func testDriftUndoneKeepsDegraded(t *testing.T, env *applyEnv, f *stagingFixture
 	f.target.DropConnections()
 	until(t, "the agent holds one session again", func() bool { return f.target.Connections() == 1 })
 	f.changeOutOfBand(t, mtuPath, "1500")
-	f.deleteOutOfBand(t, descriptionPath)
 	f.waitInSync(t)
 
 	degraded := func() bool {

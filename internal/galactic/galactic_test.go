@@ -314,9 +314,10 @@ func TestNoSession(t *testing.T) {
 			Name: "mesh", Transports: []string{transport}, Families: ipv4Only(), EndpointSelector: fabricSelector(),
 		}}
 		s.External = []galacticv1alpha1.FabricExternalRelationship{{
-			Name:    "upstream",
-			Routers: galacticv1alpha1.FabricTopologyMembers{Routers: []galacticv1alpha1.LocalObjectRef{{Name: "m1"}}},
-			Peers:   []galacticv1alpha1.FabricExternalPeer{{Address: "203.0.113.1", ASN: 65001}},
+			Name:      "upstream",
+			Transport: ptr.To(transport),
+			Routers:   galacticv1alpha1.FabricTopologyMembers{Routers: []galacticv1alpha1.LocalObjectRef{{Name: "m1"}}},
+			Peers:     []galacticv1alpha1.FabricExternalPeer{{Address: "203.0.113.1", ASN: 65001}},
 		}}
 	})
 

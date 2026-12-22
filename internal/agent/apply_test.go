@@ -70,6 +70,9 @@ type applyEnv struct {
 	// recovered receives each epoch whose recovery wrote its outcome, by
 	// element.
 	recovered map[types.NamespacedName]chan int64
+	// onBackingOff runs each time the element's recovery worker has armed its
+	// backoff timer.
+	onBackingOff map[types.NamespacedName]func()
 }
 
 // holdRecovery keeps the element's recovery from starting until the returned
@@ -232,6 +235,7 @@ func newApplyEnvWith(t *testing.T, commitConfirmed bool) *applyEnv {
 		onOpened:      map[types.NamespacedName]func(){},
 		recovered:     map[types.NamespacedName]chan int64{},
 		gates:         map[types.NamespacedName]chan struct{}{},
+		onBackingOff:  map[types.NamespacedName]func(){},
 		holdDowns:     map[types.NamespacedName]int{},
 		seenHoldDowns: map[types.NamespacedName]int{},
 	}
@@ -319,6 +323,14 @@ func (e *applyEnv) start(t *testing.T) (stop func()) {
 				return true
 			case <-ctx.Done():
 				return false
+			}
+		},
+		backingOff: func(key types.NamespacedName) {
+			e.mu.Lock()
+			hook := e.onBackingOff[key]
+			e.mu.Unlock()
+			if hook != nil {
+				hook()
 			}
 		},
 		recovered: func(key types.NamespacedName, epoch int64) {

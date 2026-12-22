@@ -75,6 +75,8 @@ type stagingReconciler struct {
 	watches   *configWatches
 	slots     *slots
 	clock     clock.Clock
+	// heartbeats may be nil.
+	heartbeats *heartbeats
 
 	mu    sync.Mutex
 	queue workqueue.TypedRateLimitingInterface[reconcile.Request]
@@ -519,6 +521,7 @@ func (r *stagingReconciler) report(ctx context.Context, deployment *cometv1alpha
 		Message:            fmt.Sprintf("%.*s", maxConditionMessage, s.message),
 		ObservedGeneration: deployment.Generation,
 	})
+	r.heartbeats.stamp(&before.Status, &deployment.Status)
 	if equality.Semantic.DeepEqual(before.Status, deployment.Status) {
 		return nil
 	}
@@ -529,6 +532,7 @@ func (r *stagingReconciler) report(ctx context.Context, deployment *cometv1alpha
 	if err := r.elements.client.Status().Patch(ctx, deployment, patch); err != nil {
 		return client.IgnoreNotFound(fmt.Errorf("patch status: %w", err))
 	}
+	r.heartbeats.reported(client.ObjectKeyFromObject(deployment), &deployment.Status)
 
 	return nil
 }

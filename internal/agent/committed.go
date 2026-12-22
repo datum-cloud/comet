@@ -54,6 +54,8 @@ type committedWatches struct {
 	observed func(types.NamespacedName, gnmi.Leaf)
 	// holding runs when a hold-down starts.
 	holding func(types.NamespacedName)
+	// metrics may be nil.
+	metrics *agentMetrics
 
 	mu      sync.Mutex
 	queue   workqueue.TypedRateLimitingInterface[reconcile.Request]
@@ -552,6 +554,9 @@ func (w *committedWatch) run(ctx context.Context, c *committedWatches, key types
 		case <-ctx.Done():
 		}
 		timer.Stop()
+		if ctx.Err() == nil && w.session.Err() == nil {
+			c.metrics.resync(subscriptionCommitted)
+		}
 	}
 	if ctx.Err() == nil {
 		// The session ended. Sessions queues the deployment, whose next

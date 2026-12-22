@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/pkg/declaration"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
@@ -42,8 +43,34 @@ const (
 	cutMark  = "..."
 )
 
+// Detail is how much of a difference is returned.
+type Detail int
+
+const (
+	// Bounded cuts a Difference to what a deployment's status holds, and
+	// marks it Truncated when anything is left out.
+	Bounded Detail = iota
+	// Full returns every changed leaf, with whole paths and values. Such a
+	// Difference has no bound, so it is for a caller that prints it and
+	// never for one that stores it in an object.
+	Full
+)
+
+// limits are the bounds of a Difference. A limit of 0 is none.
+type limits struct {
+	paths, pathsBytes, pathBytes, diffBytes, valueBytes int
+}
+
+func (d Detail) limits() limits {
+	if d == Full {
+		return limits{}
+	}
+
+	return limits{paths: maxPaths, pathsBytes: maxPathsBytes, pathBytes: maxPathBytes, diffBytes: maxDiffBytes, valueBytes: maxValueBytes}
+}
+
 // Difference is what applying a request would change, within the bounds of
-// the deployment's status.
+// the deployment's status unless it was asked for in Full.
 type Difference struct {
 	// Class is the most disruptive class of any change, those cut from Paths
 	// and Text included.
@@ -70,6 +97,29 @@ type leaf struct {
 // ErrProvider, or is a RefusedError when the element has owned config that no
 // operation covers: the request would leave it in place.
 func Diff(ctx context.Context, provider providerv1alpha1.ProviderClient, in Input, r *Rendered, config []*gpb.Update) (*Difference, error) {
+	return diff(ctx, provider, in, r, config, Bounded)
+}
+
+// Compare renders in.Revision for the interfaces the element has now, with
+// Render's completion step, so a logical interface that only the element has
+// is deleted, and compares config, the element's owned config, with it.
+// in.Interfaces is taken from config. The errors are those of Render and
+// Diff.
+func Compare(ctx context.Context, provider providerv1alpha1.ProviderClient, in Input, config *gnmi.OwnedConfig, detail Detail) (*Rendered, *Difference, error) {
+	in.Interfaces = config.Interfaces
+	rendered, err := Render(ctx, provider, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	difference, err := diff(ctx, provider, in, rendered, config.Updates, detail)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return rendered, difference, nil
+}
+
+func diff(ctx context.Context, provider providerv1alpha1.ProviderClient, in Input, r *Rendered, config []*gpb.Update, detail Detail) (*Difference, error) {
 	rules, err := changeRules(in.Platform)
 	if err != nil {
 		return nil, err
@@ -123,7 +173,7 @@ func Diff(ctx context.Context, provider providerv1alpha1.ProviderClient, in Inpu
 		return nil, err
 	}
 
-	return compare(want, have, set, removed, keys, rules), nil
+	return compare(want, have, set, removed, keys, rules, detail.limits()), nil
 }
 
 // normalize returns config in the provider's canonical form, by path. The
@@ -289,7 +339,7 @@ func covered(have map[string]leaf, r *Rendered, keys knownKeys) error {
 // compare describes how want differs from have. removed are the interfaces
 // that the request deletes. Each is a change, also when the provider's
 // canonical form of its config is empty.
-func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKeys, rules []changeRule) *Difference {
+func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKeys, rules []changeRule, lim limits) *Difference {
 	all := maps.Clone(have)
 	maps.Copy(all, want)
 	gone := map[string]bool{}
@@ -316,7 +366,7 @@ func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKey
 		class := classify(path, rules)
 		d.Class = worst(d.Class, class)
 
-		shown, cut := summaryPath(keys.hide(path))
+		shown, cut := summaryPath(keys.hide(path), lim)
 		if old, ok := summary[shown]; ok {
 			class = worst(old, class)
 		}
@@ -325,10 +375,10 @@ func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKey
 
 		line, cut := "- "+shown+"\n", false
 		if !gone[id] {
-			line, cut = diffLine(keys.hide(path), before, had, after, wanted, set[id])
+			line, cut = diffLine(keys.hide(path), before, had, after, wanted, set[id], lim)
 		}
 		d.Truncated = d.Truncated || cut
-		if full = full || text.Len()+len(line) > maxDiffBytes; !full {
+		if full = full || lim.diffBytes > 0 && text.Len()+len(line) > lim.diffBytes; !full {
 			text.WriteString(line)
 		}
 	}
@@ -342,8 +392,11 @@ func compare(want, have, set map[string]leaf, removed []*gpb.Path, keys knownKey
 	})
 	size := 0
 	for i, p := range d.Paths {
+		if lim.paths == 0 {
+			break
+		}
 		raw, _ := json.Marshal(p)
-		if size += len(raw) + 1; i == maxPaths || size > maxPathsBytes {
+		if size += len(raw) + 1; i == lim.paths || size > lim.pathsBytes {
 			d.Paths = d.Paths[:i]
 			full = true
 
@@ -387,15 +440,15 @@ func keyedEntry(l leaf) *gpb.Path {
 
 // diffLine describes one changed leaf, and reports whether it cut anything.
 // set is the leaf as the request sets it, or empty.
-func diffLine(path *gpb.Path, before leaf, had bool, after leaf, wanted bool, set leaf) (string, bool) {
-	at, cut := pathText(path)
+func diffLine(path *gpb.Path, before leaf, had bool, after leaf, wanted bool, set leaf, lim limits) (string, bool) {
+	at, cut := pathText(path, lim)
 	show := func(v string) string {
 		if set.path == nil {
 			return withheld
 		}
-		cut = cut || len(printable(v, 0)) > maxValueBytes
+		cut = cut || lim.valueBytes > 0 && len(printable(v, 0)) > lim.valueBytes
 
-		return printable(v, maxValueBytes)
+		return printable(v, lim.valueBytes)
 	}
 	var line string
 	switch {
@@ -415,22 +468,25 @@ func diffLine(path *gpb.Path, before leaf, had bool, after leaf, wanted bool, se
 
 // summaryPath is the path a change is summarized under: the changed leaf, or
 // the list above it whose entries have no path of their own.
-func summaryPath(p *gpb.Path) (string, bool) {
+func summaryPath(p *gpb.Path, lim limits) (string, bool) {
 	if i := slices.IndexFunc(p.GetElem(), isPosition); i >= 0 {
 		elems := slices.Clone(p.GetElem()[:i+1])
 		elems[i] = &gpb.PathElem{Name: elems[i].GetName()}
 		p = &gpb.Path{Origin: p.GetOrigin(), Elem: elems}
 	}
 
-	return pathText(p)
+	return pathText(p, lim)
 }
 
 // pathText writes a path for a status. One that is too long gives its closest
 // ancestor that fits, and true.
-func pathText(p *gpb.Path) (string, bool) {
+func pathText(p *gpb.Path, lim limits) (string, bool) {
 	text := printable(declaration.FormatPath(p), 0)
-	cut := len(text) > maxPathBytes
-	for elems := p.GetElem(); len(text) > maxPathBytes && len(elems) > 0; {
+	if lim.pathBytes == 0 {
+		return text, false
+	}
+	cut := len(text) > lim.pathBytes
+	for elems := p.GetElem(); len(text) > lim.pathBytes && len(elems) > 0; {
 		elems = elems[:len(elems)-1]
 		text = printable(declaration.FormatPath(&gpb.Path{Origin: p.GetOrigin(), Elem: elems}), 0)
 	}

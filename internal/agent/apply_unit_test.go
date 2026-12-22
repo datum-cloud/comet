@@ -438,6 +438,38 @@ func TestHealthJudge(t *testing.T) {
 			t.Errorf("establishedPeers = %v, want %v", got, want)
 		}
 	})
+	t.Run("seeded peer", func(t *testing.T) {
+		j := newJudge()
+		// Before the Set, the new peer is Established, and the old one down.
+		j.seeding = true
+		j.observe(leafAt(t, peerState("192.0.2.2"), "ESTABLISHED"))
+		j.observe(leafAt(t, peerState("192.0.2.1"), "ACTIVE"))
+		j.seed()
+		j.seeding = false
+		j.restart()
+		if got := j.awaited(); !slices.Equal(got, []peer{added}) {
+			t.Fatalf("awaited = %v, want the new peer only: the old one is required already", got)
+		}
+		// The Set resets its session: it may be down until it is seen up.
+		j.observe(leafAt(t, eth1OperState, "UP"))
+		j.observe(leafAt(t, peerState("192.0.2.1"), "ESTABLISHED"))
+		j.observe(leafAt(t, peerState("192.0.2.2"), "ACTIVE"))
+		j.sync()
+		if _, why := j.verdict(); why != "" {
+			t.Fatalf("seeded peer down after the Set: verdict = %q, want healthy", why)
+		}
+		if got := j.establishedPeers([]peer{old, added, unnumbered}, nil); !slices.Contains(got, cometv1alpha1.EstablishedPeer{Address: "192.0.2.2"}) {
+			t.Errorf("establishedPeers = %v, want the seeded peer recorded", got)
+		}
+		j.observe(leafAt(t, peerState("192.0.2.2"), "ESTABLISHED"))
+		if got := j.awaited(); len(got) != 0 {
+			t.Errorf("awaited = %v, want none once the peer is seen up", got)
+		}
+		j.observe(leafAt(t, peerState("192.0.2.2"), "ACTIVE"))
+		if _, why := j.verdict(); why != "required peer 192.0.2.2 is not Established" {
+			t.Errorf("seeded peer down again: verdict = %q, want it required", why)
+		}
+	})
 	t.Run("established peers", func(t *testing.T) {
 		j := newJudge()
 		j.observe(leafAt(t, peerState("192.0.2.2"), "ESTABLISHED"))
@@ -475,6 +507,17 @@ func TestCapPeers(t *testing.T) {
 	}
 	if want := "element leaf1 has 257 established BGP peers, more than the 256 the journal records, so the agent cannot commit epoch 3"; why != want {
 		t.Errorf("257 peers: why = %q, want %q", why, want)
+	}
+}
+
+// TestTooManyPeers checks that an element with more peers Established before
+// the Set than the journal records gets no Set, with the count in the reason.
+func TestTooManyPeers(t *testing.T) {
+	if why := tooManyPeers(256, "leaf1", 3); why != "" {
+		t.Errorf("256 peers: why = %q, want the Set sent", why)
+	}
+	if want := "element leaf1 has 257 established BGP peers before the Set of epoch 3, more than the 256 the journal records"; tooManyPeers(257, "leaf1", 3) != want {
+		t.Errorf("257 peers: why = %q, want %q", tooManyPeers(257, "leaf1", 3), want)
 	}
 }
 

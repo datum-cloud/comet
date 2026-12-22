@@ -117,7 +117,8 @@ const (
 
 	// ActivationStageApplyFailed means the element refused the Set or it
 	// timed out, or the agent sent no Set because it could not read which
-	// peers were Established before it.
+	// peers were Established before it, or the journal could not record
+	// them.
 	ActivationStageApplyFailed ActivationStage = "ApplyFailed"
 
 	// ActivationStageCommitted means the revision held its health for the

@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -48,9 +49,12 @@ func TestApplySeed(t *testing.T) {
 		run  func(*testing.T, *applyEnv, *stagingFixture)
 	}{
 		{"set-breaks-a-seeded-peer", testSeedBroken},
+		{"seeded-peer-resets-and-returns", testSeedReturns},
+		{"seeded-peer-returns-and-drops", testSeedReturnsAndDrops},
 		{"revision-removes-a-peer", testSeedRemoved},
 		{"health-never-syncs", testSeedNeverSyncs},
 		{"health-subscription-ends", testSeedResubscribes},
+		{"session-ends-before-the-set", testSeedSessionEnds},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, "seed-"+tc.name))
@@ -58,20 +62,85 @@ func TestApplySeed(t *testing.T) {
 	}
 }
 
-// testSeedBroken breaks, with the first managed epoch's Set, a peer that was
-// Established before it. The peer is required although the window never sees
-// it Established, so the epoch fails its health check.
-func testSeedBroken(t *testing.T, env *applyEnv, f *stagingFixture) {
+// breakSeeded releases the revision with seededPeer Established before the
+// Set and down from the Set on, as a Set that resets its session leaves it,
+// and waits for the window.
+func breakSeeded(t *testing.T, env *applyEnv, f *stagingFixture) int64 {
+	t.Helper()
 	revision, rendered := managedWith(t, f, 1500, seededPeer)
 	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
 	epoch := releaseHeld(t, f, f.key.Name, revision, rendered, healthSettings, func() {
 		f.target.ReportState(peerState(seededPeer), "ACTIVE")
 	})
+	env.waitWindow(t, f, epoch)
 
+	return epoch
+}
+
+// testSeedBroken breaks, with the first managed epoch's Set, a peer that was
+// Established before it, and the peer never comes back. The window waits for
+// it past its timer, and fails once the stabilization window and one apply
+// timeout have passed since the Set.
+func testSeedBroken(t *testing.T, env *applyEnv, f *stagingFixture) {
+	epoch := breakSeeded(t, env, f)
+	env.clock.Step(stabilization * time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+
+	env.clock.Step(time.Duration(healthSettings.ApplyTimeoutSeconds) * time.Second)
+	f.waitHealthCheckFailed(t, epoch, fmt.Sprintf("required peer %s was Established before the Set of epoch %d and not again within 1m30s of applying it", seededPeer, epoch))
+	if c := f.journal(t).Spec.Committed; c != nil {
+		t.Errorf("committed = %+v, want nothing committed", c)
+	}
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: seededPeer}) {
+		t.Errorf("established peers = %v, want the seeded peer", peers)
+	}
+	wantSets(t, f, 1)
+}
+
+// testSeedReturns resets a seeded peer's session with the Set. It comes back
+// in the window, and the epoch commits with the peer recorded.
+func testSeedReturns(t *testing.T, env *applyEnv, f *stagingFixture) {
+	epoch := breakSeeded(t, env, f)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	env.waitJudged(t, f, peerState(seededPeer), "ESTABLISHED")
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: seededPeer}) {
+		t.Errorf("established peers = %v, want the seeded peer", peers)
+	}
+	wantSets(t, f, 1)
+}
+
+// testSeedReturnsAndDrops resets a seeded peer's session with the Set. It
+// comes back in the window and drops again, which fails the epoch at once.
+func testSeedReturnsAndDrops(t *testing.T, env *applyEnv, f *stagingFixture) {
+	epoch := breakSeeded(t, env, f)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	env.waitJudged(t, f, peerState(seededPeer), "ESTABLISHED")
+	f.target.ReportState(peerState(seededPeer), "ACTIVE")
 	f.waitHealthCheckFailed(t, epoch, "required peer "+seededPeer+" is not Established")
 	if c := f.journal(t).Spec.Committed; c != nil {
 		t.Errorf("committed = %+v, want nothing committed", c)
 	}
+	wantSets(t, f, 1)
+}
+
+// testSeedSessionEnds drops the session while the agent reads the peers before
+// the Set. It reads them again on the next session, after the out-of-band
+// check, and sends the one Set there.
+func testSeedSessionEnds(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, seededPeer)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	subscriptions := f.target.Subscriptions()
+	f.target.StallSubscriptions()
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, healthSettings)
+	until(t, "the agent subscribes to the health table", func() bool { return f.target.Subscriptions() > subscriptions })
+	f.target.DropConnections()
+	f.target.ReleaseSubscriptions()
+
+	env.waitWindow(t, f, epoch)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 	if peers := f.journal(t).Spec.EstablishedPeers; len(peers) != 1 || peers[0] != (cometv1alpha1.EstablishedPeer{Address: seededPeer}) {
 		t.Errorf("established peers = %v, want the seeded peer", peers)
 	}
@@ -152,7 +221,8 @@ func testSeedNeverSyncs(t *testing.T, env *applyEnv, f *stagingFixture) {
 // testSeedResubscribes ends the health subscription the agent opens before
 // the Set on a live session, before it syncs. The agent subscribes again once
 // its backoff on the fake clock has passed, reads the peer from the new
-// subscription and requires it: the Set breaks it, and the epoch fails.
+// subscription and waits for it: the Set breaks it for good, and the epoch
+// fails.
 func testSeedResubscribes(t *testing.T, env *applyEnv, f *stagingFixture) {
 	revision, rendered := managedWith(t, f, 1500, seededPeer)
 	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
@@ -176,7 +246,11 @@ func testSeedResubscribes(t *testing.T, env *applyEnv, f *stagingFixture) {
 
 	f.target.ReportState(peerState(seededPeer), "ACTIVE")
 	release()
-	f.waitHealthCheckFailed(t, epoch, "required peer "+seededPeer+" is not Established")
+	env.waitWindow(t, f, epoch)
+	env.clock.Step(stabilization * time.Second)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+	env.clock.Step(time.Duration(settings.ApplyTimeoutSeconds) * time.Second)
+	f.waitHealthCheckFailed(t, epoch, fmt.Sprintf("required peer %s was Established before the Set of epoch %d", seededPeer, epoch))
 	wantSets(t, f, 1)
 }
 

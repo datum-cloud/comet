@@ -6,6 +6,7 @@ package agent
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -100,6 +101,59 @@ func accepted(j *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeploym
 	out.Spec.HighWater = max(out.Spec.HighWater, spec.ActivationEpoch)
 
 	return out
+}
+
+// errStage means the journal no longer holds the epoch at the stage a write
+// moves it on from: another writer recorded something else.
+var errStage = errors.New("the journal does not hold the epoch at the expected stage")
+
+// advanced is the journal with an epoch moved from one stage to the next,
+// with why as its detail.
+func advanced(j *cometv1alpha1.ActivationJournal, epoch int64, from, to cometv1alpha1.ActivationStage, why string, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+	out := j.DeepCopy()
+	entry := journalEpoch(out, epoch)
+	if entry == nil || entry.Stage != from {
+		return nil, errStage
+	}
+	entry.Stage, entry.Detail, entry.UpdatedAt = to, detail(why), now
+
+	return out, nil
+}
+
+// applyFailed is the journal with an Accepted epoch ApplyFailed: the element
+// may or may not hold it.
+func applyFailed(j *cometv1alpha1.ActivationJournal, epoch int64, why string, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+	return advanced(j, epoch, cometv1alpha1.ActivationStageAccepted, cometv1alpha1.ActivationStageApplyFailed, why, now)
+}
+
+// committedJournal is the journal with an Applied epoch Committed, the commit
+// recorded under the bound deployment UID and the established peers.
+func committedJournal(j *cometv1alpha1.ActivationJournal, epoch int64, peers []cometv1alpha1.EstablishedPeer, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+	out, err := advanced(j, epoch, cometv1alpha1.ActivationStageApplied, cometv1alpha1.ActivationStageCommitted, "", now)
+	if err != nil {
+		return nil, err
+	}
+	entry := journalEpoch(out, epoch)
+	out.Spec.Committed = &cometv1alpha1.JournalCommit{
+		DeploymentUID: out.Spec.DeploymentUID, Epoch: epoch, Revision: entry.Revision,
+		ActivationDependencyDigest: entry.ActivationDependencyDigest, RenderedDigest: entry.RenderedDigest, CommittedAt: now,
+	}
+	out.Spec.EstablishedPeers = peers
+
+	return out, nil
+}
+
+// unhealthyJournal is the journal with an Applied epoch left Applied, its
+// detail saying why health failed, and the established peers. Recovery takes
+// it from there.
+func unhealthyJournal(j *cometv1alpha1.ActivationJournal, epoch int64, why string, peers []cometv1alpha1.EstablishedPeer, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+	out, err := advanced(j, epoch, cometv1alpha1.ActivationStageApplied, cometv1alpha1.ActivationStageApplied, why, now)
+	if err != nil {
+		return nil, err
+	}
+	out.Spec.EstablishedPeers = peers
+
+	return out, nil
 }
 
 // refused is the journal with the active epoch refused for good: the

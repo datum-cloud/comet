@@ -32,7 +32,8 @@ import (
 const otherDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // recordingApplier records each epoch it is asked to apply, and applies
-// nothing.
+// nothing. It holds each one as applying for good, so the reconciler leaves
+// them Accepted.
 type recordingApplier struct {
 	mu    sync.Mutex
 	calls map[types.NamespacedName][]int64
@@ -49,10 +50,17 @@ func (a *recordingApplier) Apply(_ context.Context, activation *Activation) erro
 	if activation.Rendered.Digest != d.Spec.RenderedDigest || journalEpoch(activation.Journal, d.Spec.ActivationEpoch) == nil {
 		return errors.New("the activation is not the accepted promotion")
 	}
+	if activation.Session == nil || activation.Platform == nil || activation.Revision == nil {
+		return errors.New("the activation has no session, platform or revision")
+	}
 	key := types.NamespacedName{Namespace: d.Namespace, Name: d.Name}
 	a.calls[key] = append(a.calls[key], d.Spec.ActivationEpoch)
 
 	return nil
+}
+
+func (a *recordingApplier) Applying(key types.NamespacedName, epoch int64) bool {
+	return slices.Contains(a.epochs(key), epoch)
 }
 
 func (a *recordingApplier) epochs(key types.NamespacedName) []int64 {

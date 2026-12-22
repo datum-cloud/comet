@@ -9,6 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+
+	gpb "github.com/openconfig/gnmi/proto/gnmi"
 
 	"go.datum.net/comet/pkg/declaration"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
@@ -20,6 +23,20 @@ type digestedOperation struct {
 	Path     string          `json:"path"`
 	Encoding string          `json:"encoding,omitempty"`
 	Value    json.RawMessage `json:"value,omitempty"`
+}
+
+// RequestDigest is the rendered digest of a request that Render made, with
+// anything the digest does not cover added, such as an extension.
+func RequestDigest(req *gpb.SetRequest) (string, error) {
+	operations, err := readRequest(req)
+	if err != nil {
+		return "", err
+	}
+	// The request lists its deletes first; the digest reads every operation
+	// in path order, as Render does.
+	slices.SortStableFunc(operations, func(a, b operation) int { return comparePaths(a.path, b.path) })
+
+	return digest(operations)
 }
 
 // digest is the rendered digest: the SHA-256, in hex, of the operations as

@@ -169,6 +169,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.spec.type != 'DriftRestore' || !has(self.status) || !has(self.status.phase) || self.status.phase != 'Completed'",message="a DriftRestore authorization never completes"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.phase) || (has(self.status) && has(self.status.phase))",message="a release's status cannot be cleared once it has a phase"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.recoveryVerified) || !oldSelf.status.recoveryVerified || (has(self.status) && has(self.status.recoveryVerified) && self.status.recoveryVerified)",message="verified recovery stays verified"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.startEpochs) || (has(self.status) && has(self.status.startEpochs) && self.status.startEpochs == oldSelf.status.startEpochs)",message="start epochs never change once recorded"
 type ReleaseAuthorization struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -322,6 +323,7 @@ type DeploymentSelector struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.phase) || !(self.phase in ['Started', 'Completed', 'Failed']) || has(self.startedAt)",message="a started release records when it started"
 // +kubebuilder:validation:XValidation:rule="!has(self.recoveryVerified) || !self.recoveryVerified || (has(self.phase) && self.phase == 'Failed')",message="only a failed release verifies recovery"
 // +kubebuilder:validation:XValidation:rule="oldSelf.?phase.orValue('None') == 'None' ? (!has(self.phase) || self.phase in ['Pending', 'Started']) : (has(self.phase) && (self.phase == oldSelf.?phase.orValue('None') || (oldSelf.?phase.orValue('None') == 'Pending' && self.phase in ['Started', 'Cancelled']) || (oldSelf.?phase.orValue('None') == 'Started' && self.phase in ['Completed', 'Failed', 'Unknown']) || (oldSelf.?phase.orValue('None') == 'Unknown' && self.phase in ['Started', 'Completed', 'Failed'])))",message="a release moves only forward: Pending to Started or Cancelled, Started to Completed, Failed or Unknown, Unknown to a known phase",optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="!has(self.startEpochs) || has(self.startedAt)",message="start epochs are recorded when the release starts"
 type ReleaseAuthorizationStatus struct {
 	// Phase is the release's progress. A release is outstanding while
 	// Pending, Started or Unknown, and while Failed without
@@ -349,10 +351,33 @@ type ReleaseAuthorizationStatus struct {
 	// +kubebuilder:validation:MaxItems=256
 	Domains []DomainStatus `json:"domains,omitempty"`
 
+	// StartEpochs records each target deployment's activation epoch when
+	// the release started. A Release that restores prefixes does not lift
+	// one that a deployment revoked at a later epoch. It is written with
+	// the Started phase and never changes.
+	// +optional
+	// +listType=map
+	// +listMapKey=deployment
+	// +kubebuilder:validation:MaxItems=256
+	StartEpochs []StartEpoch `json:"startEpochs,omitempty"`
+
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// StartEpoch is a target deployment's activation epoch when its release
+// started.
+type StartEpoch struct {
+	// Deployment is the ConfigDeployment's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Deployment string `json:"deployment"`
+
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=9007199254740991
+	Epoch int64 `json:"epoch"`
 }
 
 // DomainStatus is one failure domain's progress in a release.

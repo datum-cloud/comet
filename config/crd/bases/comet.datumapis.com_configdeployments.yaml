@@ -279,6 +279,37 @@ spec:
                       restored. It is set with the element's last promotion and cannot be
                       cleared.
                     type: boolean
+                  revocations:
+                    description: |-
+                      Revocations records, for each revoked prefix, the activation epoch
+                      whose promotion revoked it last. A release that restores a prefix
+                      refuses to lift an entry revoked after it started, whether or not the
+                      withdrawal that revoked it still exists. It lists the same prefixes as
+                      revokedPrefixes, and changes only in a promotion.
+                    items:
+                      description: Revocation is when a revoked prefix was revoked.
+                      properties:
+                        epoch:
+                          description: |-
+                            Epoch is the activation epoch of the promotion that revoked the
+                            prefix, or revoked it again.
+                          format: int64
+                          maximum: 9007199254740991
+                          minimum: 1
+                          type: integer
+                        prefix:
+                          description: Prefix is an entry of revokedPrefixes.
+                          maxLength: 43
+                          type: string
+                      required:
+                      - epoch
+                      - prefix
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - prefix
+                    x-kubernetes-list-type: map
                   revokedPrefixes:
                     description: |-
                       RevokedPrefixes are prefixes no recovery target may originate. An
@@ -315,6 +346,11 @@ spec:
                 x-kubernetes-validations:
                 - message: a recovery target names its digest
                   rule: has(self.targetRevisionRef) == has(self.targetDependencyDigest)
+                - message: each revoked prefix has one revocation, and each revocation
+                    names a revoked prefix
+                  rule: has(self.revocations) == has(self.revokedPrefixes) && (!has(self.revocations)
+                    || (size(self.revocations) == size(self.revokedPrefixes) && self.revocations.all(r,
+                    r.prefix in self.revokedPrefixes)))
               releaseSequence:
                 description: |-
                   ReleaseSequence is the highest sequence of a Release or an
@@ -395,6 +431,16 @@ spec:
                 != self.activeRevisionRef.name'
             - message: managedFromEpoch is not above the activation epoch
               rule: '!has(self.managedFromEpoch) || self.managedFromEpoch <= self.activationEpoch'
+            - message: a prefix is revoked at an epoch no later than the active one
+              rule: '!has(self.recovery) || !has(self.recovery.revocations) || self.recovery.revocations.all(r,
+                r.epoch <= self.activationEpoch)'
+            - message: a revocation is added or dated again only by a promotion, with
+                its new epoch
+              rule: '!has(self.recovery) || !has(self.recovery.revocations) || self.recovery.revocations.all(r,
+                (self.activationEpoch > oldSelf.activationEpoch && r.epoch == self.activationEpoch)
+                || (has(oldSelf.recovery) && has(oldSelf.recovery.revocations) &&
+                oldSelf.recovery.revocations.exists(o, o.prefix == r.prefix && o.epoch
+                == r.epoch)))'
             - message: managedFromEpoch is set to the activation epoch when the source
                 becomes Managed, and changes at no other time
               rule: '(has(self.managedFromEpoch) ? self.managedFromEpoch : 0) == (self.source

@@ -66,6 +66,7 @@ func TestActivationSettings(t *testing.T) {
 // TestPromotionSpec promotes revision b over a commit of revision a.
 func TestPromotionSpec(t *testing.T) {
 	const revoked = "192.0.2.0/24"
+	revokedAtOne := []cometv1alpha1.Revocation{{Prefix: revoked, Epoch: 1}}
 	type (
 		dep    = *cometv1alpha1.ConfigDeployment
 		target = *cometv1alpha1.ReleaseTarget
@@ -88,13 +89,13 @@ func TestPromotionSpec(t *testing.T) {
 		"committed on replaced hardware": {
 			func(_ dep, _ target, previous rev) { previous.Spec.Target.Serial = "SN0000" }, false, cometv1alpha1.Recovery{},
 		},
-		"revoked prefixes stay": {func(d dep, _ target, _ rev) {
-			d.Spec.Recovery = &cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}
-		}, true, cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}},
+		"revoked prefixes stay, with their epochs": {func(d dep, _ target, _ rev) {
+			d.Spec.Recovery = &cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}, Revocations: revokedAtOne}
+		}, true, cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}, Revocations: revokedAtOne}},
 		"the commit originates a revoked prefix": {func(d dep, _ target, previous rev) {
-			d.Spec.Recovery = &cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}
+			d.Spec.Recovery = &cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}, Revocations: revokedAtOne}
 			setResources(t, previous, network(revoked))
-		}, false, cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}}},
+		}, false, cometv1alpha1.Recovery{RevokedPrefixes: []string{revoked}, Revocations: revokedAtOne}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := member("element-1")
@@ -161,6 +162,15 @@ func TestPromotionSpec(t *testing.T) {
 			}
 			got := promotionSpec(m.deployment, w, &w.Spec.Deployments[0], &cometv1alpha1.ActivationSettings{}, restore).Recovery
 			want := &cometv1alpha1.Recovery{RevokedPrefixes: tc.after}
+			// The withdrawn prefix is dated at the new epoch, even if it was
+			// revoked before, and the others keep their epoch.
+			for _, p := range tc.after {
+				epoch := int64(1)
+				if p == withdrawnPrefix {
+					epoch = 2
+				}
+				want.Revocations = append(want.Revocations, cometv1alpha1.Revocation{Prefix: p, Epoch: epoch})
+			}
 			if tc.restore {
 				want.TargetRevisionRef, want.TargetDependencyDigest = revisionRef(m.previous), m.previous.Spec.ActivationDependencyDigest
 			}

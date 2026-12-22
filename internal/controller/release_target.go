@@ -403,14 +403,18 @@ func checkTarget(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alp
 // the release restores as a revoked entry. A prefix inside an entry does not
 // count, because only a whole entry is lifted.
 //
-// It checks only before the release starts. After that no other Release runs
-// and a withdrawal only adds entries, so a deployment that no longer lists a
-// restored prefix had it lifted by this release. That holds even once another
+// That is checked only before the release starts. After that no other Release
+// runs and a withdrawal only adds entries, so a deployment that no longer lists
+// a restored prefix had it lifted by this release. That holds even once another
 // authorization has promoted the deployment since, which takes the target out
-// of promotedUnder and lets the release promote it again.
+// of promotedUnder and lets the release promote it again. Once it has started,
+// checkRevokedSince applies instead.
 func checkRestored(release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment, refuse func(reason, format string, args ...any) error) error {
-	if len(release.Spec.RestoredPrefixes) == 0 || started(release) {
+	if len(release.Spec.RestoredPrefixes) == 0 {
 		return nil
+	}
+	if started(release) {
+		return checkRevokedSince(release, d, refuse)
 	}
 	var revoked []string
 	if d.Spec.Recovery != nil {
@@ -436,6 +440,39 @@ func checkRestored(release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1
 		}
 
 		return refuse(cometv1alpha1.ReleaseReasonPrefixNotRevoked, "it has not revoked %s, so the release cannot restore it there", restored)
+	}
+
+	return nil
+}
+
+// checkRevokedSince returns a targetError if the deployment revoked a prefix the
+// started release restores at an epoch after the one it had when the release
+// started. The record is on the deployment, so it holds after the withdrawal
+// that revoked it is deleted. A missing start epoch or record refuses too.
+func checkRevokedSince(release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment, refuse func(reason, format string, args ...any) error) error {
+	if d.Spec.Recovery == nil {
+		return nil
+	}
+	i := slices.IndexFunc(release.Status.StartEpochs, func(e cometv1alpha1.StartEpoch) bool { return e.Deployment == d.Name })
+	for _, restored := range release.Spec.RestoredPrefixes {
+		j := slices.IndexFunc(d.Spec.Recovery.RevokedPrefixes, func(entry string) bool { return samePrefix(entry, restored) })
+		if j < 0 {
+			continue
+		}
+		entry := d.Spec.Recovery.RevokedPrefixes[j]
+		if i < 0 {
+			return refuse(cometv1alpha1.ReleaseReasonPrefixWithdrawnSince,
+				"the release recorded no activation epoch for it when it started, so it cannot tell whether %s was revoked since", entry)
+		}
+		start := release.Status.StartEpochs[i].Epoch
+		k := slices.IndexFunc(d.Spec.Recovery.Revocations, func(r cometv1alpha1.Revocation) bool { return r.Prefix == entry })
+		switch {
+		case k < 0:
+			return refuse(cometv1alpha1.ReleaseReasonPrefixWithdrawnSince, "it records no epoch at which it revoked %s, so the release cannot tell whether that was after it started", entry)
+		case d.Spec.Recovery.Revocations[k].Epoch > start:
+			return refuse(cometv1alpha1.ReleaseReasonPrefixWithdrawnSince,
+				"it revoked %s at epoch %d, after the release started at epoch %d; cut a new release to restore it", entry, d.Spec.Recovery.Revocations[k].Epoch, start)
+		}
 	}
 
 	return nil

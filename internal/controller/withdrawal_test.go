@@ -143,6 +143,11 @@ func (o *targetObjects) revoke(prefixes ...string) {
 		o.deployment.Spec.Recovery = &cometv1alpha1.Recovery{}
 	}
 	o.deployment.Spec.Recovery.RevokedPrefixes = append(o.deployment.Spec.Recovery.RevokedPrefixes, prefixes...)
+	// The promotion that revoked them is the active one, or the first.
+	epoch := max(o.deployment.Spec.ActivationEpoch, 1)
+	for _, p := range prefixes {
+		o.deployment.Spec.Recovery.Revocations = append(o.deployment.Spec.Recovery.Revocations, cometv1alpha1.Revocation{Prefix: p, Epoch: epoch})
+	}
 }
 
 // TestWithdrawalStart checks what a withdrawal waits for.

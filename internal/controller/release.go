@@ -155,7 +155,7 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 		return wait, nil
 	}
 
-	err = r.checkRelease(ctx, release, authorizations)
+	epochs, err := r.checkRelease(ctx, release, authorizations)
 	var refused *targetError
 	var missing *missingPolicyError
 	switch {
@@ -174,6 +174,7 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 	at := startTime(r.clock.Now(), authorizations)
 	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 	release.Status.StartedAt = &at
+	release.Status.StartEpochs = epochs
 	progressing(release, metav1.ConditionTrue, cometv1alpha1.ReleaseReasonPromoting, committedOf(0, release))
 
 	return reconcile.Result{}, nil
@@ -237,22 +238,27 @@ func outstandingWithdrawal(authorizations []cometv1alpha1.ReleaseAuthorization) 
 }
 
 // checkRelease returns a targetError if a target cannot be promoted, and a
-// missingPolicyError if one has no rollout policy.
-func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization) error {
+// missingPolicyError if one has no rollout policy. Otherwise it returns the
+// activation epoch of each target's deployment, read live, for the release's
+// start.
+func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization,
+	authorizations []cometv1alpha1.ReleaseAuthorization) ([]cometv1alpha1.StartEpoch, error) {
 	var revisions []*cometv1alpha1.ConfigRevision
+	var epochs []cometv1alpha1.StartEpoch
 	var missing error
 	for _, target := range sortedTargets(release) {
 		objects, err := r.targetObjects(ctx, release.Namespace, target)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := checkTarget(release, target, objects); err != nil {
-			return err
+			return nil, err
 		}
 		if err := checkSequence(objects.deployment, release, authorizations); err != nil {
-			return err
+			return nil, err
 		}
 		revisions = append(revisions, objects.revision)
+		epochs = append(epochs, cometv1alpha1.StartEpoch{Deployment: target.Deployment, Epoch: objects.deployment.Spec.ActivationEpoch})
 
 		policy, err := r.policy(ctx, objects.enrollment)
 		var none *missingPolicyError
@@ -262,19 +268,19 @@ func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1al
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := activationSettings(policy, objects.revision); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if len(release.Spec.InputManifest) > 0 {
 		if err := checkManifest(release, revisions); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return missing
+	return epochs, missing
 }
 
 // advance records where a running release's targets stand, and promotes the

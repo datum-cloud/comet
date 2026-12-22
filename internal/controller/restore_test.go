@@ -7,9 +7,11 @@ package controller
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -228,6 +230,93 @@ func TestWithdrawnSince(t *testing.T) {
 			tc.change(release, withdrawal)
 			wantRefusal(t, checkWithdrawnSince(release, &release.Spec.Deployments[0], []cometv1alpha1.ReleaseAuthorization{*release, *withdrawal}), tc.want)
 		})
+	}
+}
+
+// TestRevokedSince checks a started restoring release against the epoch at
+// which its target's deployment revoked the prefix.
+func TestRevokedSince(t *testing.T) {
+	const since = cometv1alpha1.ReleaseReasonPrefixWithdrawnSince
+	dated := func(epoch int64) func(*cometv1alpha1.ReleaseAuthorization, *cometv1alpha1.ConfigDeployment) {
+		return func(_ *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) {
+			d.Spec.Recovery.Revocations[0].Epoch = epoch
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(*cometv1alpha1.ReleaseAuthorization, *cometv1alpha1.ConfigDeployment)
+		want   string
+	}{
+		"revoked before the start": {dated(2), ""},
+		"revoked at the start":     {dated(3), ""},
+		"revoked after the start":  {dated(4), since},
+		"another prefix revoked after": {func(_ *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) {
+			d.Spec.Recovery.Revocations[1].Epoch = 4
+		}, ""},
+		"no start epoch": {func(r *cometv1alpha1.ReleaseAuthorization, _ *cometv1alpha1.ConfigDeployment) {
+			r.Status.StartEpochs = nil
+		}, since},
+		"no start epoch, prefix lifted already": {func(r *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) {
+			r.Status.StartEpochs = nil
+			d.Spec.Recovery.RevokedPrefixes = []string{otherRevoked}
+			d.Spec.Recovery.Revocations = d.Spec.Recovery.Revocations[1:]
+		}, ""},
+		"no record of the revocation": {func(_ *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) {
+			d.Spec.Recovery.Revocations = d.Spec.Recovery.Revocations[1:]
+		}, since},
+		"not started": {func(r *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) {
+			r.Status = cometv1alpha1.ReleaseAuthorizationStatus{}
+			dated(4)(r, d)
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release, m := restoring(t)
+			activate(m.deployment, m.revision, 5, "withdrawal-uid")
+			inPhase(release, cometv1alpha1.ReleasePhaseStarted)
+			release.Status.StartEpochs = []cometv1alpha1.StartEpoch{{Deployment: m.deployment.Name, Epoch: 3}}
+			tc.change(release, m.deployment)
+			wantRefusal(t, checkTarget(release, &release.Spec.Deployments[0], m), tc.want)
+		})
+	}
+}
+
+// TestRestoreAfterDeletedWithdrawal follows the review's sequence: a release
+// restores a prefix at two deployments, and a withdrawal that starts after it
+// withdraws the prefix at the second, commits and is deleted. The release still
+// does not lift the prefix there.
+func TestRestoreAfterDeletedWithdrawal(t *testing.T) {
+	one, two := member("element-1"), member("element-2")
+	for _, m := range []*targetObjects{one, two} {
+		m.commit(m.revision)
+		m.revoke(withdrawnPrefix)
+	}
+	release := testRelease("release-1", 2, one, two)
+	release.Spec.RestoredPrefixes = []string{withdrawnPrefix}
+	w := newRollout(append(members(one, two), release)...)
+	w.begin(t, release)
+	if got := w.want(t, release, cometv1alpha1.ReleasePhaseStarted, cometv1alpha1.ReleaseReasonPromoting).Status.StartEpochs; !slices.Equal(got,
+		[]cometv1alpha1.StartEpoch{{Deployment: "element-1", Epoch: 1}, {Deployment: "element-2", Epoch: 1}}) {
+		t.Errorf("start epochs = %+v, want epoch 1 at both", got)
+	}
+	w.epoch(t, "element-1", 2)
+
+	// The withdrawal promotes element-2 at epoch 2, revoking the prefix again,
+	// commits there, and is deleted.
+	withdrawal := withdrawalOf("withdrawal-3", 3, two)
+	w.change(t, "element-2", func(d *cometv1alpha1.ConfigDeployment) {
+		activate(d, two.revision, 2, string(withdrawal.UID))
+		d.Spec.Recovery.Revocations[0].Epoch = 2
+		applied(d)
+		stageRevision(d, two.revision, cometv1alpha1.ChangeClassNoChange)
+	})
+	w.change(t, "element-1", applied)
+	w.step(t, release)
+	got := w.want(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonPrefixWithdrawnSince)
+	if message := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing).Message; !strings.Contains(message, "element-2") {
+		t.Errorf("message = %q, want it to name element-2", message)
+	}
+	w.epoch(t, "element-2", 2)
+	if r := w.deployment(t, "element-2").Spec.Recovery; r == nil || !slices.Equal(r.RevokedPrefixes, []string{withdrawnPrefix}) {
+		t.Errorf("recovery of element-2 = %+v, want %s still revoked", r, withdrawnPrefix)
 	}
 }
 

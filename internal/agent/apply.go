@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,6 +48,9 @@ const (
 	// maxJournalAttempts bounds the updates of one journal write that lose
 	// the lock to another writer.
 	maxJournalAttempts = 5
+
+	// setRefused is how send reports a Set that the element refused.
+	setRefused = "was refused by the element"
 )
 
 // applyConfig is how setup builds the applier. comet-agent's production setup
@@ -94,6 +98,8 @@ type applier struct {
 	config    applyConfig
 	// check is checkOutOfBand, except in tests.
 	check func(context.Context, managedElement, []string) (outcome, error)
+	// events records why a recovery waits. It may be nil.
+	events events.EventRecorder
 
 	started chan struct{}
 	mu      sync.Mutex
@@ -474,9 +480,6 @@ func (a *applier) send(ctx context.Context, session *gnmi.Session, req *gpb.SetR
 		return setRefused, false
 	}
 }
-
-// setRefused is how send reports a Set that the element refused.
-const setRefused = "was refused by the element"
 
 // confirm confirms a commit-confirmed commit and returns "", or why the
 // element did not take the confirmation. Without it the element rolls back

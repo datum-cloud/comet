@@ -14,17 +14,23 @@ import (
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmi/proto/gnmi_ext"
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/internal/render"
+	"go.datum.net/comet/internal/revisions"
 	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
@@ -98,6 +104,14 @@ type recovery struct {
 	// sent is set once the target's Set went out. The worker sends it once:
 	// after that only a read decides.
 	sent bool
+	// target is the recovery target that was sent. Once it is, the worker
+	// no longer checks whether it is eligible: the element holds it anyway.
+	target *cometv1alpha1.ConfigRevision
+	// ineligible is why the target sent is no longer eligible, or "".
+	ineligible string
+	// waiting is set while the element is not known to be managed out of
+	// band, so the agent reports it once and not at every attempt.
+	waiting bool
 }
 
 // commitIDOf is commitID for an epoch of a deployment UID that the journal
@@ -137,7 +151,11 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 
 		return false, false
 	}
-	if why != "" {
+	if r.sent {
+		// The element holds the target already: a read decides, and the
+		// outcome says why it would no longer be sent.
+		target, r.ineligible = r.target, why
+	} else if why != "" {
 		// Nothing is sent, not even a cancel: the element's own rollback
 		// would restore the target.
 		return a.settle(ctx, r, cometv1alpha1.ActivationStageDegraded,
@@ -164,9 +182,14 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 	result, err := runCheck(ctx, a.config.clock, a.check, st.session, platform.Spec.NeverOwnedPaths)
 	if err != nil || result.status != metav1.ConditionTrue {
 		logger.Info("the element is not known to be managed out of band, so recovery waits", "error", err, "message", result.message)
+		if !r.waiting {
+			r.waiting = true
+			a.warnWaiting(&j, d, r)
+		}
 
 		return false, false
 	}
+	r.waiting = false
 	timeout := defaultRecoveryTimeout
 	if d != nil && d.Spec.Activation != nil {
 		timeout = seconds(d.Spec.Activation.ApplyTimeoutSeconds)
@@ -199,17 +222,25 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 
 		return false, false
 	}
+	since := ""
+	if r.ineligible != "" {
+		since = fmt.Sprintf(". Since it was sent, %s", r.ineligible)
+	}
 	switch {
 	case difference.Class == cometv1alpha1.ChangeClassNoChange:
 		logger.Info("the element is on the recovery target", "revision", target.Name, "sent", r.sent)
+		detail := ""
+		if since != "" {
+			detail = entry.Detail + since
+		}
 
-		return a.settle(ctx, r, cometv1alpha1.ActivationStageRecovered, ""), false
+		return a.settle(ctx, r, cometv1alpha1.ActivationStageRecovered, detail), false
 	case r.sent:
 		return a.settle(ctx, r, cometv1alpha1.ActivationStageDegraded, degradedDetail(cometv1alpha1.DeploymentReasonRecoveryUnverified,
-			fmt.Sprintf("the agent sent ConfigRevision %s, the recovery target of epoch %d, and element %s still differs from it at %s",
-				target.Name, r.epoch, r.key.Name, changedPaths(difference)))), false
+			fmt.Sprintf("the agent sent ConfigRevision %s, the recovery target of epoch %d, and element %s still differs from it at %s%s",
+				target.Name, r.epoch, r.key.Name, changedPaths(difference), since))), false
 	}
-	r.sent = true
+	r.sent, r.target = true, target
 	req := proto.Clone(rendered.Request).(*gpb.SetRequest)
 	if failure, _ := a.send(ctx, st.session, req, timeout); failure != "" {
 		logger.Info("the Set of the recovery target failed", "failure", failure)
@@ -233,6 +264,26 @@ func (a *applier) settle(ctx context.Context, r *recovery, to cometv1alpha1.Acti
 
 	return true
 }
+
+// warnWaiting records a Warning event that recovery waits for the element to
+// be known to be managed out of band, on the deployment, or on the journal
+// once the deployment is gone. The conditions keep saying why the epoch
+// failed.
+func (a *applier) warnWaiting(j *cometv1alpha1.ActivationJournal, d *cometv1alpha1.ConfigDeployment, r *recovery) {
+	if a.events == nil {
+		return
+	}
+	var regarding runtime.Object = j
+	if d != nil {
+		regarding = d
+	}
+	a.events.Eventf(regarding, nil, corev1.EventTypeWarning, eventRecoveryWaiting, "Recover",
+		"the agent recovers epoch %d once element %s is known to be managed out of band; OutOfBandManagement on the element says why it is not",
+		r.epoch, r.key.Name)
+}
+
+// eventRecoveryWaiting is the reason of the event warnWaiting records.
+const eventRecoveryWaiting = "RecoveryWaiting"
 
 // cancelRequest cancels the commit-confirmed commit of a deployment's epoch.
 func cancelRequest(uid string, epoch int64) *gpb.SetRequest {
@@ -272,7 +323,7 @@ func (a *applier) recoveryTarget(ctx context.Context, j *cometv1alpha1.Activatio
 			r := &cometv1alpha1.Recovery{TargetRevisionRef: &cometv1alpha1.RolloutObjectReference{Name: entry.RecoveryTarget}}
 			if target != nil {
 				digest := target.Spec.ActivationDependencyDigest
-				if len(digest) < 10 || target.Name != j.Spec.NetworkElementRef.Name+"-"+digest[:10] {
+				if name, ok := revisions.Name(j.Spec.NetworkElementRef.Name, digest); !ok || target.Name != name {
 					return target, fmt.Sprintf("the recovery target, ConfigRevision %s, is not named after its digest %s", target.Name, digest), nil
 				}
 				r.TargetDependencyDigest = digest
@@ -384,8 +435,40 @@ type baseline struct {
 	session *gnmi.Session
 	// committed is the epoch of the commit compared with, or 0 for none.
 	committed int64
+	// recovered is the journal's newest epoch when it was Recovered at the
+	// comparison, or 0. Recovery changes the element, so an epoch recovered
+	// since is compared again on the same session.
+	recovered int64
 	// degraded is why the element is Degraded, or nil.
 	degraded *outcome
+}
+
+// degradedChanged lets through a deployment whose Degraded condition or
+// effective source changed. The agent writes both from what it holds in
+// memory, with no journal write behind them, so a reconcile that read the
+// deployment before its own last patch reached the cache runs once more.
+func degradedChanged() predicate.Predicate {
+	relevant := func(obj client.Object) []any {
+		d, ok := obj.(*cometv1alpha1.ConfigDeployment)
+		if !ok {
+			return nil
+		}
+
+		return []any{meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionDegraded), d.Status.EffectiveSource}
+	}
+
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		return !equality.Semantic.DeepEqual(relevant(e.ObjectOld), relevant(e.ObjectNew))
+	}}
+}
+
+// recoveredEpoch is the journal's newest epoch if it was recovered, or 0.
+func recoveredEpoch(j *cometv1alpha1.ActivationJournal) int64 {
+	if latest := latestEpoch(j); latest != nil && latest.Stage == cometv1alpha1.ActivationStageRecovered {
+		return latest.Epoch
+	}
+
+	return 0
 }
 
 func (r *activationReconciler) baselineOf(key types.NamespacedName) *baseline {
@@ -600,17 +683,18 @@ func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1al
 	if c != nil {
 		epoch = c.Epoch
 	}
+	recovered := recoveredEpoch(j)
 	prev := r.baselineOf(key)
-	if prev != nil && prev.uid == d.UID && prev.session == st.session {
+	if prev != nil && prev.uid == d.UID && prev.session == st.session && prev.recovered == recovered {
 		if prev.committed != epoch {
 			// A commit on this session: its window found the element on it.
-			r.setBaseline(key, &baseline{uid: d.UID, session: st.session, committed: epoch})
+			r.setBaseline(key, &baseline{uid: d.UID, session: st.session, committed: epoch, recovered: recovered})
 		}
 
 		return nil
 	}
 	if c == nil {
-		next := &baseline{uid: d.UID, session: st.session}
+		next := &baseline{uid: d.UID, session: st.session, recovered: recovered}
 		if prev != nil && prev.uid == d.UID && prev.committed == 0 {
 			next.degraded = prev.degraded
 		}
@@ -629,7 +713,7 @@ func (r *activationReconciler) compareBaseline(ctx context.Context, d *cometv1al
 	if degraded != nil {
 		log.FromContext(ctx).Info("the element differs from its committed revision", "revision", c.Revision)
 	}
-	r.setBaseline(key, &baseline{uid: d.UID, session: st.session, committed: epoch, degraded: degraded})
+	r.setBaseline(key, &baseline{uid: d.UID, session: st.session, committed: epoch, recovered: recovered, degraded: degraded})
 
 	return nil
 }
@@ -663,6 +747,10 @@ func (r *activationReconciler) degraded(d *cometv1alpha1.ConfigDeployment, j *co
 	if b.committed != epoch {
 		// A commit since the comparison: its window found the element on it.
 		return nil, true
+	}
+	if b.recovered != recoveredEpoch(j) {
+		// Recovery changed the element since: the next comparison decides.
+		return nil, false
 	}
 
 	return b.degraded, true

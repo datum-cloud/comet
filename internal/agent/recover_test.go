@@ -5,11 +5,15 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/prototext"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,6 +22,7 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/providers/reference"
 	"go.datum.net/comet/internal/render"
+	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
 // eth2Unused is an entry of /interfaces for a port at the reference
@@ -139,14 +144,14 @@ func (f *stagingFixture) deleteJournal(t *testing.T) {
 	}
 }
 
-// waitAdopted waits until the journal is adopted at the high-water mark, and
-// the active epoch reads as spent.
-func (f *stagingFixture) waitAdopted(t *testing.T, highWater int64) *cometv1alpha1.ActivationJournal {
+// waitAdopted waits until the journal is adopted with its high-water mark at
+// the active epoch, and the active epoch reads as spent.
+func (f *stagingFixture) waitAdopted(t *testing.T) *cometv1alpha1.ActivationJournal {
 	t.Helper()
 	f.waitAccepted(t, cometv1alpha1.DeploymentReasonEpochSpent)
-	j := f.journal(t)
-	if j.Spec.HighWater != highWater || len(j.Spec.Epochs) != 0 || j.Spec.Refused != nil {
-		t.Errorf("journal = %+v, want no epoch and high-water mark %d", j.Spec, highWater)
+	j, epoch := f.journal(t), f.deployment(t).Spec.ActivationEpoch
+	if epoch == 0 || j.Spec.HighWater != epoch || len(j.Spec.Epochs) != 0 || j.Spec.Refused != nil {
+		t.Errorf("journal = %+v, want no epoch and high-water mark %d, the active epoch", j.Spec, epoch)
 	}
 
 	return j
@@ -170,6 +175,11 @@ func TestRecover(t *testing.T) {
 		{"reloaded-baseline", testReloadedBaseline},
 		{"commit-at-managed-from-epoch", testAdoptManagedFrom},
 		{"effective-source", testEffectiveSource},
+		{"compares-again-after-recovery", testCompareAfterRecovery},
+		{"target-gone-after-it-was-sent", testTargetGoneAfterSent},
+		{"revoked-since-the-epoch", testRevokedSinceEpoch},
+		{"baseline-error-does-not-block", testBaselineErrorDoesNotBlock},
+		{"degraded-flips", testDegradedFlips},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, recoverElement(t, env, tc.name))
@@ -297,7 +307,7 @@ func testAdoptMatching(t *testing.T, env *applyEnv, f *stagingFixture) {
 	}
 	up()
 
-	j := f.waitAdopted(t, 1)
+	j := f.waitAdopted(t)
 	d := f.deployment(t)
 	if c := j.Spec.Committed; c == nil || c.DeploymentUID != string(d.UID) || c.Epoch != 1 || c.Revision != revA || c.RenderedDigest != renderedA {
 		t.Errorf("committed = %+v, want epoch 1 of %s", c, revA)
@@ -325,7 +335,7 @@ func testAdoptDiffering(t *testing.T, env *applyEnv, f *stagingFixture) {
 	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionDegraded); !strings.Contains(c.Message, "differs from ConfigRevision "+revA) {
 		t.Errorf("Degraded message = %q, want the committed revision", c.Message)
 	}
-	j := f.waitAdopted(t, 1)
+	j := f.waitAdopted(t)
 	if c := j.Spec.Committed; c == nil || c.Epoch != 1 || c.Revision != revA {
 		t.Errorf("committed = %+v, want epoch 1 of %s kept for the release that reactivates it", c, revA)
 	}
@@ -374,7 +384,7 @@ func testAdoptManagedFrom(t *testing.T, env *applyEnv, f *stagingFixture) {
 	until(t, "status still reports the commit at epoch 1", func() bool { return f.deployment(t).Status.AppliedEpoch == 1 })
 	f.deleteJournal(t)
 
-	if j := f.waitAdopted(t, 1); j.Spec.Committed != nil {
+	if j := f.waitAdopted(t); j.Spec.Committed != nil {
 		t.Errorf("committed = %+v, want none: the commit is at managedFromEpoch", j.Spec.Committed)
 	}
 	f.wantNotDegraded(t)
@@ -410,6 +420,130 @@ func testEffectiveSource(t *testing.T, env *applyEnv, f *stagingFixture) {
 		return f.deployment(t).Status.EffectiveSource == cometv1alpha1.ConfigSourceBaseline
 	})
 	wantSets(t, f, 3)
+}
+
+// newSession ends the element's session after the change, so the next one
+// compares the element with its committed revision.
+func newSession(t *testing.T, f *stagingFixture, path, value string) {
+	t.Helper()
+	f.changeOutOfBand(t, path, value)
+	f.target.DropConnections()
+}
+
+// testCompareAfterRecovery finds the element off its committed revision, then
+// fails an epoch whose recovery puts it back on it, on the same session. The
+// mismatch found before is gone.
+func testCompareAfterRecovery(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revA, _ := commitFirst(t, env, f)
+	newSession(t, f, mtuPath, "9000")
+	f.waitDegraded(t, cometv1alpha1.DeploymentReasonCommittedMismatch)
+
+	revB := f.applyRevision(t, 9100, bgpIntent()...)
+	epoch, _ := promoteNext(t, env, f, revB, recoveryTo(revA))
+	failHealth(t, f)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+	if strings.Contains(string(f.target.TreeJSON()), `"mtu":9000`) {
+		t.Fatal("recovery left the change by hand")
+	}
+	f.wantNotDegraded(t)
+}
+
+// testTargetGoneAfterSent deletes the recovery target while its Set is in
+// flight. The read decides, no second Set goes out, and the outcome says
+// why the target would no longer be sent.
+func testTargetGoneAfterSent(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revA, _ := commitFirst(t, env, f)
+	revB := f.applyRevision(t, 9000, bgpIntent()...)
+	epoch, _ := promoteNext(t, env, f, revB, recoveryTo(revA))
+	release := f.target.HoldNextSet()
+	defer release()
+	failHealth(t, f)
+	until(t, "the recovery Set arrives", func() bool { return len(f.target.SetRequests()) == 3 })
+	target := &cometv1alpha1.ConfigRevision{}
+	target.Namespace, target.Name = f.key.Namespace, revA
+	if err := f.Delete(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageRecovered)
+	if !strings.Contains(entry.Detail, "Since it was sent") || !strings.Contains(entry.Detail, "changed") {
+		t.Errorf("detail = %q, want why the epoch failed and why the target would not be sent now", entry.Detail)
+	}
+	wantSets(t, f, 3)
+}
+
+// testRevokedSinceEpoch fails an epoch that revoked nothing, then promotes
+// the next epoch with a revoked prefix before recovery starts. Only the
+// journal holds the failed epoch now, and the prefix its target originates is
+// revoked by the deployment's current spec.
+func testRevokedSinceEpoch(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revA, renderedA := commitFirst(t, env, f)
+	revT := f.applyRevision(t, 1500, append(bgpIntent(), bgpNetwork("198.51.100.0/24"))...)
+	release := env.holdRecovery(f)
+	defer release()
+	revB := f.applyRevision(t, 9000, bgpIntent()...)
+	epoch, releaseB := promoteNext(t, env, f, revB, recoveryTo(revT))
+	failHealth(t, f)
+	f.waitHealthCheckFailed(t, epoch, "changed")
+	if e := journalEpoch(f.journal(t), epoch); e == nil || len(e.RevokedPrefixes) != 0 {
+		t.Fatalf("epoch %d = %+v, want one that revoked nothing", epoch, e)
+	}
+	f.promoteWith(t, revA, renderedA, identity(releaseB), healthSettings, recoveryTo("", "198.51.100.0/24"))
+
+	release()
+	entry := f.waitStage(t, epoch, cometv1alpha1.ActivationStageDegraded)
+	if !strings.Contains(entry.Detail, "originates 198.51.100.0/24, which is revoked") {
+		t.Errorf("detail = %q, want the prefix the current spec revokes", entry.Detail)
+	}
+	// Epochs 1 and 2 only, before epoch 3.
+	if sets := f.target.SetRequests(); len(sets) > 2 {
+		if got, _ := render.RequestDigest(sets[2]); got != renderedA {
+			t.Errorf("Set 3 has digest %s, want epoch 3's %s: recovery sent nothing", got, renderedA)
+		}
+	}
+}
+
+// testBaselineErrorDoesNotBlock fails every comparison with the committed
+// revision. The next epoch is accepted and commits anyway.
+func testBaselineErrorDoesNotBlock(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitFirst(t, env, f)
+	env.provider.onCompile(func(_ context.Context, req *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+		if strings.Contains(prototext.Format(req), "1500") {
+			return nil, status.Error(codes.Unavailable, "the provider is down")
+		}
+
+		return nil, nil
+	})
+	defer env.provider.onCompile(nil)
+	f.target.DropConnections()
+
+	revB := f.applyRevision(t, 9000, bgpIntent()...)
+	rendered := f.stage(t, revB)
+	epoch := f.releaseWith(t, f.key.Name+"-2", revB, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	env.clock.Step(stabilization * time.Second)
+	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
+}
+
+// testDegradedFlips finds the element off, on and off its committed revision
+// again, on sessions that follow each other quickly, and checks what the API
+// server holds at the end, each way.
+func testDegradedFlips(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitFirst(t, env, f)
+	for _, mtu := range []string{"9000", "1500", "9000"} {
+		newSession(t, f, mtuPath, mtu)
+	}
+	f.waitDegraded(t, cometv1alpha1.DeploymentReasonCommittedMismatch)
+	stays(t, "the deployment stays Degraded", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionDegraded)
+
+		return c != nil && c.Reason == cometv1alpha1.DeploymentReasonCommittedMismatch
+	})
+	for _, mtu := range []string{"1500", "9000", "1500"} {
+		newSession(t, f, mtuPath, mtu)
+	}
+	f.wantNotDegraded(t)
 }
 
 // TestRecoverCommitConfirmed recovers epochs sent with the commit-confirmed
@@ -456,6 +590,42 @@ func TestRecoverCommitConfirmed(t *testing.T) {
 		}
 	}
 
+	t.Run("rebind-waits-for-recovery", func(t *testing.T) {
+		f := recoverElement(t, env, "rebind-waits")
+		release := env.holdRecovery(f)
+		defer release()
+		revA, _ := commitFirst(t, env, f)
+		revB := f.applyRevision(t, 9000, bgpIntent()...)
+		epoch, _ := promoteNext(t, env, f, revB, recoveryTo(revA))
+		failHealth(t, f)
+		f.waitHealthCheckFailed(t, epoch, "changed")
+		old := f.recreate(t)
+		f.change(t, rebindFrom(old))
+		stays(t, "the journal stays bound to the old deployment while its epoch is pending", func() bool {
+			return f.journal(t).Spec.DeploymentUID == old
+		})
+
+		release()
+		select {
+		case got := <-env.recoveredOf(f.key):
+			if got != epoch {
+				t.Errorf("recovered epoch %d, want %d", got, epoch)
+			}
+		case <-time.After(waitTimeout):
+			t.Fatalf("epoch %d of the old deployment was never recovered", epoch)
+		}
+		f.waitRecoveryConflict(t, metav1.ConditionFalse, "")
+		if uid := f.journal(t).Spec.DeploymentUID; uid == old {
+			t.Errorf("the journal is still bound to %s, want the new deployment", old)
+		}
+		sets := f.target.SetRequests()
+		if len(sets) != 3 {
+			t.Fatalf("the target received %d Sets, want 3: epochs 1 and 2 and the cancel", len(sets))
+		}
+		if want, got := fmt.Sprintf("comet-%s-%d", old, epoch), sets[2].GetExtension()[0].GetCommit().GetId(); got != want {
+			t.Errorf("cancel of commit %q, want %q: the old deployment's", got, want)
+		}
+	})
 	t.Run("cancels-the-pending-commit", func(t *testing.T) {
 		f, epoch := sentThenFailed(t, "cancels")
 		wantCancelOnly(t, f, epoch)
@@ -542,7 +712,7 @@ func TestRecoverRestart(t *testing.T) {
 		f.deleteJournal(t)
 
 		env.start(t)
-		if j := f.waitAdopted(t, 1); j.Spec.Committed != nil {
+		if j := f.waitAdopted(t); j.Spec.Committed != nil {
 			t.Errorf("committed = %+v, want none: the only commit was carried over", j.Spec.Committed)
 		}
 		f.wantNotDegraded(t)

@@ -179,8 +179,17 @@ func (r *activationReconciler) unfinished(key types.NamespacedName, journal *com
 }
 
 // Reconcile accepts one deployment's active epoch, or records why it does not.
-func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Request) (result reconcile.Result, err error) {
 	key := req.NamespacedName
+	// A comparison with the committed revision that failed is tried again
+	// with backoff, once the rest of the reconcile has run: it never holds up
+	// an epoch.
+	var baselineErr error
+	defer func() {
+		if err == nil && result.IsZero() {
+			err = baselineErr
+		}
+	}()
 	var d cometv1alpha1.ConfigDeployment
 	if err := r.elements.client.Get(ctx, key, &d); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
@@ -228,9 +237,8 @@ func (r *activationReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		return reconcile.Result{}, err
 	}
 	if _, ok := r.config.applier.(recoverer); ok {
-		if err := r.compareBaseline(ctx, &d, &element, journal); err != nil {
-			// Tried again with backoff; the rest waits for it.
-			return reconcile.Result{}, err
+		if baselineErr = r.compareBaseline(ctx, &d, &element, journal); baselineErr != nil {
+			log.FromContext(ctx).Info("could not compare the element with its committed revision", "error", baselineErr)
 		}
 	}
 	entry, v := journalVerdict(journal, &d)

@@ -14,6 +14,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -166,6 +167,7 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 
 	if activation.apply != nil {
 		a := newApplier(mgr.GetClient(), mgr.GetAPIReader(), sessions, providers, *activation.apply)
+		a.events = mgr.GetEventRecorder("comet-agent")
 		if err := mgr.Add(a); err != nil {
 			return fmt.Errorf("add the applier: %w", err)
 		}
@@ -189,7 +191,7 @@ func setupActivation(mgr ctrl.Manager, r *activationReconciler, secrets source.S
 	}
 	err := b.
 		Named("configdeployment-activation").
-		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&cometv1alpha1.ConfigDeployment{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, degradedChanged()))).
 		Watches(&cometv1alpha1.ActivationJournal{}, &handler.EnqueueRequestForObject{}).
 		Watches(&cometv1alpha1.ReleaseAuthorization{}, handler.EnqueueRequestsFromMapFunc(r.authorizedDeployments)).
 		Watches(&cometv1alpha1.NetworkElement{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(elementChanged())).

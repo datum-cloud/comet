@@ -173,6 +173,16 @@ func (c *Config) credentials() (*credentials, error) {
 		return nil, fmt.Errorf("gnmi.passwordFile is set without gnmi.username in %s", c.path)
 	}
 
+	private := []string{g.Key}
+	if g.PasswordFile != "" {
+		private = append(private, g.PasswordFile)
+	}
+	for _, path := range private {
+		if err := checkPrivate(path); err != nil {
+			return nil, err
+		}
+	}
+
 	cert, err := tls.LoadX509KeyPair(g.Certificate, g.Key)
 	if err != nil {
 		return nil, fmt.Errorf("load the gNMI client certificate %s and key %s: %w", g.Certificate, g.Key, err)
@@ -196,6 +206,20 @@ func (c *Config) credentials() (*credentials, error) {
 	}
 
 	return creds, nil
+}
+
+// checkPrivate refuses a file that anyone but its owner can read, write or
+// execute. A symbolic link is judged by the file it names.
+func checkPrivate(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("check the permissions of %s: %w", path, err)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o, which lets others than its owner use it: make it private, for example with chmod 600", path, perm)
+	}
+
+	return nil
 }
 
 // readBounded reads a regular file of at most maxFileBytes.

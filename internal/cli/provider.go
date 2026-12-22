@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,6 +54,7 @@ type Provider struct {
 
 	cmd    *exec.Cmd
 	dir    string
+	unlock func() // releases the socket directory's lock
 	exited chan struct{}
 	stderr *tailWriter
 
@@ -69,9 +71,14 @@ type Provider struct {
 // ends. A command whose ctx comes from [SignalContext] therefore stops its
 // provider on SIGINT and SIGTERM, as long as it waits for Stop before the
 // process exits.
+//
+// A process that is killed runs neither. On Linux the kernel then kills the
+// provider. On every Unix system the next StartProvider removes the socket
+// directory that was left behind.
 func StartProvider(ctx context.Context, binary string) (*Provider, error) {
+	removeStaleSocketDirs()
 	// 0700, so the socket's directory is its access control.
-	dir, err := os.MkdirTemp("", "comet-provider-")
+	dir, unlock, err := newSocketDir()
 	if err != nil {
 		return nil, fmt.Errorf("create the provider socket directory: %w", err)
 	}
@@ -79,19 +86,32 @@ func StartProvider(ctx context.Context, binary string) (*Provider, error) {
 
 	// Not CommandContext: Stop ends the process with SIGTERM first.
 	cmd := exec.Command(binary, "--unix-socket", socket) //nolint:gosec // G204: the operator's config names the provider binary
-	p := &Provider{cmd: cmd, dir: dir, exited: make(chan struct{}), stderr: &tailWriter{limit: stderrTail}}
+	p := &Provider{cmd: cmd, dir: dir, unlock: unlock, exited: make(chan struct{}), stderr: &tailWriter{limit: stderrTail}}
 	cmd.Stderr = p.stderr
 	cmd.WaitDelay = pipeGrace
-	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(dir)
-
-		return nil, fmt.Errorf("start provider binary %s: %w", binary, err)
-	}
+	dieWithParent(cmd)
 	var waitErr error
+	started := make(chan error)
 	go func() {
+		// The kernel ties the parent-death signal to the thread that starts
+		// the process, not to this process. So that thread must live as long
+		// as the provider: it is kept for this goroutine, which ends, and the
+		// thread with it, only after the provider has exited.
+		runtime.LockOSThread()
+		err := cmd.Start()
+		started <- err
+		if err != nil {
+			return
+		}
 		waitErr = cmd.Wait()
 		close(p.exited)
 	}()
+	if err := <-started; err != nil {
+		_ = os.RemoveAll(dir)
+		unlock()
+
+		return nil, fmt.Errorf("start provider binary %s: %w", binary, err)
+	}
 	// Stop runs once, so the registration needs no release.
 	context.AfterFunc(ctx, p.Stop)
 
@@ -198,7 +218,8 @@ func (p *Provider) Stop() {
 			_ = p.cmd.Process.Kill()
 			<-p.exited
 		}
-		_ = os.RemoveAll(p.dir) //nolint:gosec // G703: the directory os.MkdirTemp made in StartProvider, not a path from input
+		_ = os.RemoveAll(p.dir) //nolint:gosec // G703: the directory newSocketDir made in StartProvider, not a path from input
+		p.unlock()
 	})
 }
 

@@ -16,6 +16,20 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
+// NameDigits are the digits of the activation dependency digest in a
+// revision's name, after the element's name and a hyphen.
+const NameDigits = 10
+
+// Name is the name of the element's revision with the activation dependency
+// digest, and false for a digest too short to name one.
+func Name(element, digest string) (string, bool) {
+	if len(digest) < NameDigits {
+		return "", false
+	}
+
+	return element + "-" + digest[:NameDigits], true
+}
+
 // Named is one object of a revision.
 type Named[S any] struct {
 	Name string

@@ -22,11 +22,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/gnmi"
@@ -46,6 +48,9 @@ const (
 	// maxJournalAttempts bounds the updates of one journal write that lose
 	// the lock to another writer.
 	maxJournalAttempts = 5
+
+	// setRefused is how send reports a Set that the element refused.
+	setRefused = "was refused by the element"
 )
 
 // applyConfig is how setup builds the applier. comet-agent's production setup
@@ -83,6 +88,12 @@ type applyConfig struct {
 	// it stops. A test holds a worker there to accept the next epoch while it
 	// still runs.
 	finished func(types.NamespacedName, int64)
+	// recovering runs before a recovery worker reads or sends anything, with
+	// the epoch. It returns false to stop the worker. Tests hold recovery
+	// there to see the stage an epoch failed at.
+	recovering func(context.Context, types.NamespacedName, int64) bool
+	// recovered runs once a recovery worker has written its outcome.
+	recovered func(types.NamespacedName, int64)
 }
 
 // applier sends each accepted epoch to its element, judges its health for the
@@ -97,17 +108,23 @@ type applier struct {
 	config    applyConfig
 	// check is checkOutOfBand, except in tests.
 	check func(context.Context, managedElement, []string) (outcome, error)
+	// events records why a recovery waits. It may be nil.
+	events events.EventRecorder
 
 	started chan struct{}
 	mu      sync.Mutex
 	ctx     context.Context
 	workers map[types.NamespacedName]*applyWorker
-	wg      sync.WaitGroup
+	// queues are queued a deployment whose worker stopped.
+	queues []workqueue.TypedRateLimitingInterface[reconcile.Request]
+	wg     sync.WaitGroup
 }
 
-// applyWorker is the epoch one deployment is applying.
+// applyWorker is the epoch one deployment is applying or recovering.
 type applyWorker struct {
 	epoch int64
+	// recovering is set for a worker that recovers the epoch.
+	recovering bool
 	// wake is signalled when the element's session opens or ends.
 	wake chan struct{}
 	// done closes once the worker has written its last journal update and
@@ -184,11 +201,25 @@ func (a *applier) Apply(ctx context.Context, act *Activation) error {
 	case previous != nil && previous.epoch > epoch:
 		return fmt.Errorf("deployment %s is applying epoch %d, after epoch %d", key.Name, previous.epoch, epoch)
 	}
-	// A worker of an earlier epoch can still be writing its outcome, which
-	// is what let this epoch be accepted. The new worker holds the epoch
-	// from now on, so Applying reports it, and starts once the old one has
-	// stopped.
-	w := &applyWorker{epoch: epoch, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	a.spawnLocked(key, epoch, false, func(ctx context.Context, w *applyWorker) {
+		a.run(ctx, key, w, act)
+		if a.config.finished != nil {
+			a.config.finished(key, w.epoch)
+		}
+	})
+
+	return nil
+}
+
+// spawnLocked starts a worker that holds the deployment's epoch, and runs do
+// on it. A worker of an earlier epoch can still be writing its outcome, which
+// is what let this epoch be accepted or recovered. The new worker holds the
+// epoch from now on, so Applying reports it, and do starts once the old one
+// has stopped. Once do returns, the deployment is queued, so the reconciler
+// sees that no worker holds the epoch any more. a.mu is held.
+func (a *applier) spawnLocked(key types.NamespacedName, epoch int64, recovering bool, do func(context.Context, *applyWorker)) {
+	previous := a.workers[key]
+	w := &applyWorker{epoch: epoch, recovering: recovering, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	a.workers[key] = w
 	a.wg.Add(1)
 	go func() {
@@ -196,10 +227,13 @@ func (a *applier) Apply(ctx context.Context, act *Activation) error {
 		defer close(w.done)
 		defer func() {
 			a.mu.Lock()
+			defer a.mu.Unlock()
 			if a.workers[key] == w {
 				delete(a.workers, key)
 			}
-			a.mu.Unlock()
+			for _, q := range a.queues {
+				q.Add(reconcile.Request{NamespacedName: key})
+			}
 		}()
 		if previous != nil {
 			select {
@@ -208,23 +242,30 @@ func (a *applier) Apply(ctx context.Context, act *Activation) error {
 				return
 			}
 		}
-		logger := log.FromContext(a.ctx).WithValues("deployment", key, "epoch", w.epoch)
-		a.run(log.IntoContext(a.ctx, logger), key, w, act)
-		if a.config.finished != nil {
-			a.config.finished(key, w.epoch)
-		}
+		logger := log.FromContext(a.ctx).WithValues("deployment", key, "epoch", w.epoch, "recovering", recovering)
+		do(log.IntoContext(a.ctx, logger), w)
 	}()
-
-	return nil
 }
 
-// Applying reports whether a worker of this agent holds the epoch.
+// source queues a deployment each time one of its workers stops.
+func (a *applier) source() source.Source {
+	return source.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.queues = append(a.queues, queue)
+
+		return nil
+	})
+}
+
+// Applying reports whether a worker of this agent is sending the epoch's Set
+// or judging its health. A worker that recovers the epoch does neither.
 func (a *applier) Applying(key types.NamespacedName, epoch int64) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	w := a.workers[key]
 
-	return w != nil && w.epoch == epoch
+	return w != nil && w.epoch == epoch && !w.recovering
 }
 
 // run applies one epoch. Every outcome is written to the journal, which
@@ -446,7 +487,7 @@ func (a *applier) send(ctx context.Context, session *gnmi.Session, req *gpb.SetR
 	default:
 		log.FromContext(ctx).Info("the element refused a Set", "error", err)
 
-		return "was refused by the element", false
+		return setRefused, false
 	}
 }
 
@@ -871,11 +912,17 @@ func changedPaths(d *render.Difference) string {
 // the write landed. It gives up when the journal no longer holds the epoch as
 // change expects, or is bound elsewhere, and so does the worker.
 func (a *applier) record(ctx context.Context, act *Activation, change func(*cometv1alpha1.ActivationJournal, metav1.Time) (*cometv1alpha1.ActivationJournal, error)) bool {
+	return a.write(ctx, client.ObjectKeyFromObject(act.Deployment), string(act.Deployment.UID), change)
+}
+
+// write is record for the journal of key while it is bound to deployment UID
+// uid.
+func (a *applier) write(ctx context.Context, key types.NamespacedName, uid string, change func(*cometv1alpha1.ActivationJournal, metav1.Time) (*cometv1alpha1.ActivationJournal, error)) bool {
 	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		var j cometv1alpha1.ActivationJournal
-		err := a.live.Get(ctx, client.ObjectKeyFromObject(act.Deployment), &j)
-		if err == nil && j.Spec.DeploymentUID != string(act.Deployment.UID) {
+		err := a.live.Get(ctx, key, &j)
+		if err == nil && j.Spec.DeploymentUID != uid {
 			err = errStage
 		}
 		var next *cometv1alpha1.ActivationJournal

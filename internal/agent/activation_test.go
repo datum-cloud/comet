@@ -516,7 +516,9 @@ func testActivationManagedFrom(t *testing.T, env *stagingEnv, applier *recording
 				f.waitAccepted(t, cometv1alpha1.DeploymentReasonNotManaged)
 			}
 			env.provider.onCompile(nil)
-			f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) { s.Source, s.SourceHandoff = cometv1alpha1.ConfigSourceShadow, nil })
+			f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
+				s.Source, s.SourceHandoff = cometv1alpha1.ConfigSourceShadow, nil
+			})
 			// comet-controller sets managedFromEpoch in the same write.
 			f.change(t, func(s *cometv1alpha1.ConfigDeploymentSpec) {
 				s.Source, s.ManagedFromEpoch = cometv1alpha1.ConfigSourceManaged, s.ActivationEpoch

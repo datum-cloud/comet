@@ -64,6 +64,15 @@ type applyConfig struct {
 	// a break before Ready reports Unhealthy. Zero means defaultHoldDown, and
 	// setup refuses a value below zero.
 	holdDown time.Duration
+	// flapCount is how many failure starts of a committed epoch's health
+	// within flapWindow make Ready report Unhealthy at once, however short
+	// each failure. Zero means defaultFlapCount, and setup refuses one or a
+	// value below zero.
+	flapCount int
+	// flapWindow is the window flapCount counts in, and how long health must
+	// then hold before Ready turns True again. Zero means defaultFlapWindow,
+	// and setup refuses a value below zero.
+	flapWindow time.Duration
 	// holding runs when the hold-down of a committed epoch starts. Tests
 	// step the fake clock after it.
 	holding func(types.NamespacedName)

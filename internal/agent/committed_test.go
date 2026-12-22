@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,221 @@ func (e *applyEnv) judgedCount(f *stagingFixture) int {
 	return len(e.judged[f.key])
 }
 
+const (
+	// flapDown is how long each flap of the tests keeps the neighbor down,
+	// less than the hold-down.
+	flapDown = 15 * time.Second
+	// flapGap is the time between the starts of two flaps.
+	flapGap = time.Minute
+)
+
+// flap drops the committed peer for flapDown, a hold-down that starts and
+// ends without a report, then waits flapGap less flapDown.
+func (e *applyEnv) flap(t *testing.T, f *stagingFixture) {
+	t.Helper()
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	e.waitHoldDown(t, f)
+	e.clock.Step(flapDown)
+	judged := e.judgedCount(f)
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	e.waitJudgedMore(t, f, judged)
+	e.clock.Step(flapGap - flapDown)
+}
+
+// flapMessage is the start of the Unhealthy message of a member that flapped
+// count times.
+func flapMessage(f *stagingFixture, count int) string {
+	return fmt.Sprintf("flapped on element %s: its health failed %d times within %s", f.key.Name, count, defaultFlapWindow)
+}
+
+// waitFlapped drops the committed peer once more, and waits until that
+// failure start alone reports Unhealthy, without a hold-down.
+func (e *applyEnv) waitFlapped(t *testing.T, f *stagingFixture, count int) {
+	t.Helper()
+	e.mu.Lock()
+	before := e.holdDowns[f.key]
+	e.mu.Unlock()
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	// Ready may say Unhealthy already, for a member that flapped before.
+	want := flapMessage(f, count) + ", and now required peer " + committedPeer + " is not Established"
+	until(t, "Ready says the member flapped", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == cometv1alpha1.DeploymentReasonUnhealthy && strings.Contains(c.Message, want)
+	})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n := e.holdDowns[f.key] - before; n != 0 {
+		t.Errorf("%d hold-downs started for the flap that reports Unhealthy, want none", n)
+	}
+}
+
+// waitRecovering brings the committed peer back after it flapped, and waits
+// until Ready still says Unhealthy, with the time one flap window from now at
+// which it turns True.
+func (e *applyEnv) waitRecovering(t *testing.T, f *stagingFixture, count int) {
+	t.Helper()
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	e.waitRecovered(t, f, count)
+}
+
+// waitRecovered waits until Ready says Unhealthy for a member that flapped
+// and whose health holds, with the time one flap window from now at which it
+// turns True.
+func (e *applyEnv) waitRecovered(t *testing.T, f *stagingFixture, count int) {
+	t.Helper()
+	end := e.clock.Now().Add(defaultFlapWindow).UTC().Format(time.RFC3339)
+	want := flapMessage(f, count) + ", the last time because required peer " + committedPeer +
+		" is not Established. Health holds again: Ready turns True at " + end + " unless it fails before"
+	until(t, "Ready says health holds after the flap", func() bool {
+		c := meta.FindStatusCondition(f.deployment(t).Status.Conditions, cometv1alpha1.DeploymentConditionReady)
+
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == cometv1alpha1.DeploymentReasonUnhealthy && strings.HasSuffix(c.Message, want)
+	})
+}
+
+// testCommittedFlapping drops the neighbor for 15s a minute, which no
+// hold-down reports. The third failure start within the flap window reports
+// Unhealthy at once.
+func testCommittedFlapping(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+
+	env.flap(t, f)
+	env.flap(t, f)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	env.waitFlapped(t, f, defaultFlapCount)
+	wantSets(t, f, 1)
+}
+
+// testCommittedTwoFlaps drops the neighbor twice within the flap window,
+// which reports nothing. A third flap once the first is a flap window old
+// counts two starts only, and reports nothing either.
+func testCommittedTwoFlaps(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+
+	env.flap(t, f)
+	env.flap(t, f)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	// The first start is now a flap window old.
+	env.clock.Step(defaultFlapWindow - 2*flapGap)
+	env.flap(t, f)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	wantSets(t, f, 1)
+}
+
+// testCommittedAfterFlapping brings a neighbor that flapped back. Ready stays
+// Unhealthy until health has held for the flap window. A failure before then
+// is written at once and starts the wait again.
+func testCommittedAfterFlapping(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	env.flap(t, f)
+	env.flap(t, f)
+	env.waitFlapped(t, f, 3)
+
+	env.waitRecovering(t, f, 3)
+	env.clock.Step(defaultFlapWindow / 2)
+	wantReadyFor(t, f, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	// The neighbor drops before health has held for the window: the fourth
+	// start, written at once.
+	env.waitFlapped(t, f, 4)
+
+	env.waitRecovering(t, f, 4)
+	env.clock.Step(defaultFlapWindow - time.Second)
+	wantReadyFor(t, f, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	env.clock.Step(time.Second)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+
+	// The history starts afresh: one more flap reports nothing.
+	env.flap(t, f)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	wantSets(t, f, 1)
+}
+
+// reconnect loses the session and waits until the next one's subscription
+// has synced. Ready says SubscriptionPending in between.
+func reconnect(t *testing.T, f *stagingFixture) {
+	t.Helper()
+	loseSession(t, f)
+	f.target.ReleaseSubscriptions()
+}
+
+// loseSession loses the session and waits until Ready says
+// SubscriptionPending for the next one, whose subscription stalls until the
+// test releases it.
+func loseSession(t *testing.T, f *stagingFixture) {
+	t.Helper()
+	f.target.StallSubscriptions()
+	f.target.DropConnections()
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonSubscriptionPending)
+}
+
+// testCommittedFailsOnReconnect flaps the neighbor twice, then loses the
+// session while health holds. The neighbor is down on the next
+// subscription: a failure start, the third, which reports Unhealthy at once.
+func testCommittedFailsOnReconnect(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	env.flap(t, f)
+	env.flap(t, f)
+	loseSession(t, f)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.mu.Lock()
+	before := env.holdDowns[f.key]
+	env.mu.Unlock()
+	f.target.ReleaseSubscriptions()
+	waitUnhealthy(t, f, flapMessage(f, 3)+", and now required peer "+committedPeer+" is not Established")
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	if n := env.holdDowns[f.key] - before; n != 0 {
+		t.Errorf("%d hold-downs started on the next subscription, want none", n)
+	}
+	wantSets(t, f, 1)
+}
+
+// testCommittedFailsAcrossReconnect flaps the neighbor once, then drops it
+// and loses the session while it is down. The neighbor is still down on the
+// next subscription: no failure start, so a full hold-down runs and reports
+// the failure, not a flap.
+func testCommittedFailsAcrossReconnect(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	env.flap(t, f)
+	f.setLeaf(t, peerState(committedPeer), "ACTIVE")
+	env.waitHoldDown(t, f)
+	loseSession(t, f)
+	f.target.ReleaseSubscriptions()
+	env.waitHoldDown(t, f)
+	env.waitJudging(t, f, "required peer "+committedPeer+" is not Established")
+	env.clock.Step(defaultHoldDown - time.Second)
+	wantNotUnhealthy(t, f)
+	env.clock.Step(time.Second)
+	waitUnhealthy(t, f, "lost its health on element "+f.key.Name+": required peer "+committedPeer+" is not Established")
+	wantSets(t, f, 1)
+}
+
+// testCommittedFlapsLost loses the session between flaps and after the member
+// flapped. A lost session is no failure start and clears no history, and a
+// wait after a flap starts again on the next subscription.
+func testCommittedFlapsLost(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+	env.flap(t, f)
+	env.flap(t, f)
+	for range 2 {
+		reconnect(t, f)
+		f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	}
+	wantNotUnhealthy(t, f)
+	env.waitFlapped(t, f, 3)
+
+	env.waitRecovering(t, f, 3)
+	env.clock.Step(defaultFlapWindow / 2)
+	reconnect(t, f)
+	env.waitRecovered(t, f, 3)
+	env.clock.Step(defaultFlapWindow - time.Second)
+	wantReadyFor(t, f, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	env.clock.Step(time.Second)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	wantSets(t, f, 1)
+}
+
 // TestCommittedHealth watches the health of committed epochs after their
 // stabilization window, on one fake clock.
 func TestCommittedHealth(t *testing.T) {
@@ -167,6 +383,12 @@ func TestCommittedHealth(t *testing.T) {
 		{"health-unjudgeable", testCommittedUnjudgeable},
 		{"owned-config-changes", testCommittedDrift},
 		{"rebind", testCommittedRebind},
+		{"flapping", testCommittedFlapping},
+		{"two-flaps", testCommittedTwoFlaps},
+		{"after-flapping", testCommittedAfterFlapping},
+		{"session-lost-between-flaps", testCommittedFlapsLost},
+		{"fails-on-reconnect", testCommittedFailsOnReconnect},
+		{"fails-across-reconnect", testCommittedFailsAcrossReconnect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, "committed-"+tc.name))
@@ -486,6 +708,91 @@ func TestCommittedHoldDownRestart(t *testing.T) {
 	env.clock.Step(time.Second)
 	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
 	wantSets(t, f, 1)
+}
+
+// TestCommittedFlapRestart restarts the agent between flaps. The history is
+// held in memory, so the new agent counts afresh: two flaps before the
+// restart and one after it report nothing.
+func TestCommittedFlapRestart(t *testing.T) {
+	env := newApplyEnv(t)
+	stop := env.start(t)
+	f := activationElement(t, env.stagingEnv, "committed-flap-restart")
+	commitWithPeers(t, env, f, committedPeer)
+	env.flap(t, f)
+	env.flap(t, f)
+	stop()
+
+	judged := env.judgedCount(f)
+	env.start(t)
+	// The new agent's subscription has reported the neighbor.
+	env.waitJudgedMore(t, f, judged)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	env.flap(t, f)
+	wantReadyFor(t, f, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	// Two more within the window are the new agent's third start.
+	env.flap(t, f)
+	env.waitFlapped(t, f, defaultFlapCount)
+	wantSets(t, f, 1)
+}
+
+// TestCommittedFlapSettings checks the applier's flap settings: zero is the
+// default, a value that can count a flap is kept, and others are refused.
+func TestCommittedFlapSettings(t *testing.T) {
+	for _, tc := range []struct {
+		count      int
+		window     time.Duration
+		wantCount  int
+		wantWindow time.Duration
+		refused    bool
+	}{
+		{wantCount: defaultFlapCount, wantWindow: defaultFlapWindow},
+		{count: 2, window: time.Minute, wantCount: 2, wantWindow: time.Minute},
+		{count: 1, refused: true},
+		{count: -1, refused: true},
+		{window: -time.Second, refused: true},
+	} {
+		c, err := newCommittedWatches(applyConfig{flapCount: tc.count, flapWindow: tc.window})
+		switch {
+		case tc.refused && err == nil:
+			t.Errorf("flap count %d, window %s: no error, want it refused", tc.count, tc.window)
+		case !tc.refused && err != nil:
+			t.Errorf("flap count %d, window %s: %v", tc.count, tc.window, err)
+		case !tc.refused && (c.flapCount != tc.wantCount || c.flapWindow != tc.wantWindow):
+			t.Errorf("flap count %d, window %s: got %d, %s, want %d, %s", tc.count, tc.window, c.flapCount, c.flapWindow, tc.wantCount, tc.wantWindow)
+		}
+	}
+	if defaultFlapCount != 3 || defaultFlapWindow != 10*time.Minute {
+		t.Errorf("default flap count and window = %d, %s, want the documented 3 and 10m", defaultFlapCount, defaultFlapWindow)
+	}
+}
+
+// TestFlapHistoryWindow checks that the history counts the failure starts
+// less than the flap window before the latest one.
+func TestFlapHistoryWindow(t *testing.T) {
+	const window = 10 * time.Minute
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		starts []time.Duration
+		want   int
+	}{
+		{"one", []time.Duration{0}, 1},
+		{"three-within", []time.Duration{0, time.Minute, 2 * time.Minute}, 3},
+		{"oldest-one-window-before", []time.Duration{0, time.Minute, window}, 2},
+		{"oldest-just-within", []time.Duration{0, time.Minute, window - time.Nanosecond}, 3},
+		{"all-old", []time.Duration{0, time.Minute, window + 2*time.Minute}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var h flapHistory
+			got := 0
+			for _, s := range tc.starts {
+				got = h.failed(t0.Add(s), window)
+			}
+			if got != tc.want || len(h.starts) != tc.want {
+				t.Errorf("starts within the window = %d, kept %d, want %d", got, len(h.starts), tc.want)
+			}
+		})
+	}
 }
 
 // TestCommittedHoldDownSetting checks the applier's hold-down setting: zero

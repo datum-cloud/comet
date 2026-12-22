@@ -38,13 +38,17 @@ import (
 //
 // A failure is reported only once it has held, without a break, for the
 // hold-down, so that a neighbor reset of a few seconds does not fail a
-// domain. Until then the watch reports what it did before.
+// domain. Until then the watch reports what it did before. A member whose
+// health fails flapCount times within flapWindow is Unhealthy at once, however
+// short each failure, and stays so until health has held for flapWindow.
 //
 // It does not watch the owned config, so drift never makes a deployment
 // Unhealthy. The manager runs it on the leader only.
 type committedWatches struct {
-	clock    clock.Clock
-	holdDown time.Duration
+	clock      clock.Clock
+	holdDown   time.Duration
+	flapCount  int
+	flapWindow time.Duration
 	// observed runs after the judge has taken a leaf and the watch has
 	// reported its verdict.
 	observed func(types.NamespacedName, gnmi.Leaf)
@@ -56,14 +60,23 @@ type committedWatches struct {
 	mu      sync.Mutex
 	queue   workqueue.TypedRateLimitingInterface[reconcile.Request]
 	watches map[types.NamespacedName]*committedWatch
+	// flaps outlives the watches of one deployment, so that a lost session or
+	// subscription does not clear it.
+	flaps   map[types.NamespacedName]*flapHistory
 	stopped bool
 }
 
-// defaultHoldDown is the hold-down of an agent whose config sets none.
-const defaultHoldDown = 30 * time.Second
+const (
+	// defaultHoldDown is the hold-down of an agent whose config sets none.
+	defaultHoldDown = 30 * time.Second
+	// defaultFlapCount and defaultFlapWindow are the flap settings of an
+	// agent whose config sets none.
+	defaultFlapCount  = 3
+	defaultFlapWindow = 10 * time.Minute
+)
 
 // committedWatch is the watch of one deployment's committed epoch. Its
-// owner's mu guards health, failing and hold.
+// owner's mu guards health, failing, hold and quiet.
 type committedWatch struct {
 	spec    committedSpec
 	session *gnmi.Session
@@ -73,10 +86,52 @@ type committedWatch struct {
 	// failing is the latest Unhealthy verdict while hold runs.
 	failing outcome
 	hold    *holdDown
+	// quiet runs while health holds after the member flapped, and fires
+	// once it has held for the flap window.
+	quiet *holdDown
 }
 
-// holdDown is the timer of a failure the watch has not reported yet, which
-// fires at end.
+// flapHistory is what the agent remembers of the health of one deployment's
+// committed epoch across its watches, in memory only: an agent that restarts
+// starts afresh. Its owner's mu guards it.
+type flapHistory struct {
+	uid   types.UID
+	epoch int64
+	// starts are the failure starts less than the flap window ago, oldest
+	// first, as of the latest one.
+	starts []time.Time
+	// judged says whether a live subscription has given a verdict, and
+	// healthy what the latest one was.
+	judged, healthy bool
+	// flapped says that the member flapped, and Ready reports Unhealthy
+	// until health has held for the flap window.
+	flapped bool
+	// why is what failed at the latest failing verdict.
+	why string
+}
+
+// failed records a failure start at now and returns how many starts are less
+// than window apart from it, itself included.
+func (h *flapHistory) failed(now time.Time, window time.Duration) int {
+	h.starts = withinWindow(append(h.starts, now), now, window)
+
+	return len(h.starts)
+}
+
+// withinWindow drops the starts, oldest first, that are window or more
+// before now.
+func withinWindow(starts []time.Time, now time.Time, window time.Duration) []time.Time {
+	i := 0
+	for i < len(starts) && now.Sub(starts[i]) >= window {
+		i++
+	}
+
+	return starts[i:]
+}
+
+// holdDown is a timer of the watch, which fires at end: the hold-down of a
+// failure the watch has not reported yet, or the wait for health to hold after
+// a flap.
 type holdDown struct {
 	timer clock.Timer
 	stop  chan struct{}
@@ -94,6 +149,16 @@ func (w *committedWatch) endHold() {
 	w.hold = nil
 }
 
+// endQuiet stops the wait for health to hold after a flap, if one runs.
+func (w *committedWatch) endQuiet() {
+	if w.quiet == nil {
+		return
+	}
+	w.quiet.timer.Stop()
+	close(w.quiet.stop)
+	w.quiet = nil
+}
+
 // committedSpec is what a watch judges: one epoch of one deployment, by a
 // judge built from the revision, the platform's health table and the journal.
 // A watch whose spec or session changes starts again.
@@ -105,21 +170,36 @@ type committedSpec struct {
 	judge    string
 }
 
-// newCommittedWatches builds the watches with the clock, the hold-down and
-// the test hooks of the agent's applier. A hold-down of zero is the default,
-// and one below zero is refused.
+// newCommittedWatches builds the watches with the clock, the hold-down, the
+// flap settings and the test hooks of the agent's applier. A setting of zero
+// is the default. A hold-down or flap window below zero is refused, and so is
+// a flap count below two.
 func newCommittedWatches(config applyConfig) (*committedWatches, error) {
-	holdDown := config.holdDown
+	holdDown, flapCount, flapWindow := config.holdDown, config.flapCount, config.flapWindow
 	switch {
 	case holdDown < 0:
 		return nil, fmt.Errorf("the hold-down of a committed epoch's health is %s: it must be zero, for the default of %s, or more", holdDown, defaultHoldDown)
 	case holdDown == 0:
 		holdDown = defaultHoldDown
 	}
+	switch {
+	case flapCount < 0 || flapCount == 1:
+		return nil, fmt.Errorf("the flap count of a committed epoch's health is %d: it must be zero, for the default of %d, or two or more", flapCount, defaultFlapCount)
+	case flapCount == 0:
+		flapCount = defaultFlapCount
+	}
+	switch {
+	case flapWindow < 0:
+		return nil, fmt.Errorf("the flap window of a committed epoch's health is %s: it must be zero, for the default of %s, or more", flapWindow, defaultFlapWindow)
+	case flapWindow == 0:
+		flapWindow = defaultFlapWindow
+	}
 
 	return &committedWatches{
-		clock: config.clock, holdDown: holdDown, observed: config.observed, holding: config.holding,
+		clock: config.clock, holdDown: holdDown, flapCount: flapCount, flapWindow: flapWindow,
+		observed: config.observed, holding: config.holding,
 		watches: map[types.NamespacedName]*committedWatch{},
+		flaps:   map[types.NamespacedName]*flapHistory{},
 	}, nil
 }
 
@@ -201,13 +281,15 @@ func (c *committedWatches) ensure(key types.NamespacedName, spec committedSpec, 
 	}()
 }
 
-// stop ends the watch of a deployment, if there is one, and waits for it.
+// stop ends the watch of a deployment, if there is one, waits for it, and
+// forgets the deployment's flap history.
 func (c *committedWatches) stop(key types.NamespacedName) {
 	c.mu.Lock()
 	w := c.watches[key]
 	if w != nil {
 		delete(c.watches, key)
 	}
+	delete(c.flaps, key)
 	c.mu.Unlock()
 	if w == nil {
 		return
@@ -229,9 +311,9 @@ func (c *committedWatches) health(key types.NamespacedName, uid types.UID, epoch
 	return w.health, true
 }
 
-// report records what the watch sees, ends any hold-down, and queues the
-// deployment if what it reports changed. A watch that was replaced reports
-// nothing.
+// report records what the watch sees, ends any hold-down or wait after a
+// flap, and queues the deployment if what it reports changed. A watch that was
+// replaced reports nothing.
 func (c *committedWatches) report(key types.NamespacedName, w *committedWatch, o outcome) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -244,11 +326,12 @@ func (c *committedWatches) report(key types.NamespacedName, w *committedWatch, o
 // set is report with c.mu held.
 func (c *committedWatches) set(key types.NamespacedName, w *committedWatch, o outcome) {
 	w.endHold()
+	w.endQuiet()
 	c.show(key, w, o)
 }
 
 // show records what the watch reports, with c.mu held, and leaves any
-// hold-down running.
+// timer running.
 func (c *committedWatches) show(key types.NamespacedName, w *committedWatch, o outcome) {
 	if w.health == o {
 		return
@@ -266,12 +349,40 @@ func (c *committedWatches) show(key types.NamespacedName, w *committedWatch, o o
 // reason is SubscriptionPending, its message says what fails and when the
 // hold-down ends, because the subscription has synced. While the watch
 // reports Unhealthy, a failure is reported at once.
+//
+// A failing verdict after a healthy one is a failure start, also when a lost
+// session or subscription came between them. The first verdict after the
+// agent starts follows none. The flapCount-th start within flapWindow reports
+// Unhealthy at once, and so does every verdict after it until health has held
+// for flapWindow.
 func (c *committedWatches) judged(key types.NamespacedName, w *committedWatch, o outcome, why string) {
 	c.mu.Lock()
 	if c.watches[key] != w {
 		c.mu.Unlock()
 
 		return
+	}
+	fh := c.history(key, w.spec)
+	switch o.reason {
+	case cometv1alpha1.DeploymentReasonCommitted:
+		fh.judged, fh.healthy = true, true
+		if fh.flapped {
+			c.recovering(key, w, fh)
+			c.mu.Unlock()
+
+			return
+		}
+	case cometv1alpha1.DeploymentReasonUnhealthy:
+		if fh.judged && fh.healthy && fh.failed(c.clock.Now(), c.flapWindow) >= c.flapCount {
+			fh.flapped = true
+		}
+		fh.judged, fh.healthy, fh.why = true, false, why
+		if fh.flapped {
+			c.set(key, w, flappedCommitted(w.spec, fh, c.flapWindow))
+			c.mu.Unlock()
+
+			return
+		}
 	}
 	if o.reason != cometv1alpha1.DeploymentReasonUnhealthy || w.health.reason == cometv1alpha1.DeploymentReasonUnhealthy {
 		c.set(key, w, o)
@@ -323,20 +434,79 @@ func (c *committedWatches) heldDown(key types.NamespacedName, w *committedWatch,
 	c.set(key, w, w.failing)
 }
 
-// endHold ends the watch's hold-down, if one runs, without reporting.
-func (c *committedWatches) endHold(w *committedWatch) {
+// history returns the flap history of the deployment's committed epoch, with
+// c.mu held. A new epoch, or a new deployment of the same name, starts a new
+// one.
+func (c *committedWatches) history(key types.NamespacedName, spec committedSpec) *flapHistory {
+	h := c.flaps[key]
+	if h == nil || h.uid != spec.uid || h.epoch != spec.epoch {
+		h = &flapHistory{uid: spec.uid, epoch: spec.epoch}
+		c.flaps[key] = h
+	}
+
+	return h
+}
+
+// recovering reports a member that flapped and whose health holds, with c.mu
+// held. It starts the wait for health to hold for the flap window, unless one
+// runs, and keeps reporting Unhealthy until that wait ends.
+func (c *committedWatches) recovering(key types.NamespacedName, w *committedWatch, h *flapHistory) {
+	w.endHold()
+	q := w.quiet
+	started := q == nil
+	if started {
+		q = &holdDown{timer: c.clock.NewTimer(c.flapWindow), stop: make(chan struct{}), end: c.clock.Now().Add(c.flapWindow)}
+		w.quiet = q
+	}
+	c.show(key, w, recoveringCommitted(w.spec, h, c.flapWindow, q.end))
+	if !started {
+		return
+	}
+	go func() {
+		select {
+		case <-q.timer.C():
+			c.quieted(key, w, q)
+		case <-q.stop:
+		}
+	}()
+}
+
+// quieted reports a member that flapped as healthy once its health has held
+// for the flap window, unless something ended wait q first.
+func (c *committedWatches) quieted(key types.NamespacedName, w *committedWatch, q *holdDown) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if w.quiet != q || c.watches[key] != w {
+		return
+	}
+	w.quiet = nil
+	if w.session.Err() != nil {
+		// The session ended before run reported it: a lost session ends the
+		// wait, and run reports NoSession.
+		return
+	}
+	h := c.history(key, w.spec)
+	h.flapped, h.starts = false, nil
+	c.show(key, w, healthyCommitted(w.spec))
+}
+
+// endTimers ends the watch's hold-down and its wait after a flap, if either
+// runs, without reporting.
+func (c *committedWatches) endTimers(w *committedWatch) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	w.endHold()
+	w.endQuiet()
 }
 
 // run subscribes to the health table, judges every event and subscribes
 // again with backoff after a subscription ends, until ctx or the session
 // ends. Every report that is not a verdict on a live subscription ends the
-// hold-down, and so does the end of the watch: a new subscription, or a new
-// agent, judges again and starts a full hold-down of its own.
+// hold-down and the wait after a flap, and so does the end of the watch: a new
+// subscription, or a new agent, judges again and starts a full timer of its
+// own.
 func (w *committedWatch) run(ctx context.Context, c *committedWatches, key types.NamespacedName, judge *healthJudge) {
-	defer c.endHold(w)
+	defer c.endTimers(w)
 	logger := log.FromContext(ctx).WithValues("deployment", key, "epoch", w.spec.epoch)
 	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
 	judgeNow := func() {
@@ -408,8 +578,27 @@ func committedHealth(spec committedSpec, judge *healthJudge) outcome {
 				spec.epoch, spec.revision, spec.element, why)}
 	}
 
+	return healthyCommitted(spec)
+}
+
+func healthyCommitted(spec committedSpec) outcome {
 	return outcome{metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted,
 		fmt.Sprintf("element %s runs ConfigRevision %s, committed at epoch %d, and its health holds", spec.element, spec.revision, spec.epoch)}
+}
+
+// flappedCommitted is Unhealthy for a member that flapped and fails now.
+func flappedCommitted(spec committedSpec, h *flapHistory, window time.Duration) outcome {
+	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy,
+		fmt.Sprintf("committed epoch %d, ConfigRevision %s, flapped on element %s: its health failed %d times within %s, and now %s. The agent does not recover a committed epoch: Ready turns True once health has held for %s",
+			spec.epoch, spec.revision, spec.element, len(h.starts), window, h.why, window)}
+}
+
+// recoveringCommitted is Unhealthy for a member that flapped and whose health
+// has held since end less the flap window.
+func recoveringCommitted(spec committedSpec, h *flapHistory, window time.Duration, end time.Time) outcome {
+	return outcome{metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy,
+		fmt.Sprintf("committed epoch %d, ConfigRevision %s, flapped on element %s: its health failed %d times within %s, the last time because %s. Health holds again: Ready turns True at %s unless it fails before",
+			spec.epoch, spec.revision, spec.element, len(h.starts), window, h.why, end.UTC().Format(time.RFC3339))}
 }
 
 func pendingCommitted(spec committedSpec) outcome {

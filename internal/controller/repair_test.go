@@ -271,6 +271,80 @@ func TestCheckRepairTarget(t *testing.T) {
 	}
 }
 
+// TestRestoreEntry has element-1, which committed its revision at epoch 1,
+// promoted again at epoch 2. Only an epoch under a DriftRestore that ended
+// Degraded makes it a member a repair may change, and then only back to its
+// committed revision with reactivate.
+func TestRestoreEntry(t *testing.T) {
+	type dep = *cometv1alpha1.ConfigDeployment
+	restore := standingRestore(byNames("element-1"))
+	failed := inPhase(testRelease("release-1", 1), cometv1alpha1.ReleasePhaseFailed)
+	degraded := func(d dep) { reportStage(d, cometv1alpha1.ActivationStageDegraded) }
+	for name, tc := range map[string]struct {
+		under  *cometv1alpha1.ReleaseAuthorization
+		report func(dep)
+		// deleted takes the standing authorization away.
+		deleted bool
+		// recorded has the failed release record the member as Split.
+		recorded bool
+		want     cometv1alpha1.LeftBehindCause
+	}{
+		"ended Degraded":           {under: restore, report: degraded, want: cometv1alpha1.LeftBehindDegraded},
+		"activating":               {under: restore, report: func(dep) {}},
+		"recovering":               {under: restore, report: func(d dep) { reportStage(d, cometv1alpha1.ActivationStageApplyFailed) }},
+		"committed":                {under: restore, report: applied},
+		"refused by the agent":     {under: restore, report: func(d dep) { reportRefusal(d, cometv1alpha1.DeploymentReasonDigestMismatch) }},
+		"not sent":                 {under: restore, report: reportNotSent},
+		"Degraded under a release": {under: failed, report: degraded},
+		"Degraded, and the authorization is deleted":         {under: restore, report: degraded, deleted: true},
+		"Degraded, and a failed release recorded the member": {under: restore, report: degraded, recorded: true, want: cometv1alpha1.LeftBehindSplit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, journal := driftedMember("element-1")
+			d := m.deployment
+			activate(d, m.revision, 2, string(tc.under.UID))
+			tc.report(d)
+			recorder := failed.DeepCopy()
+			if tc.recorded {
+				recorder.Status.LeftBehind = []cometv1alpha1.LeftBehindMember{{
+					Deployment: d.Name, DeploymentUID: string(d.UID), Cause: cometv1alpha1.LeftBehindSplit, Epoch: 1,
+					Revision: m.revision.Name, ActivationDependencyDigest: m.revision.Spec.ActivationDependencyDigest,
+				}}
+			}
+			authorizations := []cometv1alpha1.ReleaseAuthorization{*recorder}
+			if !tc.deleted {
+				authorizations = append(authorizations, *restore)
+			}
+
+			entry, ok := restoreEntry(d, authorizations)
+			derived := tc.want == cometv1alpha1.LeftBehindDegraded || tc.recorded
+			want := cometv1alpha1.LeftBehindMember{Deployment: d.Name, DeploymentUID: string(d.UID), Cause: cometv1alpha1.LeftBehindDegraded, Epoch: 2}
+			if ok != derived || ok && (entry.LeftBehindMember != want || entry.by.UID != restore.UID) {
+				t.Errorf("restore entry = %+v, %t, want %+v, %t", entry.LeftBehindMember, ok, want, derived)
+			}
+			entries := repairEntries(d, authorizations)
+			if got := entries[d.Name].Cause; got != tc.want {
+				t.Errorf("cause = %q, want %q", got, tc.want)
+			}
+
+			target := &cometv1alpha1.ReleaseTarget{Deployment: d.Name, DeploymentUID: string(d.UID), Revision: m.revision.Name,
+				ActivationDependencyDigest: m.revision.Spec.ActivationDependencyDigest, Reactivate: true}
+			_, err := checkRepairTarget(target, m, journal, entries)
+			wantReason(t, err, map[cometv1alpha1.LeftBehindCause]string{"": cometv1alpha1.ReleaseReasonNotLeftBehind}[tc.want])
+			if tc.want != cometv1alpha1.LeftBehindDegraded {
+				return
+			}
+			target.Reactivate = false
+			_, err = checkRepairTarget(target, m, journal, entries)
+			wantReason(t, err, cometv1alpha1.ReleaseReasonRepairMismatch)
+			other := oldRevision(d.Namespace, "c")
+			target.Revision, target.ActivationDependencyDigest = other.Name, other.Spec.ActivationDependencyDigest
+			_, err = checkRepairTarget(target, m, journal, entries)
+			wantReason(t, err, cometv1alpha1.ReleaseReasonNotCommitted)
+		})
+	}
+}
+
 // TestHeldBackByRepair lets a repair start past failed authorizations and
 // pending ordinary releases, and nothing else.
 func TestHeldBackByRepair(t *testing.T) {

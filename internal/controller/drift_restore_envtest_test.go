@@ -36,6 +36,9 @@ func TestDriftRestores(t *testing.T) {
 		"target of a started release":              testRestoreReleaseTarget,
 		"a release waits for a restore":            testReleaseWaitsForRestore,
 		"failed and refused restores":              testRestoreNotRetried,
+		"a repair after a failed restore":          testRepairAfterRestore,
+		"a release waits for that repair":          testReleaseWaitsForRestoreRepair,
+		"a repair no failed restore allows":        testRepairNotAfterRestore,
 		"sequence is ignored":                      testRestoreSequenceIgnored,
 		"controller restarted after the promotion": testRestoreRestart,
 	} {
@@ -577,7 +580,7 @@ func testRestoreNotRetried(t *testing.T, f *fixture, _ *controllerEnv) {
 	f.waitRestore(t, a, "element-3", committed["element-3"], 2)
 	f.commitRestore(t, "element-3", times.restored)
 
-	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreStarted: 1, eventRestoreFailed: 1}, map[string][]string{eventRestoreFailed: {"DriftRestore restore ", "epoch 2", "not retried", "left Degraded", "source Baseline"}})
+	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreStarted: 1, eventRestoreFailed: 1}, map[string][]string{eventRestoreFailed: {"DriftRestore restore ", "epoch 2", "not retried", "left Degraded", "spec.repair", "revision " + committed["element-1"] + " and reactivate"}})
 	f.waitRestoreEvents(t, "element-2", map[string]int{eventRestoreStarted: 1, eventRestoreRefused: 1}, map[string][]string{eventRestoreRefused: {"DriftRestore restore ", "epoch 2", "refused by the agent"}})
 	f.waitRestoreEvents(t, "element-3", map[string]int{eventRestoreStarted: 1, eventRestoreCommitted: 1}, nil)
 	for _, element := range elements[:2] {
@@ -589,6 +592,135 @@ func testRestoreNotRetried(t *testing.T, f *fixture, _ *controllerEnv) {
 	if got := candidateName(f.deploymentOf(t, "element-2")); got != committed["element-2"] {
 		t.Errorf("candidate of element-2 = %s, want the refused restore's %s", got, committed["element-2"])
 	}
+}
+
+// degradedRestore has the restore of element-1, in a pair with element-2, end
+// Degraded at epoch 2. It returns the pair's committed revisions and a
+// release of their newer candidates, which is not authorized yet.
+func (f *fixture) degradedRestore(t *testing.T, times restoreTimes) (map[string]string, *cometv1alpha1.ReleaseAuthorization) {
+	t.Helper()
+	committed := f.committedMembers(t, times, placement{"site-a", pairDomain, "element-1"}, placement{"site-a", pairDomain, "element-2"})
+	a := f.standing(t, 1, byNames("element-1", "element-2"))
+	f.restoreUnder(t, a.Name)
+	release := f.releaseOf(t, "release-3", 3, "element-1", "element-2")
+	next := release.Spec.Deployments[0].Revision
+
+	f.drift(t, "element-1", times.drifted)
+	f.waitRestore(t, a, "element-1", committed["element-1"], 2)
+	f.report(t, "element-1", func(d *cometv1alpha1.ConfigDeployment) { reportStage(d, cometv1alpha1.ActivationStageDegraded) })
+	f.journalAt(t, "element-1", times.committed)
+	// The candidate follows the element's intent again, so a repair's
+	// candidate is a new generation of the deployment.
+	f.waitDeploymentOf(t, "element-1", "candidate "+next, func(d *cometv1alpha1.ConfigDeployment) bool { return candidateName(d) == next })
+	if d := f.deploymentOf(t, "element-1"); healthy(d) {
+		t.Errorf("element-1 is healthy after its restore ended Degraded: %+v", d.Status.Epochs)
+	}
+	f.reachable(t, "element-1", "element-2")
+
+	return committed, release
+}
+
+// repairRestore authorizes a repair of the pair that takes element-1 back to
+// its committed revision, and waits for its promotion at epoch 3.
+func (f *fixture) repairRestore(t *testing.T, committed map[string]string) *cometv1alpha1.ReleaseAuthorization {
+	t.Helper()
+	repair := f.authorize(t, f.repairOf(t, "repair-2", 2, mend{element: "element-1", revision: committed["element-1"], reactivate: true},
+		mend{element: "element-2", revision: committed["element-2"]}))
+	f.stageRepair(t, "element-1", committed["element-1"])
+	d := f.waitEpoch(t, "element-1", 3)
+	if activeRevision(d) != committed["element-1"] || d.Spec.AuthorizationRef.UID != string(repair.UID) {
+		t.Errorf("spec = %+v, want %s again under the repair", d.Spec, committed["element-1"])
+	}
+	f.wantEpoch(t, "element-2", 1)
+
+	return repair
+}
+
+// testRepairAfterRestore has element-1's restore end Degraded. A repair that
+// names the pair is accepted and promotes element-1's committed revision
+// again. Once that commits the domain is healthy, and a release takes both
+// members.
+func testRepairAfterRestore(t *testing.T, f *fixture, _ *controllerEnv) {
+	times := newRestoreTimes()
+	committed, release := f.degradedRestore(t, times)
+	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreStarted: 1, eventRestoreFailed: 1}, map[string][]string{eventRestoreFailed: {"spec.repair", "reactivate"}})
+
+	repair := f.repairRestore(t, committed)
+	f.commitRestore(t, "element-1", times.restored)
+	got := f.waitRelease(t, repair, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	if domain := domainByName(got, pairDomain); domain == nil || domain.Phase != cometv1alpha1.DomainPhaseComplete {
+		t.Errorf("domain = %+v, want it Complete", domain)
+	}
+	for _, element := range []string{"element-1", "element-2"} {
+		if d := f.deploymentOf(t, element); !healthy(d) {
+			t.Errorf("%s is not healthy after the repair committed: %+v", element, d.Status.Epochs)
+		}
+	}
+
+	// The domain starts again: the release promotes both members.
+	r := f.authorize(t, release)
+	f.stageRepair(t, "element-1", release.Spec.Deployments[0].Revision)
+	f.waitEpoch(t, "element-1", 4)
+	f.report(t, "element-1", applied)
+	f.waitEpoch(t, "element-2", 2)
+	f.report(t, "element-2", applied)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+}
+
+// testReleaseWaitsForRestoreRepair authorizes an ordinary release of the pair
+// while the repair of element-1's failed restore runs. It promotes nothing
+// until the repair has committed.
+func testReleaseWaitsForRestoreRepair(t *testing.T, f *fixture, _ *controllerEnv) {
+	times := newRestoreTimes()
+	committed, release := f.degradedRestore(t, times)
+	repair := f.repairRestore(t, committed)
+
+	r := f.authorize(t, release)
+	f.waitRelease(t, r, cometv1alpha1.ReleasePhasePending, cometv1alpha1.ReleaseReasonWaitingForRelease)
+	f.staysAt(t, 3, "element-1")
+	f.staysAt(t, 1, "element-2")
+	if d := f.deploymentOf(t, "element-1"); d.Spec.AuthorizationRef.UID != string(repair.UID) {
+		t.Errorf("authorizationRef of element-1 = %+v, want the repair's", d.Spec.AuthorizationRef)
+	}
+
+	f.commitRestore(t, "element-1", times.restored)
+	f.waitRelease(t, repair, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	next := release.Spec.Deployments[0].Revision
+	f.stageRepair(t, "element-1", next)
+	d := f.waitEpoch(t, "element-1", 4)
+	if activeRevision(d) != next || d.Spec.AuthorizationRef.UID != string(r.UID) {
+		t.Errorf("spec = %+v, want %s promoted under %s", d.Spec, next, r.Name)
+	}
+}
+
+// testRepairNotAfterRestore has element-1's restore commit, and no restore of
+// element-2. A repair that would change either is cancelled.
+func testRepairNotAfterRestore(t *testing.T, f *fixture, _ *controllerEnv) {
+	times := newRestoreTimes()
+	committed := f.committedMembers(t, times, placement{"site-a", pairDomain, "element-1"}, placement{"site-a", pairDomain, "element-2"})
+	a := f.standing(t, 1, byNames("element-1", "element-2"))
+	f.restoreUnder(t, a.Name)
+	f.drift(t, "element-1", times.drifted)
+	f.waitRestore(t, a, "element-1", committed["element-1"], 2)
+	// A restore in flight has left nothing behind.
+	f.reachable(t, "element-1", "element-2")
+	inFlight := f.authorize(t, f.repairOf(t, "repair-2", 2, mend{element: "element-1", revision: committed["element-1"], reactivate: true},
+		mend{element: "element-2", revision: committed["element-2"]}))
+	f.waitRelease(t, inFlight, cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonNotLeftBehind)
+
+	f.commitRestore(t, "element-1", times.restored)
+	f.waitRestoreEvents(t, "element-1", map[string]int{eventRestoreStarted: 1, eventRestoreCommitted: 1}, nil)
+	restored := f.authorize(t, f.repairOf(t, "repair-3", 3, mend{element: "element-1", revision: committed["element-1"], reactivate: true},
+		mend{element: "element-2", revision: committed["element-2"]}))
+	got := f.waitRelease(t, restored, cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonNotLeftBehind)
+	if cond := meta.FindStatusCondition(got.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing); !strings.Contains(cond.Message, "no drift restore left it Degraded") {
+		t.Errorf("message = %q, want it to name the drift restore", cond.Message)
+	}
+	never := f.authorize(t, f.repairOf(t, "repair-4", 4, mend{element: "element-1", revision: committed["element-1"]},
+		mend{element: "element-2", revision: committed["element-2"], reactivate: true}))
+	f.waitRelease(t, never, cometv1alpha1.ReleasePhaseCancelled, cometv1alpha1.ReleaseReasonNotLeftBehind)
+	f.staysAt(t, 2, "element-1")
+	f.staysAt(t, 1, "element-2")
 }
 
 // testRestoreSequenceIgnored has a DriftRestore with a higher sequence than

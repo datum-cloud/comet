@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+	"go.datum.net/comet/internal/revisions"
 )
 
 // commit is an epoch the agent committed.
@@ -665,30 +666,8 @@ func inputDigests(inputs []cometv1alpha1.RevisionInput) map[inputKey]string {
 // originatedWithin returns the first prefix the revision originates that is one
 // of prefixes or inside one, or "".
 func originatedWithin(revision *cometv1alpha1.ConfigRevision, prefixes []string) (string, error) {
-	if len(prefixes) == 0 {
-		return "", nil
-	}
-	covers, err := parsePrefixes(prefixes)
-	if err != nil {
-		return "", err
-	}
-	networks, err := revisionSpecs[cometv1alpha1.BGPNetworkSpec](revision, "BGPNetwork")
-	if err != nil {
-		return "", err
-	}
-	for _, network := range networks {
-		for _, originated := range network.spec.Prefixes {
-			p, err := netip.ParsePrefix(string(originated))
-			if err != nil {
-				return "", fmt.Errorf("parse a prefix of BGPNetwork %s: %w", network.name, err)
-			}
-			if within(p, covers) {
-				return string(originated), nil
-			}
-		}
-	}
-
-	return "", nil
+	// The agent checks a return to a previous revision with the same code.
+	return revisions.OriginatedWithin(revision, prefixes)
 }
 
 func parsePrefixes(prefixes []string) ([]netip.Prefix, error) {

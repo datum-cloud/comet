@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -242,12 +241,12 @@ func (f *stagingFixture) waitUnhealthy(t *testing.T, epoch int64, text string) {
 	if !strings.Contains(entry.Detail, text) {
 		t.Errorf("detail = %q, want %q", entry.Detail, text)
 	}
-	f.waitCondition(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy)
 }
 
-// waitCondition waits until the deployment's condition has the status and
-// reason for its generation.
-func (f *stagingFixture) waitCondition(t *testing.T, conditionType string, status metav1.ConditionStatus, reason string) *cometv1alpha1.ConfigDeployment {
+// waitDeployment waits until the deployment's condition has the status and
+// reason for its generation. The element's are fixture.waitCondition's.
+func (f *stagingFixture) waitDeployment(t *testing.T, conditionType string, status metav1.ConditionStatus, reason string) *cometv1alpha1.ConfigDeployment {
 	t.Helper()
 	var d *cometv1alpha1.ConfigDeployment
 	defer func() {
@@ -291,13 +290,6 @@ func wantSets(t *testing.T, f *stagingFixture, n int) {
 func (f *stagingFixture) setLeaf(t *testing.T, path, value string) {
 	t.Helper()
 	f.changeOutOfBand(t, path, fmt.Sprintf("%q", value))
-}
-
-func (f *stagingFixture) deleteLeaf(t *testing.T, path string) {
-	t.Helper()
-	if err := f.target.ChangeOutOfBand(&gpb.SetRequest{Delete: []*gpb.Path{gnmitest.MustParsePath(path)}}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 const stabilization = 60
@@ -351,15 +343,15 @@ func testApplyHealthy(t *testing.T, env *applyEnv, f *stagingFixture) {
 	// The neighbor's remote end does not exist: it never comes up, and is not
 	// required, because it was never Established.
 	env.waitWindow(t, f, epoch)
-	f.waitCondition(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonApplying)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonApplying)
 	env.clock.Step((stabilization - 1) * time.Second)
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
 	env.clock.Step(time.Second)
 	f.waitStage(t, epoch, cometv1alpha1.ActivationStageCommitted)
 
-	d := f.waitCondition(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
-	f.waitCondition(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
-	f.waitCondition(t, cometv1alpha1.DeploymentConditionRequiresAgentRecovery, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitConfirmedUnsupported)
+	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionRequiresAgentRecovery, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitConfirmedUnsupported)
 	until(t, "status reports the commit", func() bool {
 		d = f.deployment(t)
 
@@ -435,7 +427,7 @@ func wantApplyFailed(t *testing.T, f *stagingFixture, epoch int64, text string) 
 	if !strings.Contains(entry.Detail, text) || !strings.Contains(entry.Detail, "may or may not hold it") {
 		t.Errorf("detail = %q, want %q", entry.Detail, text)
 	}
-	f.waitCondition(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch)
 	f.target.DropConnections()
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
 	wantSets(t, f, 1)

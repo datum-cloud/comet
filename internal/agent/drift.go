@@ -50,6 +50,8 @@ type driftState struct {
 	uid types.UID
 	// session is the session the comparison ran on.
 	session *gnmi.Session
+	// watch is the subscription whose changes the comparison follows.
+	watch *configWatch
 	// seen is the count of changes of the owned config that the comparison
 	// covers.
 	seen uint64
@@ -163,12 +165,16 @@ func (r *activationReconciler) compareDrift(ctx context.Context, d *cometv1alpha
 	}
 	prev := r.driftOf(key)
 	seen := watch.begin()
-	first := prev == nil || prev.uid != d.UID || prev.session != st.session
+	first := !prev.follows(d.UID, st.session, watch)
 	ended := !first && prev.latest != latest.Epoch
 	if !first && !ended && prev.seen == seen && prev.committed == c.Epoch {
-		return 0, nil
+		// Nothing to compare. The subscription may still wait for this
+		// comparison, after it was put in place again with no change.
+		_, wait := watch.settleDrift(seen)
+
+		return wait, nil
 	}
-	next := &driftState{uid: d.UID, session: st.session, seen: seen, latest: latest.Epoch, committed: c.Epoch}
+	next := &driftState{uid: d.UID, session: st.session, watch: watch, seen: seen, latest: latest.Epoch, committed: c.Epoch}
 	// A difference is drift only if someone else made it while the session
 	// was up.
 	var drift bool
@@ -229,6 +235,14 @@ func (r *activationReconciler) compareDrift(ctx context.Context, d *cometv1alpha
 	}
 
 	return r.settleDrift(key, watch, next)
+}
+
+// follows reports whether the comparison was of the deployment on the session
+// and through the subscription. One that was not says nothing of what changed
+// since: a subscription that replaced another, as for a Platform created
+// anew, counts its changes from zero and saw none of the ones between.
+func (s *driftState) follows(uid types.UID, session *gnmi.Session, watch *configWatch) bool {
+	return s != nil && s.uid == uid && s.session == session && s.watch == watch
 }
 
 // settleDrift records a comparison if the element's owned config did not

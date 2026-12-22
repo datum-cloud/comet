@@ -302,6 +302,27 @@ func TestReportDrift(t *testing.T) {
 	}
 }
 
+// TestDriftFollows checks when a comparison starts afresh. A subscription
+// that replaced another counts its changes from zero, so an equal count says
+// nothing of the changes between.
+func TestDriftFollows(t *testing.T) {
+	session, watch := &gnmi.Session{}, &configWatch{}
+	last := &driftState{uid: "uid-d", session: session, watch: watch}
+	if !last.follows("uid-d", session, watch) {
+		t.Error("the comparison does not follow its own deployment, session and subscription")
+	}
+	for name, follows := range map[string]bool{
+		"no comparison":        (*driftState)(nil).follows("uid-d", session, watch),
+		"another deployment":   last.follows("uid-new", session, watch),
+		"another session":      last.follows("uid-d", &gnmi.Session{}, watch),
+		"another subscription": last.follows("uid-d", session, &configWatch{}),
+	} {
+		if follows {
+			t.Errorf("%s: the comparison follows, want the next to start afresh", name)
+		}
+	}
+}
+
 // TestDriftNote checks that the note of the event fits an event, whatever the
 // paths.
 func TestDriftNote(t *testing.T) {

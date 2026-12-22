@@ -249,6 +249,22 @@ spec:
                 maxLength: 63
                 minLength: 1
                 type: string
+              restoredPrefixes:
+                description: |-
+                  RestoredPrefixes are revoked prefixes a Release lifts, so that its
+                  targets may originate them again. Each must be a whole entry of every
+                  target deployment's revoked prefixes, and the promotion removes it in
+                  the write that raises the epoch. A target gets that promotion even
+                  when its revision is already committed. Only a Release restores.
+                items:
+                  maxLength: 43
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
+                x-kubernetes-validations:
+                - message: restored prefixes are prefixes
+                  rule: self.all(p, isCIDR(p))
               sequence:
                 description: |-
                   Sequence orders releases in the installation. It only rises: a Release
@@ -307,6 +323,8 @@ spec:
                 only it does
               rule: (self.type == 'EmergencyWithdrawal') == (has(self.withdrawnPrefixes)
                 && size(self.withdrawnPrefixes) > 0)
+            - message: only a Release restores prefixes
+              rule: self.type == 'Release' || !has(self.restoredPrefixes)
             - message: only a Release reactivates
               rule: self.type == 'Release' || !has(self.deployments) || self.deployments.all(d,
                 !has(d.reactivate) || !d.reactivate)
@@ -427,6 +445,36 @@ spec:
                   more if nothing was applied to its element, if its deployment is gone
                   or recreated, or if the agent reports that the element left Managed.
                 type: boolean
+              startEpochs:
+                description: |-
+                  StartEpochs records each target deployment's activation epoch when
+                  the release started. A Release that restores prefixes does not lift
+                  one that a deployment revoked at a later epoch. It is written with
+                  the Started phase and never changes.
+                items:
+                  description: |-
+                    StartEpoch is a target deployment's activation epoch when its release
+                    started.
+                  properties:
+                    deployment:
+                      description: Deployment is the ConfigDeployment's name.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    epoch:
+                      format: int64
+                      maximum: 9007199254740991
+                      minimum: 0
+                      type: integer
+                  required:
+                  - deployment
+                  - epoch
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - deployment
+                x-kubernetes-list-type: map
               startedAt:
                 format: date-time
                 type: string
@@ -448,6 +496,8 @@ spec:
                 == ''Started'' && self.phase in [''Completed'', ''Failed'', ''Unknown''])
                 || (oldSelf.?phase.orValue(''None'') == ''Unknown'' && self.phase
                 in [''Started'', ''Completed'', ''Failed''])))'
+            - message: start epochs are recorded when the release starts
+              rule: '!has(self.startEpochs) || has(self.startedAt)'
         required:
         - spec
         type: object
@@ -462,6 +512,9 @@ spec:
           rule: '!has(oldSelf.status) || !has(oldSelf.status.recoveryVerified) ||
             !oldSelf.status.recoveryVerified || (has(self.status) && has(self.status.recoveryVerified)
             && self.status.recoveryVerified)'
+        - message: start epochs never change once recorded
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.startEpochs) || (has(self.status)
+            && has(self.status.startEpochs) && self.status.startEpochs == oldSelf.status.startEpochs)'
     served: true
     storage: true
     subresources:

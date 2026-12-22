@@ -380,6 +380,31 @@ func TestHealthJudge(t *testing.T) {
 			t.Error("a restarted judge is not pending")
 		}
 	})
+	t.Run("two rules for a subject", func(t *testing.T) {
+		const adminState = "/interfaces/interface[name=eth1]/state/admin-status"
+		up := &gpb.TypedValue{Value: &gpb.TypedValue_StringVal{StringVal: "UP"}}
+		two := append(slices.Clone(table), &providerv1alpha1.HealthRule{
+			Subject: providerv1alpha1.HealthSubject_HEALTH_SUBJECT_INTERFACE,
+			Path:    gnmitest.MustParsePath("/interfaces/interface[name=*]/state/admin-status"), UpValues: []*gpb.TypedValue{up},
+		})
+		j := newHealthJudge(two, []string{"eth1"}, nil, nil)
+		if n := len(j.paths()); n != 2 {
+			t.Fatalf("%d paths, want one per rule", n)
+		}
+		j.observe(leafAt(t, eth1OperState, "UP"))
+		j.sync()
+		if _, why := j.verdict(); why != "required interface eth1 is not up" {
+			t.Errorf("one rule up: verdict = %q, want eth1 not up", why)
+		}
+		j.observe(leafAt(t, adminState, "UP"))
+		if _, why := j.verdict(); why != "" {
+			t.Errorf("both rules up: verdict = %q, want healthy", why)
+		}
+		j.observe(leafAt(t, eth1OperState, "DOWN"))
+		if _, why := j.verdict(); why != "required interface eth1 is not up" {
+			t.Errorf("the first rule down again: verdict = %q, want eth1 not up", why)
+		}
+	})
 	t.Run("unknown subject", func(t *testing.T) {
 		broken := append(slices.Clone(table), &providerv1alpha1.HealthRule{Subject: 7, Path: gnmitest.MustParsePath("/system/state")})
 		j := newHealthJudge(broken, nil, nil, nil)

@@ -109,9 +109,11 @@ type healthJudge struct {
 
 	peers      []peer
 	interfaces []string
-	// peerWatch and interfaceWatch index watches by address and by name.
-	peerWatch      map[string]int
-	interfaceWatch map[string]int
+	// peerWatch and interfaceWatch index watches by address and by name:
+	// every rule for a subject gives it a watch, and it is up only when all
+	// of them are.
+	peerWatch      map[string][]int
+	interfaceWatch map[string][]int
 	watches        []healthWatch
 
 	// state holds the last value of each watched leaf, by key; a missing key
@@ -128,7 +130,7 @@ type healthJudge struct {
 func newHealthJudge(table []*providerv1alpha1.HealthRule, interfaces []string, peers []peer, established []cometv1alpha1.EstablishedPeer) *healthJudge {
 	j := &healthJudge{
 		peers: peers, interfaces: interfaces,
-		peerWatch: map[string]int{}, interfaceWatch: map[string]int{},
+		peerWatch: map[string][]int{}, interfaceWatch: map[string][]int{},
 		state: map[string]string{}, established: map[peer]bool{},
 	}
 	for _, e := range established {
@@ -174,10 +176,10 @@ func newHealthJudge(table []*providerv1alpha1.HealthRule, interfaces []string, p
 			if rule.GetSubject() == providerv1alpha1.HealthSubject_HEALTH_SUBJECT_PEER {
 				w.address = subject
 				j.watches = append(j.watches, w)
-				j.peerWatch[subject] = len(j.watches) - 1
+				j.peerWatch[subject] = append(j.peerWatch[subject], len(j.watches)-1)
 			} else {
 				j.watches = append(j.watches, w)
-				j.interfaceWatch[subject] = len(j.watches) - 1
+				j.interfaceWatch[subject] = append(j.interfaceWatch[subject], len(j.watches)-1)
 			}
 		}
 	}
@@ -277,8 +279,7 @@ func watchKey(p *gpb.Path) string { return declaration.FormatPath(&gpb.Path{Elem
 // observe takes one leaf a subscription reported.
 func (j *healthJudge) observe(l gnmi.Leaf) {
 	key := watchKey(l.Path)
-	i := slices.IndexFunc(j.watches, func(w healthWatch) bool { return w.key == key })
-	if i < 0 {
+	if !slices.ContainsFunc(j.watches, func(w healthWatch) bool { return w.key == key }) {
 		return
 	}
 	if l.Value == nil {
@@ -289,19 +290,33 @@ func (j *healthJudge) observe(l gnmi.Leaf) {
 		// A value the agent cannot read is not up.
 		j.state[key] = ""
 	}
-	if a := j.watches[i].address; a != "" && j.isUp(i) {
+	// A peer is Established once every rule for it says so.
+	for _, w := range j.watches {
+		if w.key != key || w.address == "" || !j.allUp(j.peerWatch[w.address]) {
+			continue
+		}
 		for _, p := range j.peers {
-			if p.address == a {
+			if p.address == w.address {
 				j.established[p] = true
 			}
 		}
 	}
 }
 
-func (j *healthJudge) isUp(watch int) bool {
-	v, ok := j.state[j.watches[watch].key]
+// allUp reports whether every watch of a subject is up. A subject with no
+// watch is never up.
+func (j *healthJudge) allUp(watches []int) bool {
+	if len(watches) == 0 {
+		return false
+	}
+	for _, i := range watches {
+		v, ok := j.state[j.watches[i].key]
+		if !ok || !slices.Contains(j.watches[i].up, v) {
+			return false
+		}
+	}
 
-	return ok && slices.Contains(j.watches[watch].up, v)
+	return true
 }
 
 // sync marks the subscription as in place: everything it reports from now on
@@ -324,12 +339,12 @@ func (j *healthJudge) verdict() (pending bool, why string) {
 		return true, ""
 	}
 	for _, name := range j.interfaces {
-		if !j.isUp(j.interfaceWatch[name]) {
+		if !j.allUp(j.interfaceWatch[name]) {
 			return false, fmt.Sprintf("required interface %s is not up", name)
 		}
 	}
 	for _, p := range j.peers {
-		if j.established[p] && !j.isUp(j.peerWatch[p.address]) {
+		if j.established[p] && !j.allUp(j.peerWatch[p.address]) {
 			return false, fmt.Sprintf("required peer %s is not Established", p)
 		}
 	}

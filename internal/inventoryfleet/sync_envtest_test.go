@@ -11,6 +11,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -510,22 +511,33 @@ func TestSync(t *testing.T) {
 		if err := h.sites["site-b"].deploymentRepo.Create(t.Context(), hand); err != nil {
 			t.Fatal(err)
 		}
-		other := &cometv1alpha1.NetworkElement{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: testNamespace, Name: "sw-d",
-				Labels: map[string]string{cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByFleetSync},
-			},
-			Spec: cometv1alpha1.NetworkElementSpec{
-				Site:           "site-b",
-				FleetDeviceRef: &cometv1alpha1.FleetDeviceReference{Name: "sw-d", UID: "00000000-0000-0000-0000-000000000001"},
-			},
-		}
-		if err := h.sites["site-b"].syncClient.Create(t.Context(), other); err != nil {
+		h.fleet.device("sw-c", "switch-model", "facility-b", "")
+
+		// The sync mirrors sw-d, and then Fleet replaces the device with
+		// another of the same name, which has another UID.
+		old := h.fleet.device("sw-d", "switch-model", "facility-b", "")
+		eventually(t, "sw-d is delivered", func() error {
+			e, err := h.element("site-b", "sw-d")
+			if err != nil {
+				return err
+			}
+			if c := syncedCondition(e); c == nil || c.Status != metav1.ConditionTrue {
+				return fmt.Errorf("condition = %v", c)
+			}
+
+			return nil
+		})
+		other, _ := h.element("site-b", "sw-d")
+		if err := h.fleet.fleet.Client.Delete(t.Context(), fleetObject(kindDevice, "sw-d", nil)); err != nil {
 			t.Fatal(err)
 		}
-
-		h.fleet.device("sw-c", "switch-model", "facility-b", "")
-		h.fleet.device("sw-d", "switch-model", "facility-b", "")
+		replacement := h.fleet.create(fleetObject(kindDevice, "sw-d", map[string]any{
+			"claimRef": ref("claim-sw-d"), "deviceTypeRef": ref("switch-model"),
+			"identity": map[string]any{"model": "switch-model", "serial": "SERIAL-sw-d-2"},
+		}))
+		if replacement.GetUID() == old.GetUID() {
+			t.Fatal("the replacement has the old UID")
+		}
 		conflicts := func() float64 {
 			return h.counter("comet_inventory_fleet_mapping_failures_total", map[string]string{"reason": ReasonElementConflict})
 		}
@@ -545,18 +557,25 @@ func TestSync(t *testing.T) {
 			return nil
 		})
 
-		// The sync has passed over both, and neither object was written.
-		for name, want := range map[string]*cometv1alpha1.NetworkElement{"sw-c": hand, "sw-d": other} {
-			stored, err := h.element("site-b", name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stored.ResourceVersion != want.ResourceVersion {
-				t.Errorf("%s was written: resourceVersion %s, want %s", name, stored.ResourceVersion, want.ResourceVersion)
-			}
-			if syncedCondition(stored) != nil || stored.Status.InventorySyncedTime != nil {
-				t.Errorf("%s has sync status: %+v", name, stored.Status)
-			}
+		// The sync has passed over both. It never wrote the hand-authored
+		// element. The other one still mirrors the first device: its spec and
+		// device reference are the same.
+		stored, err := h.element("site-b", "sw-c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.ResourceVersion != hand.ResourceVersion {
+			t.Errorf("sw-c was written: resourceVersion %s, want %s", stored.ResourceVersion, hand.ResourceVersion)
+		}
+		if syncedCondition(stored) != nil || stored.Status.InventorySyncedTime != nil {
+			t.Errorf("sw-c has sync status: %+v", stored.Status)
+		}
+		stored, err = h.element("site-b", "sw-d")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !apiequality.Semantic.DeepEqual(stored.Spec, other.Spec) || stored.Spec.FleetDeviceRef.UID != old.GetUID() {
+			t.Errorf("sw-d changed: spec %+v, want %+v", stored.Spec, other.Spec)
 		}
 		// The other devices of the site are still served.
 		if e, err := h.element("site-b", "sw-b"); err != nil || syncedCondition(e).Status != metav1.ConditionTrue {
@@ -579,7 +598,9 @@ func TestSync(t *testing.T) {
 		if len(before) != 4 {
 			t.Fatalf("elements before = %v, want sw-a, sw-b, sw-c and sw-d", before)
 		}
-		if err := h.fleet.fleet.Environment.ControlPlane.GetAPIServer().Stop(); err != nil {
+		// Open watches can hold up its shutdown past the stop timeout, which then
+		// kills it.
+		if err := h.fleet.fleet.Environment.ControlPlane.GetAPIServer().Stop(); err != nil && !strings.Contains(err.Error(), "timeout waiting for process") {
 			t.Fatal(err)
 		}
 		// Long enough for the sync's probes, a tenth of a second apart, to see

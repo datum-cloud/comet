@@ -153,7 +153,7 @@ func Setup(mgr ctrl.Manager, settings *Settings) error {
 	}
 	var err error
 	if rt.Fleet, err = loadKubeconfig(settings.FleetKubeconfig); err != nil {
-		return fmt.Errorf("Fleet kubeconfig: %w", err)
+		return fmt.Errorf("kubeconfig for Fleet: %w", err)
 	}
 	for _, entry := range settings.Clusters {
 		cfg, err := loadKubeconfig(entry.Kubeconfig)

@@ -538,11 +538,11 @@ func (r *releaseReconciler) reportRestoreOutcome(a *cometv1alpha1.ReleaseAuthori
 	eventType, reason := corev1.EventTypeWarning, eventRestoreFailed
 	// A restore has no recovery target, so one that fails leaves the element
 	// Degraded, and no release starts in its failure domain until it is
-	// healthy again. No repair covers it either, so the note names the one
-	// way out, before the failure, which a long note cuts first.
-	what := fmt.Sprintf("failed, and it is not retried. A restore has no recovery target, so the element is left Degraded and no release starts in its failure domain. "+
-		"To clear it, set the Enrollment to source Baseline with a sourceHandoff, load that baseline on the element and return it to Managed. The failure: %s",
-		describeFailure(d, &cometv1alpha1.ReleaseTarget{DeploymentUID: string(d.UID)}))
+	// healthy again. A repair covers it (restoreEntry), so the note names
+	// that way out, before the failure, which a long note cuts first.
+	what := fmt.Sprintf("failed, and it is not retried. A restore has no recovery target, so the element is left Degraded and no ordinary release starts in its failure domain. "+
+		"To clear it, authorize a repair before the next release: a Release with spec.repair that names every member of the failure domain, and this one with revision %s and reactivate. "+
+		"The failure: %s", activeRevision(d), describeFailure(d, &cometv1alpha1.ReleaseTarget{DeploymentUID: string(d.UID)}))
 	switch outcome {
 	case epochCommitted:
 		eventType, reason = corev1.EventTypeNormal, eventRestoreCommitted

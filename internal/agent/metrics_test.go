@@ -220,6 +220,58 @@ func TestRefusalReport(t *testing.T) {
 	}
 }
 
+// An epoch another agent accepted after this agent's first read of the
+// journal reports nothing until acceptedDeadline, and then one ApplyFailed.
+func TestForeignEpochReport(t *testing.T) {
+	rig := newEpochRig(t)
+	r := &activationReconciler{
+		elements: networkElementReconciler{client: rig.client}, live: rig.client, clock: rig.clock,
+		reporter: &epochReporter{events: rig.recorder, metrics: rig.metrics},
+		config:   activationConfig{applier: idleApplier{}},
+	}
+	d := rig.deployment(t, 1, "release-1")
+	d.Spec.Activation = &cometv1alpha1.ActivationSettings{StabilizationSeconds: 60, ApplyTimeoutSeconds: 30}
+	settle := func() *cometv1alpha1.ActivationJournal {
+		t.Helper()
+		var j cometv1alpha1.ActivationJournal
+		if err := rig.client.Get(t.Context(), rig.key, &j); err != nil {
+			t.Fatal(err)
+		}
+		next, _, err := r.settlePending(t.Context(), rig.key, d, &j, "leaf1")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return next
+	}
+
+	// The first read finds nothing Accepted. Then another agent accepts the
+	// epoch, and reports that itself.
+	settle()
+	rig.accept(t, d)
+	rig.events()
+	entry := journalEpoch(settle(), 1)
+	if entry == nil || entry.Stage != cometv1alpha1.ActivationStageAccepted {
+		t.Fatalf("epoch 1 = %+v, want Accepted", entry)
+	}
+	deadline := acceptedDeadline(entry, d, string(d.UID))
+	rig.clock.SetTime(deadline.Add(-time.Millisecond))
+	settle()
+	if got := rig.events(); len(got) != 0 || rig.count(stepApply, outcomeApplyFailed) != 0 {
+		t.Fatalf("before its deadline, the epoch reported %q", got)
+	}
+
+	rig.clock.SetTime(deadline)
+	if e := journalEpoch(settle(), 1); e == nil || e.Stage != cometv1alpha1.ActivationStageApplyFailed {
+		t.Fatalf("epoch 1 = %+v at its deadline, want ApplyFailed", e)
+	}
+	settle()
+	wantEvents(t, rig.events(), "Warning ApplyFailed authorization release-1, epoch 1: the agent stopped after it accepted epoch 1")
+	if got := rig.count(stepApply, outcomeApplyFailed); got != 1 {
+		t.Errorf("activations{apply, ApplyFailed} = %v, want 1", got)
+	}
+}
+
 func sessionGauge(m *agentMetrics, element string, p phase) float64 {
 	return testutil.ToFloat64(m.sessions.WithLabelValues(installNamespace, element, sessionStates[p]))
 }

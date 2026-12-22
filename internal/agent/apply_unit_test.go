@@ -454,6 +454,30 @@ func TestHealthJudge(t *testing.T) {
 	})
 }
 
+// TestCapPeers checks that an epoch with more established peers than the
+// journal records fails its health check with the reason, rather than retry a
+// commit the API server refuses.
+func TestCapPeers(t *testing.T) {
+	peersOf := func(n int) []cometv1alpha1.EstablishedPeer {
+		var out []cometv1alpha1.EstablishedPeer
+		for i := range n {
+			out = append(out, cometv1alpha1.EstablishedPeer{Address: fmt.Sprintf("2001:db8::%x", i+1)})
+		}
+
+		return out
+	}
+	if got, why := capPeers(peersOf(256), "leaf1", 3); len(got) != 256 || why != "" {
+		t.Errorf("256 peers: kept %d, why %q; want all 256 and no failure", len(got), why)
+	}
+	got, why := capPeers(peersOf(257), "leaf1", 3)
+	if len(got) != 256 {
+		t.Errorf("257 peers: kept %d, want 256, the most the journal records", len(got))
+	}
+	if want := "element leaf1 has 257 established BGP peers, more than the 256 the journal records, so the agent cannot commit epoch 3"; why != want {
+		t.Errorf("257 peers: why = %q, want %q", why, want)
+	}
+}
+
 func TestRequiredPeers(t *testing.T) {
 	element := &cometv1alpha1.NetworkElement{ObjectMeta: metav1.ObjectMeta{Namespace: installNamespace, Name: "leaf1"}}
 	neighbor := func(name, address string, iface *string) cometv1alpha1.RevisionResource {

@@ -243,14 +243,19 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	}
 	// The peers already Established are required from the Set on, so the
 	// agent reads them first. It sends no Set whose health it cannot judge.
-	if why := a.seed(ctx, act.Session, judge, seconds(settings.ApplyTimeoutSeconds)); why != "" {
+	if why := a.seed(ctx, d.Name, act.Session, judge, seconds(settings.ApplyTimeoutSeconds)); why != "" {
 		if ctx.Err() == nil {
 			a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
-				return applyFailed(j, epoch, fmt.Sprintf("the agent did not send epoch %d to element %s, because %s, so it could not tell which BGP peers were Established before the Set: the element does not hold the epoch, and the agent never sends it",
-					epoch, d.Name, why), now)
+				return applyFailed(j, epoch, fmt.Sprintf("%s, before the Set of epoch %d, so the agent sent nothing to the element: it could not tell which BGP peers were Established. The element does not hold the epoch, and the agent never sends it",
+					why, epoch), now)
 			})
 		}
 
+		return
+	}
+	if ctx.Err() != nil {
+		// The agent stops before the Set. The next one finds the epoch
+		// Accepted and records it as ApplyFailed.
 		return
 	}
 
@@ -522,7 +527,7 @@ func (a *applier) judge(act *Activation) (judge *healthJudge, configured []peer,
 // revision removes is never required. A subscription that ends on a live
 // session is opened again with backoff. seed returns "", or why it could not
 // read them within timeout, which ends the epoch before its Set.
-func (a *applier) seed(ctx context.Context, session *gnmi.Session, judge *healthJudge, timeout time.Duration) string {
+func (a *applier) seed(ctx context.Context, element string, session *gnmi.Session, judge *healthJudge, timeout time.Duration) string {
 	paths := judge.peerPaths()
 	if judge.broken != "" || len(paths) == 0 {
 		return ""
@@ -546,9 +551,9 @@ func (a *applier) seed(ctx context.Context, session *gnmi.Session, judge *health
 		case synced, ctx.Err() != nil:
 			return ""
 		case errors.Is(context.Cause(call), errTimedOut):
-			return fmt.Sprintf("the subscription to its health table did not sync within the apply timeout of %s", timeout)
+			return fmt.Sprintf("the health subscription to element %s did not sync within the apply timeout of %s", element, timeout)
 		case session.Err() != nil:
-			return "its session ended before the subscription to its health table synced"
+			return fmt.Sprintf("the session to element %s ended before the health subscription synced", element)
 		}
 		log.FromContext(ctx).V(1).Info("the health subscription ended before it synced", "error", err)
 		a.sleepOn(call, session, backoff.Step())

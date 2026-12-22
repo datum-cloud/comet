@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
@@ -49,6 +50,7 @@ func TestApplySeed(t *testing.T) {
 		{"set-breaks-a-seeded-peer", testSeedBroken},
 		{"revision-removes-a-peer", testSeedRemoved},
 		{"health-never-syncs", testSeedNeverSyncs},
+		{"health-subscription-ends", testSeedResubscribes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, "seed-"+tc.name))
@@ -126,15 +128,56 @@ func testSeedNeverSyncs(t *testing.T, env *applyEnv, f *stagingFixture) {
 
 		return entry != nil && entry.Stage == cometv1alpha1.ActivationStageApplyFailed
 	})
-	for _, want := range []string{"the subscription to its health table did not sync within the apply timeout of 30s", "the element does not hold the epoch"} {
+	// The detail and the condition both say what failed, and that nothing
+	// reached the element.
+	wants := []string{
+		"the health subscription to element " + f.key.Name + " did not sync within the apply timeout of 30s",
+		"so the agent sent nothing to the element",
+	}
+	d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch)
+	message := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionProgrammed).Message
+	for _, want := range wants {
 		if !strings.Contains(entry.Detail, want) {
 			t.Errorf("detail = %q, want %q", entry.Detail, want)
 		}
+		if !strings.Contains(message, want) {
+			t.Errorf("Programmed message = %q, want %q", message, want)
+		}
 	}
-	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonFailedEpoch)
 	f.target.ReleaseSubscriptions()
 	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplyFailed)
 	wantSets(t, f, 0)
+}
+
+// testSeedResubscribes ends the health subscription the agent opens before
+// the Set on a live session, before it syncs. The agent subscribes again once
+// its backoff on the fake clock has passed, reads the peer from the new
+// subscription and requires it: the Set breaks it, and the epoch fails.
+func testSeedResubscribes(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500, seededPeer)
+	f.target.ReportState(peerState(seededPeer), "ESTABLISHED")
+	settings := healthSettings
+	// The test steps the clock until the Set arrives, which must not end
+	// the apply timeout: the most the schema allows leaves 900 steps.
+	settings.ApplyTimeoutSeconds = 900
+	subscriptions := f.target.Subscriptions()
+	f.target.StallSubscriptions()
+	release := f.target.HoldNextSet()
+	defer release()
+	epoch := f.releaseWith(t, f.key.Name, revision, rendered, settings)
+	until(t, "the agent subscribes to the health table", func() bool { return f.target.Subscriptions() > subscriptions })
+	f.target.EndSubscriptions()
+	f.target.ReleaseSubscriptions()
+	until(t, "the Set arrives after a new subscription", func() bool {
+		env.clock.Step(resubscribeMin)
+
+		return len(f.target.SetRequests()) == 1
+	})
+
+	f.target.ReportState(peerState(seededPeer), "ACTIVE")
+	release()
+	f.waitHealthCheckFailed(t, epoch, "required peer "+seededPeer+" is not Established")
+	wantSets(t, f, 1)
 }
 
 // TestApplySeedRestart commits an epoch whose peer was Established before the

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,6 +30,7 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/gnmi"
 	"go.datum.net/comet/pkg/gnmitest"
+	providerv1alpha1 "go.datum.net/comet/pkg/provider/v1alpha1"
 )
 
 // applyEnv is one API server, a provider and the agents a test starts and
@@ -44,6 +47,50 @@ type applyEnv struct {
 	// held holds each element's worker after its last journal write until the
 	// channel closes.
 	held map[types.NamespacedName]chan struct{}
+	// finished receives each epoch whose worker has stopped, by element.
+	finished map[types.NamespacedName]chan int64
+	// unjudged counts each element's comparisons that could not judge the
+	// owned config.
+	unjudged map[types.NamespacedName]int
+}
+
+// waitUnjudged waits until a window has failed to judge the owned config n
+// times in all.
+func (e *applyEnv) waitUnjudged(t *testing.T, f *stagingFixture, n int) {
+	t.Helper()
+	until(t, fmt.Sprintf("%d comparisons could not judge the owned config", n), func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+
+		return e.unjudged[f.key] >= n
+	})
+}
+
+func (e *applyEnv) finishedOf(key types.NamespacedName) chan int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.finished[key] == nil {
+		e.finished[key] = make(chan int64, 16)
+	}
+
+	return e.finished[key]
+}
+
+// waitFinished waits until the worker of the epoch has stopped, so it sends
+// the element nothing more.
+func (e *applyEnv) waitFinished(t *testing.T, f *stagingFixture, epoch int64) {
+	t.Helper()
+	timeout := time.After(waitTimeout)
+	for {
+		select {
+		case got := <-e.finishedOf(f.key):
+			if got == epoch {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("the worker of epoch %d never stopped", epoch)
+		}
+	}
 }
 
 // hold keeps the element's next worker from stopping after its last journal
@@ -89,6 +136,8 @@ func newApplyEnvWith(t *testing.T, commitConfirmed bool) *applyEnv {
 		windows:    map[types.NamespacedName]chan int64{},
 		judged:     map[types.NamespacedName][]string{},
 		held:       map[types.NamespacedName]chan struct{}{},
+		finished:   map[types.NamespacedName]chan int64{},
+		unjudged:   map[types.NamespacedName]int{},
 	}
 	e.targetConfig = func(c *gnmitest.Config) {
 		// Neighbors are keyed by address, so their state is reported per leaf.
@@ -129,13 +178,24 @@ func (e *applyEnv) start(t *testing.T) (stop func()) {
 			defer e.mu.Unlock()
 			e.judged[key] = append(e.judged[key], judgedLeaf(watchKey(l.Path), value))
 		},
-		finished: func(key types.NamespacedName, _ int64) {
+		compared: func(key types.NamespacedName, judged bool) {
+			if !judged {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				e.unjudged[key]++
+			}
+		},
+		finished: func(key types.NamespacedName, epoch int64) {
 			e.mu.Lock()
 			ch := e.held[key]
 			delete(e.held, key)
 			e.mu.Unlock()
 			if ch != nil {
 				<-ch
+			}
+			select {
+			case e.finishedOf(key) <- epoch:
+			default:
 			}
 		},
 	}
@@ -349,6 +409,7 @@ func TestApply(t *testing.T) {
 		{"set-times-out", testApplyTimesOut},
 		{"connection-dropped-after-set", testApplyDropped},
 		{"next-epoch-while-finishing", testApplyNextWhileFinishing},
+		{"drift-not-judged", testApplyDriftNotJudged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, env, activationElement(t, env.stagingEnv, tc.name))
@@ -440,6 +501,40 @@ func testApplyOwnedChange(t *testing.T, env *applyEnv, f *stagingFixture) {
 	env.waitWindow(t, f, epoch)
 	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
 	f.waitHealthCheckFailed(t, epoch, "the owned config of element owned-config-changes changed")
+	wantSets(t, f, 1)
+}
+
+// testApplyDriftNotJudged changes the owned config while the provider does
+// not answer. The window cannot end healthy, and once the stabilization
+// window and one apply timeout have passed since the Set it fails.
+func testApplyDriftNotJudged(t *testing.T, env *applyEnv, f *stagingFixture) {
+	revision, rendered := managedWith(t, f, 1500)
+	epoch := f.releaseWith(t, "drift-not-judged", revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	unavailable := status.Error(codes.Unavailable, "the provider is down")
+	env.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+		return nil, unavailable
+	})
+	env.provider.onNormalize(func(context.Context, *providerv1alpha1.NormalizeRequest) (*providerv1alpha1.NormalizeResponse, error) {
+		return nil, unavailable
+	})
+	t.Cleanup(func() {
+		env.provider.onCompile(nil)
+		env.provider.onNormalize(nil)
+	})
+	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
+	env.waitUnjudged(t, f, 1)
+
+	// The window's timer ends, with the change still not judged.
+	env.clock.Step(stabilization * time.Second)
+	env.waitUnjudged(t, f, 2)
+	f.wantStage(t, epoch, cometv1alpha1.ActivationStageApplied)
+
+	env.clock.Step(30 * time.Second)
+	f.waitHealthCheckFailed(t, epoch, "the agent could not judge whether the owned config of element drift-not-judged changed within 1m30s of applying epoch")
+	if c := f.journal(t).Spec.Committed; c != nil {
+		t.Errorf("committed = %+v, want nothing committed", c)
+	}
 	wantSets(t, f, 1)
 }
 
@@ -633,10 +728,31 @@ func TestApplyCommitConfirmed(t *testing.T) {
 		if got := f.target.TreeJSON(); string(got) != string(before) {
 			t.Errorf("the element did not roll back to epoch 1:\n%s\nwant\n%s", got, before)
 		}
-		env.clock.Step(stabilization * time.Second)
-		time.Sleep(500 * time.Millisecond)
+		// Once the worker has stopped it sends the element nothing more.
+		env.waitFinished(t, f, 2)
 		if n := confirms(f); n != 0 {
 			t.Errorf("the target received %d confirmations, want none after the deadline", n)
+		}
+	})
+	t.Run("confirmation-retried-on-the-next-session", func(t *testing.T) {
+		f, _, _ := committedThenSent(t, "retried")
+		f.target.HoldNextSet()
+		env.clock.Step(stabilization * time.Second)
+		until(t, "the confirmation arrives", func() bool { return confirms(f) == 1 })
+		// The connection ends with the confirmation unanswered, and with 30s
+		// left before the element rolls back.
+		f.target.DropConnections()
+		f.waitStage(t, 2, cometv1alpha1.ActivationStageCommitted)
+		if n := confirms(f); n != 2 {
+			t.Errorf("the target received %d confirmations, want 2: the lost one and its retry", n)
+		}
+		if f.target.CommitPending() {
+			t.Error("the commit is still pending after the retried confirmation")
+		}
+		d := f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+		if d.Status.AppliedEpoch != 2 || d.Status.AppliedRevision == "" || d.Status.AppliedRenderedDigest == "" {
+			t.Errorf("applied epoch %d, revision %q, rendered digest %q; want epoch 2's",
+				d.Status.AppliedEpoch, d.Status.AppliedRevision, d.Status.AppliedRenderedDigest)
 		}
 	})
 }

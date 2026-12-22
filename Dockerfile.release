@@ -1,0 +1,16 @@
+# Image for one comet operator binary, built by GoReleaser (dockers_v2) from
+# the binaries it has already compiled. The build context holds
+# <os>/<arch>/<binary> per platform, so this file has no RUN step and needs no
+# emulation to build a foreign architecture.
+#
+# distroless static, nonroot variant: no shell, no package manager, uid 65532.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+
+ARG TARGETPLATFORM
+ARG BINARY
+
+COPY LICENSE NOTICE /licenses/
+COPY ${TARGETPLATFORM}/${BINARY} /usr/local/bin/comet
+
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/comet"]

@@ -96,6 +96,7 @@ func TestCommittedHealth(t *testing.T) {
 		run  func(*testing.T, *applyEnv, *stagingFixture)
 	}{
 		{"neighbor-drops-and-returns", testCommittedNeighborDrops},
+		{"neighbor-entry-deleted", testCommittedEntryDeleted},
 		{"subscription-and-session-lost", testCommittedLost},
 		{"subscription-ends", testCommittedSubscriptionEnds},
 		{"health-unjudgeable", testCommittedUnjudgeable},
@@ -127,6 +128,25 @@ func testCommittedNeighborDrops(t *testing.T, env *applyEnv, f *stagingFixture) 
 	// A neighbor missing from operational state is not up either.
 	f.removeOutOfBand(t, peerState(committedPeer))
 	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	wantSets(t, f, 1)
+}
+
+// neighborEntry is the list entry above a peer's session-state leaf.
+func neighborEntry(address string) string {
+	return strings.TrimSuffix(peerState(address), "/state/session-state")
+}
+
+func testCommittedEntryDeleted(t *testing.T, env *applyEnv, f *stagingFixture) {
+	commitWithPeers(t, env, f, committedPeer)
+
+	// The element removes the whole neighbor entry and reports one delete of
+	// it, not of each leaf.
+	if err := f.target.DeleteSubtreeOutOfBand(gnmitest.MustParsePath(neighborEntry(committedPeer))); err != nil {
+		t.Fatal(err)
+	}
+	waitUnhealthy(t, f, "required peer "+committedPeer+" is not Established")
+	f.setLeaf(t, peerState(committedPeer), "ESTABLISHED")
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
 	wantSets(t, f, 1)
 }
 
@@ -332,6 +352,46 @@ func TestReadyChanged(t *testing.T) {
 				t.Errorf("readyChanged = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestHealthJudgeEntryDelete checks that a delete of a node above a watched
+// leaf, as a target may report a removed neighbor or interface, leaves it
+// missing, in the stabilization window's judge and the committed one.
+func TestHealthJudgeEntryDelete(t *testing.T) {
+	const bgp = "/network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]/bgp"
+	neighbor := bgp + "/neighbors/neighbor[neighbor-address=" + committedPeer + "]"
+	cases := []struct {
+		name, path string
+		unhealthy  bool
+	}{
+		{"the leaf", peerState(committedPeer), true},
+		{"the neighbor entry", neighbor, true},
+		{"the neighbor's state", neighbor + "/state", true},
+		{"every neighbor", bgp + "/neighbors/neighbor", true},
+		{"the bgp container", bgp, true},
+		{"the interface entry", "/interfaces/interface[name=eth1]", true},
+		{"another neighbor", bgp + "/neighbors/neighbor[neighbor-address=" + laterPeer + "]", false},
+		{"another interface", "/interfaces/interface[name=eth2]", false},
+		{"a leaf beside the watched one", neighbor + "/state/description", false},
+		{"a node below the watched leaf", peerState(committedPeer) + "/x", false},
+	}
+	for _, fixed := range []bool{false, true} {
+		for _, c := range cases {
+			j := newHealthJudge(referenceHealth(t), []string{"eth1"}, []peer{{address: committedPeer}},
+				[]cometv1alpha1.EstablishedPeer{{Address: committedPeer}})
+			j.fixed = fixed
+			j.observe(leafAt(t, peerState(committedPeer), "ESTABLISHED"))
+			j.observe(leafAt(t, eth1OperState, "UP"))
+			j.sync()
+			if _, why := j.verdict(); why != "" {
+				t.Fatalf("fixed=%v, %s: verdict %q before the delete, want healthy", fixed, c.name, why)
+			}
+			j.observe(leafAt(t, c.path, ""))
+			if _, why := j.verdict(); (why != "") != c.unhealthy {
+				t.Errorf("fixed=%v, delete of %s: verdict %q, want unhealthy %v", fixed, c.name, why, c.unhealthy)
+			}
+		}
 	}
 }
 

@@ -780,6 +780,32 @@ func wantChanges(t *testing.T, r *gpb.SubscribeResponse, wantUpd map[string]any,
 	}
 }
 
+func TestDeleteSubtreeReportsOneDelete(t *testing.T) {
+	const (
+		entry  = "/interfaces/interface[name=port1]"
+		config = entry + "/config"
+	)
+	for _, at := range []string{entry, "/interfaces/interface", "/interfaces"} {
+		t.Run(at, func(t *testing.T) {
+			f := start(t, Config{})
+			ch := subscribe(t, f, config+"/description", config+"/mtu")
+			next(t, ch)
+			next(t, ch)
+			wantSync(t, ch)
+			if err := f.target.DeleteSubtreeOutOfBand(MustParsePath(at)); err != nil {
+				t.Fatal(err)
+			}
+			// Each subscription path reports the one delete of at.
+			wantChanges(t, next(t, ch), nil, []string{at})
+			wantChanges(t, next(t, ch), nil, []string{at})
+			if err := f.target.ChangeOutOfBand(update(descPath, `"back"`)); err != nil {
+				t.Fatal(err)
+			}
+			wantChanges(t, next(t, ch), map[string]any{config + "/description": "back"}, nil)
+		})
+	}
+}
+
 func TestContainerSubscriptionReportsLeaves(t *testing.T) {
 	const (
 		entry  = "/interfaces/interface[name=port1]"

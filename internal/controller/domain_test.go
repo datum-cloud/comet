@@ -267,10 +267,13 @@ func TestUnhealthy(t *testing.T) {
 		"Unhealthy":                   {condition(ready, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy, 3), true},
 		"Unhealthy, older generation": {condition(ready, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonUnhealthy, 2), false},
 		"session lost":                {condition(ready, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonNoSession, 3), false},
-		"Unknown":                     {condition(ready, metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonUnhealthy, 3), false},
-		"Degraded":                    {condition(cometv1alpha1.DeploymentConditionDegraded, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonFailedEpoch, 3), true},
-		"Degraded, older generation":  {condition(cometv1alpha1.DeploymentConditionDegraded, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonFailedEpoch, 1), false},
-		"Degraded False":              {condition(cometv1alpha1.DeploymentConditionDegraded, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonCommitted, 3), false},
+		// A health check that fails before the commit: the epoch's outcome
+		// comes from status.epochs, and the domain waits for it.
+		"health check failed":        {condition(ready, metav1.ConditionFalse, "HealthCheckFailed", 3), false},
+		"Unknown":                    {condition(ready, metav1.ConditionUnknown, cometv1alpha1.DeploymentReasonUnhealthy, 3), false},
+		"Degraded":                   {condition(cometv1alpha1.DeploymentConditionDegraded, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonFailedEpoch, 3), true},
+		"Degraded, older generation": {condition(cometv1alpha1.DeploymentConditionDegraded, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonFailedEpoch, 1), false},
+		"Degraded False":             {condition(cometv1alpha1.DeploymentConditionDegraded, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonCommitted, 3), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := member("element-1").deployment

@@ -86,9 +86,10 @@ func elementRolloutState(element *cometv1alpha1.NetworkElement) rolloutElementSt
 // releaseState is what other objects' reconcilers read from a release's status:
 // its phase, its recovery and where its failure domains stand.
 type releaseState struct {
-	phase    cometv1alpha1.ReleasePhase
-	verified bool
-	domains  string
+	phase      cometv1alpha1.ReleasePhase
+	verified   bool
+	domains    string
+	leftBehind int
 }
 
 func releaseProgress(release *cometv1alpha1.ReleaseAuthorization) releaseState {
@@ -97,7 +98,7 @@ func releaseProgress(release *cometv1alpha1.ReleaseAuthorization) releaseState {
 		fmt.Fprintf(&domains, "%s=%s/%s;", d.Name, d.Phase, d.FailedMember)
 	}
 
-	return releaseState{release.Status.Phase, release.Status.RecoveryVerified, domains.String()}
+	return releaseState{release.Status.Phase, release.Status.RecoveryVerified, domains.String(), len(release.Status.LeftBehind)}
 }
 
 func (r *releaseReconciler) outstandingReleases(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -197,8 +198,22 @@ func (r *releaseReconciler) start(ctx context.Context, release *cometv1alpha1.Re
 
 		return wait, nil
 	}
+	if repairs(release) {
+		deployments, err := r.deployments(ctx, release.Namespace)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if other := unrecorded(authorizations, deployments); other != nil {
+			progressing(release, metav1.ConditionFalse, cometv1alpha1.ReleaseReasonWaitingForRelease, "waiting for "+other.Name+" to record the members it left behind")
+
+			return wait, nil
+		}
+	}
 
 	epochs, err := r.checkRelease(ctx, release, authorizations)
+	if err == nil && repairs(release) {
+		err = r.checkRepair(ctx, release, authorizations)
+	}
 	if err == nil && !withdraws(release) {
 		err = r.checkDomains(ctx, release)
 	}
@@ -247,11 +262,16 @@ func supersededBy(release *cometv1alpha1.ReleaseAuthorization, others []cometv1a
 // Pending ones of one type go in sequence order, since each is outstanding for
 // the other. A Release also waits for every withdrawal. A withdrawal waits only
 // for one that is running: the elements a failed one never reached still
-// originate its prefixes.
+// originate its prefixes. A repair does not wait for one that failed, which it
+// repairs, nor for a pending Release that is no repair, which waits for the
+// failed one.
 func heldBackBy(release *cometv1alpha1.ReleaseAuthorization, others []cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.ReleaseAuthorization {
 	for i := range others {
 		other := &others[i]
 		if other.UID == release.UID || !other.Outstanding() {
+			continue
+		}
+		if repairs(release) && (other.Status.Phase == cometv1alpha1.ReleasePhaseFailed || !started(other) && !withdraws(other) && !repairs(other)) {
 			continue
 		}
 		first := !started(other) && other.Spec.Sequence < release.Spec.Sequence
@@ -408,7 +428,7 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 	case inProgress != nil:
 		return r.watchAgent(ctx, release, deployments[inProgress.Deployment], progress)
 	case waiting != nil:
-		if withdrawal := outstandingWithdrawal(authorizations); withdrawal != nil && !withdraws(release) {
+		if withdrawal := blockingWithdrawal(release, authorizations); withdrawal != nil && !withdraws(release) {
 			release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
 			progressing(release, metav1.ConditionTrue, cometv1alpha1.ReleaseReasonWaitingForRelease, progress+"; waiting for emergency withdrawal "+withdrawal.Name)
 
@@ -546,8 +566,17 @@ func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.Rel
 	if err == nil {
 		err = checkWithdrawnSince(release, target, authorizations)
 	}
+	promoting := release
+	if err == nil && repairs(release) {
+		var why string
+		if promoting, why, err = r.repairStep(ctx, release, target, objects, authorizations); err == nil && why != "" {
+			waitFor(cometv1alpha1.ReleaseReasonWaitingForDomain, why)
+
+			return reconcile.Result{}, nil
+		}
+	}
 	if err == nil {
-		result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, busy, waitFor)
+		result.RequeueAfter, err = r.promoteNext(ctx, promoting, target, objects, busy, waitFor)
 	}
 	var never *targetError
 	var missing *missingPolicyError
@@ -631,16 +660,21 @@ func (r *releaseReconciler) verifyRecovery(ctx context.Context, release *cometv1
 	if err != nil {
 		return err
 	}
-	// A Split domain waits for a person to repair it.
-	release.Status.RecoveryVerified = allRecovered(release, deployments) && !split(release)
+	elements, err := r.elements(ctx, release.Namespace)
+	if err != nil {
+		return err
+	}
+	// The members it left behind wait for repairs.
+	recordDegraded(release, deployments)
+	release.Status.RecoveryVerified = recoveredAll(release, deployments, elements)
+	if release.Status.RecoveryVerified && meta.IsStatusConditionTrue(release.Status.Conditions, cometv1alpha1.ReleaseConditionDomainSplit) {
+		meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
+			Type: cometv1alpha1.ReleaseConditionDomainSplit, Status: metav1.ConditionFalse, Reason: cometv1alpha1.ReleaseReasonRepaired,
+			Message: "repairs dealt with every member the split left behind", ObservedGeneration: release.Generation,
+		})
+	}
 
 	return nil
-}
-
-func allRecovered(release *cometv1alpha1.ReleaseAuthorization, deployments map[string]*cometv1alpha1.ConfigDeployment) bool {
-	return !slices.ContainsFunc(release.Spec.Deployments, func(target cometv1alpha1.ReleaseTarget) bool {
-		return !recovered(deployments[target.Deployment], release, &target)
-	})
 }
 
 // authorizations returns the namespace's releases, withdrawals and drift
@@ -779,13 +813,21 @@ func cancel(release *cometv1alpha1.ReleaseAuthorization, reason, message string)
 }
 
 // fail ends the release. Recovery is checked in the same write, since a target
-// that was refused before its promotion needs none.
+// that was refused before its promotion needs none. A repair that fails also
+// raises its RepairFailed condition.
 func fail(release *cometv1alpha1.ReleaseAuthorization, now time.Time, deployments map[string]*cometv1alpha1.ConfigDeployment, reason, message string) {
 	finished := metav1.NewTime(now)
 	release.Status.Phase = cometv1alpha1.ReleasePhaseFailed
 	release.Status.FinishedAt = &finished
-	release.Status.RecoveryVerified = allRecovered(release, deployments)
+	recordDegraded(release, deployments)
+	release.Status.RecoveryVerified = recoveredAll(release, deployments, nil)
 	progressing(release, metav1.ConditionFalse, reason, message+"; nothing more is promoted")
+	if repairs(release) {
+		meta.SetStatusCondition(&release.Status.Conditions, metav1.Condition{
+			Type: cometv1alpha1.ReleaseConditionRepairFailed, Status: metav1.ConditionTrue, Reason: cometv1alpha1.ReleaseReasonRepairFailed,
+			Message: message + "; the repair is not retried: cut a new one", ObservedGeneration: release.Generation,
+		})
+	}
 }
 
 func silent(release *cometv1alpha1.ReleaseAuthorization, d *cometv1alpha1.ConfigDeployment) {

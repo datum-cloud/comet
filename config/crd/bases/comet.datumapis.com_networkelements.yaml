@@ -101,6 +101,21 @@ spec:
                 - Decommissioning
                 - Retired
                 type: string
+              platformRef:
+                description: |-
+                  PlatformRef names the Platform the Fleet sync derived for the element,
+                  from the element's Fleet device type. Only the sync writes it. It is
+                  the last resort: spec.reach.platformRef and a NetworkElementBinding
+                  both win over it.
+                properties:
+                  name:
+                    description: Name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
               reach:
                 description: |-
                   Reach is how to reach the element. A value here wins over a
@@ -456,6 +471,7 @@ spec:
                           - Spec
                           - Binding
                           - Default
+                          - Inventory
                           type: string
                       required:
                       - field

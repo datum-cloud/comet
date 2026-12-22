@@ -25,6 +25,9 @@ type reachField struct {
 	bindingWins bool
 	isSet       func(*cometv1alpha1.ResolvedReach) bool
 	copy        func(dst, src *cometv1alpha1.ResolvedReach)
+	// inventory, when set, returns the value the Fleet sync derived for the
+	// field, or nil. It ranks below a binding.
+	inventory func(*cometv1alpha1.NetworkElementSpec) *cometv1alpha1.ResolvedReach
 }
 
 const gnmiPortField = "gnmi.port"
@@ -41,6 +44,13 @@ var reachFields = []reachField{
 		name:  "platformRef",
 		isSet: func(r *cometv1alpha1.ResolvedReach) bool { return r.PlatformRef != nil },
 		copy:  func(dst, src *cometv1alpha1.ResolvedReach) { dst.PlatformRef = src.PlatformRef.DeepCopy() },
+		inventory: func(s *cometv1alpha1.NetworkElementSpec) *cometv1alpha1.ResolvedReach {
+			if s.PlatformRef == nil {
+				return nil
+			}
+
+			return &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{PlatformRef: s.PlatformRef}}
+		},
 	},
 	gnmiField("gnmi.addresses", false,
 		func(g *cometv1alpha1.GNMIReach) bool { return len(g.Addresses) > 0 },
@@ -135,6 +145,9 @@ func resolveReach(element *cometv1alpha1.NetworkElement, bindings []cometv1alpha
 			f.copy(out, from)
 			out.Sources = append(out.Sources, cometv1alpha1.ResolvedFieldSource{Field: f.name, Source: cometv1alpha1.ResolvedSourceBinding, Binding: suppliers[0]})
 			out.Bindings = append(out.Bindings, suppliers[0])
+		case f.inventory != nil && f.inventory(&element.Spec) != nil:
+			f.copy(out, f.inventory(&element.Spec))
+			out.Sources = append(out.Sources, cometv1alpha1.ResolvedFieldSource{Field: f.name, Source: cometv1alpha1.ResolvedSourceInventory})
 		case f.name == gnmiPortField:
 			f.copy(out, &cometv1alpha1.ResolvedReach{ElementReach: cometv1alpha1.ElementReach{
 				GNMI: &cometv1alpha1.GNMIReach{Port: cometv1alpha1.DefaultGNMIPort},

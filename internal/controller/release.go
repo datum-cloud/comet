@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -45,6 +46,12 @@ type releaseReconciler struct {
 	// live reads from the API server, past the cache.
 	live  client.Reader
 	clock clock.PassiveClock
+
+	// events reports a release's progress, and may be nil in tests.
+	events events.EventRecorder
+	// stuckAfter is how long a promoted target may wait for the agent to
+	// accept its epoch before the release reports it as stuck.
+	stuckAfter time.Duration
 }
 
 func (r *releaseReconciler) setup(mgr ctrl.Manager) error {
@@ -150,11 +157,16 @@ func (r *releaseReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if err != nil {
 		return reconcile.Result{}, err
 	}
+	result.RequeueAfter = sooner(result.RequeueAfter, r.trackWait(ctx, release))
 	if equality.Semantic.DeepEqual(before.Status, release.Status) {
 		return result, nil
 	}
+	if err := patchStatus(ctx, r.client, before, release); err != nil {
+		return result, err
+	}
+	r.reportEvents(before, release)
 
-	return result, patchStatus(ctx, r.client, before, release)
+	return result, nil
 }
 
 // start starts a pending release if nothing holds it back, and cancels it if it
@@ -617,6 +629,7 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 		if err := r.promote(ctx, release, target, objects, settings); err != nil {
 			return 0, err
 		}
+		r.reportPromotion(release, target, d)
 		// The write triggers another run, which sets the heartbeat timer.
 		waitFor(cometv1alpha1.ReleaseReasonPromoting, d.Name+" is activating")
 	}

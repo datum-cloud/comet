@@ -164,6 +164,18 @@ const ReleaseConditionDomainSplit = "DomainSplit"
 // others and then fails. Its message names the targets.
 const ReleaseConditionOvertaken = "Overtaken"
 
+// ReleaseConditionTargetStuck is True while the target the release has
+// promoted has waited past the controller's --stuck-target-after for the agent
+// to accept its epoch, for a reason that can pass. Its reason is the agent's,
+// such as EpochSpent, JournalMissing or RecoveryConflict, or NotReported, and
+// its message names the deployment. It is removed once the target moves on.
+const ReleaseConditionTargetStuck = "TargetStuck"
+
+// ReleaseReasonNotReported is the reason of TargetStuck while the agent has
+// reported no Accepted condition for the deployment's current generation,
+// though it still writes heartbeats.
+const ReleaseReasonNotReported = "NotReported"
+
 // ReleaseConditionRepairFailed is True on a repair that failed. The repair
 // stopped at the target that failed, returns nothing and is not retried. It is
 // the condition to alert on.
@@ -490,10 +502,35 @@ type ReleaseAuthorizationStatus struct {
 	// +kubebuilder:validation:MaxItems=256
 	StartEpochs []StartEpoch `json:"startEpochs,omitempty"`
 
+	// TargetWait is the target whose epoch the agent has not accepted yet,
+	// for a reason that can pass, and since when the controller has seen it
+	// wait. It sets TargetStuck once the wait passes the controller's
+	// --stuck-target-after, and is removed once the target moves on.
+	// +optional
+	TargetWait *TargetWait `json:"targetWait,omitempty"`
+
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// TargetWait is a promoted target that waits for the agent to accept its
+// epoch.
+type TargetWait struct {
+	// Deployment is the ConfigDeployment's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Deployment string `json:"deployment"`
+
+	// Epoch is the activation epoch that waits.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=9007199254740991
+	Epoch int64 `json:"epoch"`
+
+	// Since is when the controller first saw the epoch wait. A change of the
+	// agent's reason keeps it.
+	Since metav1.Time `json:"since"`
 }
 
 // StartEpoch is a target deployment's activation epoch when its release

@@ -188,6 +188,9 @@ func checkSyncStatus(before, after *unstructured.Unstructured) error {
 // owns, with an empty list or map the same as an absent one.
 func withoutSyncStatus(o *unstructured.Unstructured) map[string]any {
 	status, _, _ := unstructured.NestedMap(o.Object, "status")
+	if status == nil {
+		status = map[string]any{}
+	}
 	delete(status, "inventorySyncedTime")
 	conditions, _, _ := unstructured.NestedSlice(status, "conditions")
 	conditions = slices.DeleteFunc(conditions, func(c any) bool {

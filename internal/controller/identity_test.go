@@ -167,7 +167,6 @@ func (c authoringClient) Create(ctx context.Context, obj client.Object, opts ...
 	return c.Client.Create(ctx, obj, opts...)
 }
 
-// setWriter labels obj as writer's, unless it has a writer.
 // setOwner labels obj as writer's, and removes the reach that the Fleet sync
 // may not set.
 func setOwner(obj *unstructured.Unstructured, writer string) {
@@ -177,6 +176,7 @@ func setOwner(obj *unstructured.Unstructured, writer string) {
 	}
 }
 
+// setWriter labels obj as writer's, unless it has a writer.
 func setWriter(obj client.Object, writer string) {
 	labels := maps.Clone(obj.GetLabels())
 	if labels == nil {

@@ -346,3 +346,41 @@ func TestConfigFlags(t *testing.T) {
 		t.Errorf("the stuck target threshold defaults to %s, want 10m", config.StuckTargetAfter)
 	}
 }
+
+func TestCheckSyncStatus(t *testing.T) {
+	element := func(status map[string]any) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{}}
+		if status != nil {
+			o.Object["status"] = status
+		}
+
+		return o
+	}
+	synced := map[string]any{
+		"inventorySyncedTime": "2026-01-01T00:00:00Z",
+		"conditions":          []any{map[string]any{"type": "InventorySynced", "status": "True"}},
+	}
+	ready := map[string]any{"type": "Ready", "status": "True"}
+	for name, tc := range map[string]struct {
+		before, after map[string]any
+		refused       bool
+	}{
+		"the sync's fields on an element with no status": {nil, synced, false},
+		"the sync's fields changed": {
+			synced, map[string]any{"inventorySyncedTime": "2026-01-02T00:00:00Z", "conditions": []any{map[string]any{"type": "InventorySynced", "status": "False"}}}, false,
+		},
+		"nothing changed":           {nil, nil, false},
+		"the sync's fields removed": {synced, nil, false},
+		"another condition added": {
+			synced, map[string]any{"inventorySyncedTime": "2026-01-01T00:00:00Z", "conditions": []any{synced["conditions"].([]any)[0], ready}}, true,
+		},
+		"another status field set": {nil, map[string]any{"observedGeneration": int64(2)}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := checkSyncStatus(element(tc.before), element(tc.after))
+			if (err != nil) != tc.refused {
+				t.Errorf("error = %v, want refused = %t", err, tc.refused)
+			}
+		})
+	}
+}

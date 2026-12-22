@@ -1046,10 +1046,23 @@ Without the group, RBAC refuses the second command. With the group but another u
   | `comet_network_elements` | `source`, `ready` | Elements by their `Enrollment`'s source, `None` without one, and `Ready` |
   | `comet_config_deployments_with_condition` | `condition` | Deployments with `Degraded`, `Drifted` or `RecoveryConflict` `True` |
   | `comet_release_stuck_targets` | `reason` | Releases with `TargetStuck`, by the agent's reason; an unknown one counts as `Other` |
-- Agent: activations by stage and outcome, apply and stabilization durations, gNMI session state per element, subscription resyncs.
+- Agent: activations by stage and outcome, apply and stabilization durations, gNMI session state per element, subscription resyncs, and the heartbeat. As with the controller, only the leader exports them. Every label value of a counter is reported from the start, at 0, and an element's or a deployment's series go once the agent stops serving it.
+
+  | Metric | Type | Labels | Measures |
+  |---|---|---|---|
+  | `comet_agent_activations_total` | counter | `stage`, `outcome` | Journal writes that move an epoch on: `accept` (`Accepted`, `Refused`), `apply` (`Applied`, `ApplyFailed`), `commit` (`Committed`, `HealthCheckFailed`), `recover` (`Recovered`, `Degraded`) |
+  | `comet_agent_apply_duration_seconds` | histogram | | From an epoch's Set to its answer or failure |
+  | `comet_agent_stabilization_duration_seconds` | histogram | | From the answer to the commit or the failed health check, the confirmation included |
+  | `comet_agent_gnmi_session_state` | gauge | `namespace`, `element`, `state` | 1 for the state of the session to the element (`Connecting`, `Verified`, `Refused`, `Failed`, `Lost`), 0 for the others |
+  | `comet_agent_subscription_resyncs_total` | counter | `subscription` | Subscriptions opened again after one ended on a live session: `config` (staging), `stabilization`, `committed` |
+  | `comet_agent_heartbeat_timestamp_seconds` | gauge | `namespace`, `deployment` | The `status.heartbeatTime` last written, in Unix seconds |
+
+  **Heartbeat.** The agent writes `status.heartbeatTime` and `status.agentVersion` on each deployment it serves, with every status change and at least every 30 seconds, the interval Galactic's fabric agent uses. No event reports that an agent is still alive, so a timer on the agent's clock queues each deployment 30 seconds after its last heartbeat: the one exception to watching for changes. A standby runs neither the timer nor the reconcilers that write status, so it writes no heartbeat.
 - Fleet sync and Galactic module: time since last successful sync, objects written, mapping failures.
 
 **Events.** The rollout manager emits `events.k8s.io` events about each `ReleaseAuthorization`, and each note starts with the authorization's type, name and sequence: `ReleaseStarted`, `Promoted` (one per promotion, a return included, related to the deployment), `DomainStarted`, `DomainReturning` (a member failed and the domain returns), `DomainRolledBack`, `DomainSplit`, `DomainStopped` (a repair stopped at the member it names), `TargetStuck`, `ReleaseCompleted`, `ReleaseFailed`, `ReleaseCancelled` and `RecoveryVerified`, whose note also says when repairs have dealt with a split domain. They come from the change between the status read and the status written, and only a write that succeeds emits them, so a second reconcile, or a new leader, emits none again.
+
+The agent emits an event about the deployment for each journal write that moves an epoch on, and each note starts with the authorization and the epoch: `EpochAccepted`, `PromotionRefused` (with the refusal's reason), `EpochApplied`, `ApplyFailed`, `EpochCommitted`, `HealthCheckFailed`, `EpochRecovered` and `EpochDegraded`, as well as `RecoveryWaiting`. They come from the change between the journal read and the journal written, by the same rule.
 
 **Alerts.** Any deployment `Degraded`, `RecoveryConflict` or `Drifted`. An element unreachable for 10 minutes. An agent heartbeat older than `heartbeatTimeoutSeconds`. A release `Failed` without `recoveryVerified`. A release target stuck past `--stuck-target-after`. `InventorySynced` stale past its threshold.
 

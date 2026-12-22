@@ -90,9 +90,25 @@ func (a *applier) recover(ctx context.Context, key types.NamespacedName, w *appl
 		if done {
 			return
 		}
-		if !again && !a.sleep(ctx, backoff.Step()) {
+		if !again && !a.backOff(ctx, key, backoff.Step()) {
 			return
 		}
+	}
+}
+
+// backOff waits for d on the agent's clock before a recovery worker's next
+// attempt, and reports false if ctx ended.
+func (a *applier) backOff(ctx context.Context, key types.NamespacedName, d time.Duration) bool {
+	timer := a.config.clock.NewTimer(d)
+	defer timer.Stop()
+	if a.config.backingOff != nil {
+		a.config.backingOff(key)
+	}
+	select {
+	case <-timer.C():
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -574,6 +590,7 @@ func (r *activationReconciler) settlePending(ctx context.Context, key types.Name
 		if err != nil {
 			return nil, fmt.Errorf("record epochs %v as ApplyFailed: %w", epochs, err)
 		}
+		r.reporter.written(key, journal, next, "")
 		log.FromContext(ctx).Info("accepted epochs were never applied", "epochs", epochs)
 		journal = next
 	}

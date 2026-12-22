@@ -102,6 +102,9 @@ type applyConfig struct {
 	// the epoch. It returns false to stop the worker. Tests hold recovery
 	// there to see the stage an epoch failed at.
 	recovering func(context.Context, types.NamespacedName, int64) bool
+	// backingOff runs once a recovery worker has armed the timer it waits on
+	// before its next attempt. Tests step the fake clock after it.
+	backingOff func(types.NamespacedName)
 	// recovered runs once a recovery worker has written its outcome.
 	recovered func(types.NamespacedName, int64)
 }
@@ -120,6 +123,10 @@ type applier struct {
 	check func(context.Context, managedElement, []string) (outcome, error)
 	// events records why a recovery waits. It may be nil.
 	events events.EventRecorder
+	// reporter, metrics and heartbeats may be nil.
+	reporter   *epochReporter
+	metrics    *agentMetrics
+	heartbeats *heartbeats
 
 	started chan struct{}
 	mu      sync.Mutex
@@ -323,8 +330,7 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	if why != "" {
 		if ctx.Err() == nil {
 			a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
-				return applyFailed(j, epoch, fmt.Sprintf("%s, so the agent sent nothing to the element: the element does not hold epoch %d, and the agent never sends it",
-					why, epoch), now)
+				return applyFailed(j, epoch, notSent(why, epoch), now)
 			})
 		}
 
@@ -348,12 +354,15 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	// Drift must be judged by the time the element would roll back, with or
 	// without commit-confirmed.
 	judgeBy := a.config.clock.Now().Add(rollbackDuration(settings))
+	sent := a.config.clock.Now()
 	failure := a.set(ctx, session, applyRequest(act.Rendered, commit), seconds(settings.ApplyTimeoutSeconds))
 	if ctx.Err() != nil {
 		// The agent stops. The next one finds the epoch Accepted and records it
 		// as ApplyFailed, since the element may hold it.
 		return
 	}
+	answered := a.config.clock.Now()
+	a.metrics.applied(answered.Sub(sent))
 	if failure != "" {
 		a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
 			return applyFailed(j, epoch, fmt.Sprintf("the Set of epoch %d to element %s %s, so the element may or may not hold it: the agent never sends it again, and recovery compares the element with the revision",
@@ -388,15 +397,18 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 	}
 	if why != "" {
 		log.FromContext(ctx).Info("an applied epoch is unhealthy", "reason", why)
-		a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
+		if a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
 			return unhealthyJournal(j, epoch, why, peers, now)
-		})
+		}) {
+			a.metrics.stabilized(a.config.clock.Since(answered))
+		}
 
 		return
 	}
 	if a.record(ctx, act, func(j *cometv1alpha1.ActivationJournal, now metav1.Time) (*cometv1alpha1.ActivationJournal, error) {
 		return committedJournal(j, epoch, peers, now)
 	}) {
+		a.metrics.stabilized(a.config.clock.Since(answered))
 		log.FromContext(ctx).Info("committed an epoch")
 	}
 }
@@ -413,6 +425,11 @@ func capPeers(peers []cometv1alpha1.EstablishedPeer, element string, epoch int64
 
 	return peers[:maxEstablishedPeers], fmt.Sprintf("element %s has %d established BGP peers, more than the %d the journal records, so the agent cannot commit epoch %d",
 		element, len(peers), maxEstablishedPeers, epoch)
+}
+
+// notSent is the detail of an epoch that ends before its Set, for why.
+func notSent(why string, epoch int64) string {
+	return fmt.Sprintf("%s, so the agent sent nothing to the element: the element does not hold epoch %d, and the agent never sends it", why, epoch)
 }
 
 // tooManyPeers says why an epoch is not sent when the element has more
@@ -717,8 +734,13 @@ func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *ap
 		gap = true
 		// A subscription can end just before its session does: the session's
 		// end cuts the backoff short, and the agent waits for the next one.
-		if session.Err() == nil && !a.sleepOn(ctx, session, backoff.Step()) {
-			return nil, ""
+		if session.Err() == nil {
+			if !a.sleepOn(ctx, session, backoff.Step()) {
+				return nil, ""
+			}
+			if session.Err() == nil {
+				a.metrics.resync(subscriptionStabilization)
+			}
 		}
 	}
 
@@ -1059,6 +1081,8 @@ func (a *applier) write(ctx context.Context, key types.NamespacedName, uid strin
 		}
 		switch {
 		case err == nil:
+			a.reporter.written(key, &j, next, "")
+
 			return true
 		case errors.Is(err, errStage) || apierrors.IsNotFound(err):
 			log.FromContext(ctx).Info("the journal moved on without this agent", "error", err)
@@ -1098,10 +1122,13 @@ func (a *applier) reportRecovery(ctx context.Context, key types.NamespacedName, 
 		if equality.Semantic.DeepEqual(before.Status, d.Status) {
 			return
 		}
+		a.heartbeats.stamp(&before.Status, &d.Status)
 		err := a.client.Status().Patch(ctx, &d, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if !apierrors.IsConflict(err) {
 			if err != nil {
 				log.FromContext(ctx).Error(err, "report RequiresAgentRecovery")
+			} else {
+				a.heartbeats.reported(key, &d.Status)
 			}
 
 			return

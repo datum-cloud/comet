@@ -32,6 +32,8 @@ type configWatches struct {
 	clock clock.Clock
 	// enqueue queues an element for staging after a delay.
 	enqueue func(key types.NamespacedName, after time.Duration)
+	// metrics may be nil.
+	metrics *agentMetrics
 
 	mu      sync.Mutex
 	watches map[types.NamespacedName]*configWatch
@@ -162,6 +164,9 @@ func (w *configWatch) run(ctx context.Context, owned, never []*gpb.Path) {
 		case <-c.clock.After(backoff.Step()):
 		case <-w.session.Done():
 		case <-ctx.Done():
+		}
+		if ctx.Err() == nil && w.session.Err() == nil {
+			c.metrics.resync(subscriptionConfig)
 		}
 	}
 }

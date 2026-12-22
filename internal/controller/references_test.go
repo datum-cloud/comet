@@ -38,6 +38,10 @@ func referenceCases() []referenceCase {
 	policy := func(t term) *cometv1alpha1.PolicyDefinition {
 		return &cometv1alpha1.PolicyDefinition{Spec: cometv1alpha1.PolicyDefinitionSpec{Terms: []term{t}}}
 	}
+	// A set of the type its reference needs, so the case does not also
+	// contradict.
+	standardSet := &cometv1alpha1.CommunitySet{Spec: cometv1alpha1.CommunitySetSpec{Type: cometv1alpha1.CommunitySetTypeStandard}}
+	largeSet := &cometv1alpha1.CommunitySet{Spec: cometv1alpha1.CommunitySetSpec{Type: cometv1alpha1.CommunitySetTypeLarge}}
 
 	return []referenceCase{
 		{"spec.peerGroupRef", &cometv1alpha1.BGPNeighbor{Spec: cometv1alpha1.BGPNeighborSpec{PeerGroupRef: ref}}, &cometv1alpha1.BGPPeerGroup{}},
@@ -50,10 +54,10 @@ func referenceCases() []referenceCase {
 		{"spec.addressFamilies[0].exportPolicyRef", &cometv1alpha1.BGPPeerGroup{Spec: cometv1alpha1.BGPPeerGroupSpec{AddressFamilies: families{{ExportPolicyRef: ref}}}}, &cometv1alpha1.PolicyDefinition{}},
 		{"spec.policyRef", &cometv1alpha1.BGPNetwork{Spec: cometv1alpha1.BGPNetworkSpec{PolicyRef: ref}}, &cometv1alpha1.PolicyDefinition{}},
 		{"spec.terms[0].match.prefixSetRef", policy(term{Match: cometv1alpha1.PolicyMatch{PrefixSetRef: ref}}), &cometv1alpha1.PrefixSet{}},
-		{"spec.terms[0].match.communitySetRef", policy(term{Match: cometv1alpha1.PolicyMatch{CommunitySetRef: ref}}), &cometv1alpha1.CommunitySet{}},
-		{"spec.terms[0].match.largeCommunitySetRef", policy(term{Match: cometv1alpha1.PolicyMatch{LargeCommunitySetRef: ref}}), &cometv1alpha1.CommunitySet{}},
-		{"spec.terms[0].set.deleteCommunitySetRef", policy(term{Set: &cometv1alpha1.PolicySetActions{DeleteCommunitySetRef: ref}}), &cometv1alpha1.CommunitySet{}},
-		{"spec.terms[0].set.deleteLargeCommunitySetRef", policy(term{Set: &cometv1alpha1.PolicySetActions{DeleteLargeCommunitySetRef: ref}}), &cometv1alpha1.CommunitySet{}},
+		{"spec.terms[0].match.communitySetRef", policy(term{Match: cometv1alpha1.PolicyMatch{CommunitySetRef: ref}}), standardSet},
+		{"spec.terms[0].match.largeCommunitySetRef", policy(term{Match: cometv1alpha1.PolicyMatch{LargeCommunitySetRef: ref}}), largeSet},
+		{"spec.terms[0].set.deleteCommunitySetRef", policy(term{Set: &cometv1alpha1.PolicySetActions{DeleteCommunitySetRef: ref}}), standardSet},
+		{"spec.terms[0].set.deleteLargeCommunitySetRef", policy(term{Set: &cometv1alpha1.PolicySetActions{DeleteLargeCommunitySetRef: ref}}), largeSet},
 		{"spec.sviInterfaceRef", &cometv1alpha1.VLAN{Spec: cometv1alpha1.VLANSpec{SVIInterfaceRef: ref}}, &cometv1alpha1.Interface{}},
 		{"spec.aggregate.members[0]", &cometv1alpha1.Interface{Spec: cometv1alpha1.InterfaceSpec{Name: "bond0", Aggregate: &cometv1alpha1.InterfaceAggregate{Members: []cometv1alpha1.InterfaceName{*port}}}}, &cometv1alpha1.Interface{}},
 		{"spec.subinterface.parent", &cometv1alpha1.Interface{Spec: cometv1alpha1.InterfaceSpec{Name: "eth0.10", Subinterface: &cometv1alpha1.InterfaceSubinterface{Parent: *port}}}, &cometv1alpha1.Interface{}},

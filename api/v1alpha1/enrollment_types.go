@@ -41,6 +41,10 @@ const (
 	// manager does not start the domain until they agree.
 	EnrollmentReasonPolicyConflict = "PolicyConflict"
 
+	// EnrollmentReasonReady means nothing the controller checks keeps the
+	// element out of a rollout.
+	EnrollmentReasonReady = "Ready"
+
 	// EnrollmentReasonElementNotFound means no NetworkElement has the
 	// enrollment's name.
 	EnrollmentReasonElementNotFound = "ElementNotFound"

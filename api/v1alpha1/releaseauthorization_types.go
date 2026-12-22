@@ -87,14 +87,61 @@ const (
 	ReleaseReasonStartDeadlinePassed = "StartDeadlinePassed"
 
 	// ReleaseReasonSuperseded means an authorization with the same or a higher
-	// sequence started before this Release did, or promoted one of its targets.
+	// sequence started before this Release did, or promoted one of its targets,
+	// or that an emergency withdrawal took over a member of a failure domain
+	// that has not started.
 	ReleaseReasonSuperseded = "Superseded"
 
 	ReleaseReasonPromoting    = "Promoting"
 	ReleaseReasonAgentSilent  = "AgentSilent"
 	ReleaseReasonCompleted    = "Completed"
 	ReleaseReasonTargetFailed = "TargetFailed"
+
+	// ReleaseReasonWaitingForDomain means the next failure domain cannot start
+	// yet: a member is not Ready, not healthy or not staged, or the domain's
+	// enrollments name different rollout policies.
+	ReleaseReasonWaitingForDomain = "WaitingForDomain"
+
+	// ReleaseReasonDomainRolledBack means a member of a failure domain failed,
+	// and every member that had committed returned to its previous revision.
+	ReleaseReasonDomainRolledBack = "DomainRolledBack"
+
+	// ReleaseReasonDomainSplit means a failure domain could not be returned
+	// whole, and its members may run different revisions.
+	ReleaseReasonDomainSplit = "DomainSplit"
 )
+
+// Progressing condition reasons for a failure domain that can never start
+// under the release. They cancel a release that has not started, and fail one
+// that has.
+const (
+	// ReleaseReasonMembershipChanged means a domain's members differ from the
+	// ones the controller recorded when it first saw the release. Cut a new
+	// release for the current members.
+	ReleaseReasonMembershipChanged = "MembershipChanged"
+
+	// ReleaseReasonMemberNotTargeted means a member of a domain is not a
+	// target of the release. Every member changes with the domain or none
+	// does, so a release names every member, with its committed revision if
+	// it does not change.
+	ReleaseReasonMemberNotTargeted = "MemberNotTargeted"
+
+	// ReleaseReasonDomainTooLarge means a domain has more than 32 members,
+	// or the release's domains more than 1024 in all.
+	ReleaseReasonDomainTooLarge = "DomainTooLarge"
+)
+
+// ReleaseConditionDomainSplit is True once a failure domain of the release is
+// Split. Its message names the domain. It is the condition to alert on: a
+// person decides how to repair the domain.
+const ReleaseConditionDomainSplit = "DomainSplit"
+
+// ReleaseConditionOvertaken is True on an EmergencyWithdrawal once a Release
+// has promoted one of its targets at an epoch above the one the withdrawal
+// recorded when it started, so that the withdrawal no longer only withdraws
+// prefixes there. The withdrawal leaves those targets untouched, goes on with the
+// others and then fails. Its message names the targets.
+const ReleaseConditionOvertaken = "Overtaken"
 
 // Progressing condition reasons for a target that cannot be promoted. It
 // cancels a release that has not started, and fails one that has.
@@ -353,7 +400,9 @@ type ReleaseAuthorizationStatus struct {
 
 	// StartEpochs records each target deployment's activation epoch when
 	// the release started. A Release that restores prefixes does not lift
-	// one that a deployment revoked at a later epoch. It is written with
+	// one that a deployment revoked at a later epoch, and an
+	// EmergencyWithdrawal leaves a target that a Release promoted at a later
+	// epoch to a new withdrawal. It is written with
 	// the Started phase and never changes.
 	// +optional
 	// +listType=map
@@ -388,8 +437,27 @@ type DomainStatus struct {
 	Name string `json:"name"`
 
 	// Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
-	// is Complete only when every member has committed the new revision.
+	// is Complete only when every member has committed the new revision, or,
+	// in a domain of one, was left to an emergency withdrawal.
 	Phase DomainPhase `json:"phase"`
+
+	// Members are the domain's Active NetworkElements, enrolled or not, as
+	// the controller first saw them. A domain whose members have
+	// changed since does not start.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=253
+	Members []string `json:"members,omitempty"`
+
+	// FailedMember is the member whose failure, or loss of health after it
+	// committed, stopped the domain, or the target in no domain whose failure
+	// did. Once it is set, the domain promotes nothing new and returns the
+	// members that committed; a domain of one that another target stopped
+	// keeps what its member committed.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	FailedMember string `json:"failedMember,omitempty"`
 }
 
 // Outstanding reports whether the authorization still blocks another

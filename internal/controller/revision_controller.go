@@ -187,6 +187,9 @@ func (r *revisionReconciler) build(ctx context.Context, element *cometv1alpha1.N
 	if dangling := danglingReferences(items); len(dangling) > 0 {
 		return nil, &unresolvedError{cometv1alpha1.ReasonReferenceNotFound, joinCapped(dangling)}
 	}
+	if contradicting := contradictions(items); len(contradicting) > 0 {
+		return nil, &unresolvedError{cometv1alpha1.ReasonIntentContradiction, joinCapped(contradicting)}
+	}
 
 	rev, err := buildRevision(element, platform, items)
 	if err != nil {

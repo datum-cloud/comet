@@ -295,6 +295,11 @@ func heldRevision(d *cometv1alpha1.ConfigDeployment, authorizations []cometv1alp
 		if !running(release) {
 			continue
 		}
+		// A failure domain that returns holds its members' previous
+		// revisions. No withdrawal promotes them meanwhile.
+		if back := returnRevision(d, release); back != "" {
+			return back
+		}
 		for j := range release.Spec.Deployments {
 			target := &release.Spec.Deployments[j]
 			if target.Deployment != d.Name || target.DeploymentUID != string(d.UID) {

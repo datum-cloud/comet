@@ -225,7 +225,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: ${{ env.GORELEASER_VERSION }}
-          args: release --snapshot --clean --skip=sign,docker-sign
+          args: release --snapshot --clean --skip=sign
 
       - name: List release artifacts
         run: |

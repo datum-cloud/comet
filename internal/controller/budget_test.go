@@ -216,24 +216,26 @@ func TestStop(t *testing.T) {
 
 	split := release.DeepCopy()
 	r.splitDomain(split, &split.Status.Domains[2], nil, "the return of element-5 to its previous revision did not commit")
-	wantProgress(t, split, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainSplit, "failure domain rack-3 at site site-b is split")
+	wantProgress(t, split, cometv1alpha1.ReleaseReasonDomainSplit, "failure domain rack-3 at site site-b is split")
 	if split.Status.RecoveryVerified {
 		t.Error("a split release has its recovery verified")
 	}
 
 	release.Status.Domains[2].Phase = cometv1alpha1.DomainPhaseRolledBack
 	r.stop(release, nil, "element-5", cometv1alpha1.ReleaseReasonTargetFailed, "epoch 3 of deployment element-5 failed")
-	wantProgress(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonTargetFailed, "epoch 2 of deployment element-1 failed")
+	wantProgress(t, release, cometv1alpha1.ReleaseReasonTargetFailed, "epoch 2 of deployment element-1 failed")
 	if meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) != nil {
 		t.Error("a failed release keeps its Failing condition")
 	}
 }
 
-func wantProgress(t *testing.T, release *cometv1alpha1.ReleaseAuthorization, phase cometv1alpha1.ReleasePhase, reason, message string) {
+// wantProgress fails unless the release failed with the reason and a message
+// that holds message.
+func wantProgress(t *testing.T, release *cometv1alpha1.ReleaseAuthorization, reason, message string) {
 	t.Helper()
 	c := meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionProgressing)
-	if release.Status.Phase != phase || c == nil || c.Reason != reason || !strings.Contains(c.Message, message) || c.Status == metav1.ConditionTrue {
-		t.Errorf("phase = %s, progressing = %+v, want %s %s saying %q", release.Status.Phase, c, phase, reason, message)
+	if release.Status.Phase != cometv1alpha1.ReleasePhaseFailed || c == nil || c.Reason != reason || !strings.Contains(c.Message, message) || c.Status == metav1.ConditionTrue {
+		t.Errorf("phase = %s, progressing = %+v, want Failed %s saying %q", release.Status.Phase, c, reason, message)
 	}
 }
 
@@ -277,7 +279,7 @@ func TestStopRepair(t *testing.T) {
 	}
 	want := func(t *testing.T, release *cometv1alpha1.ReleaseAuthorization, reason, failed string) {
 		t.Helper()
-		wantProgress(t, release, cometv1alpha1.ReleasePhaseFailed, reason, "")
+		wantProgress(t, release, reason, "")
 		got := release.Status.Domains
 		if got[0].Phase != cometv1alpha1.DomainPhaseStopped || got[0].FailedMember != failed {
 			t.Errorf("rack-1 = %s/%q, want Stopped/%q", got[0].Phase, got[0].FailedMember, failed)
@@ -347,7 +349,7 @@ func TestOwnFailureReplacesCause(t *testing.T) {
 	if got := release.Status.Domains[1]; got.Phase != cometv1alpha1.DomainPhaseRolledBack || got.FailedMember != "element-3" {
 		t.Errorf("rack-2 = %s/%q, want RolledBack/element-3", got.Phase, got.FailedMember)
 	}
-	wantProgress(t, release, cometv1alpha1.ReleasePhaseFailed, cometv1alpha1.ReleaseReasonDomainRolledBack, first)
+	wantProgress(t, release, cometv1alpha1.ReleaseReasonDomainRolledBack, first)
 	if got := entryOf(release, "element-3"); got == nil || got.Cause != cometv1alpha1.LeftBehindDegraded {
 		t.Errorf("element-3 left behind = %+v, want Degraded", got)
 	}

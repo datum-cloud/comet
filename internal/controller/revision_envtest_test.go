@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -149,6 +150,7 @@ func TestRevisions(t *testing.T) {
 		"unchanged intent":                testUnchangedIntent,
 		"leaf changed and restored":       testLeafRestored,
 		"dangling peer group":             testDanglingPeerGroup,
+		"inherited hold time":             testInheritedHoldTime,
 		"unresolved intent keeps the ref": testUnresolvedKeepsRef,
 		"platform not declared":           testNotDeclared,
 		"no serial":                       testNoSerial,
@@ -257,16 +259,40 @@ func testDanglingPeerGroup(t *testing.T, f *fixture) {
 		t.Error("a dangling reference made the element not ready")
 	}
 
-	f.peerGroup(t)
+	f.peerGroup(t, nil)
 	f.waitIntent(t, cometv1alpha1.ReasonResolved)
 	f.waitRevision(t, holds(`"kind":"BGPPeerGroup"`))
 }
 
-func (f *fixture) peerGroup(t *testing.T) {
+// testInheritedHoldTime checks that a keepalive that is not less than the
+// hold time the neighbor inherits gives no revision, and that correcting it
+// does.
+func testInheritedHoldTime(t *testing.T, f *fixture) {
+	n := f.neighbor(t, func(n *cometv1alpha1.BGPNeighbor) {
+		inGroup(n)
+		n.Spec.KeepaliveTime = &metav1.Duration{Duration: 90 * time.Second}
+	})
+	f.peerGroup(t, func(g *cometv1alpha1.BGPPeerGroup) {
+		g.Spec.HoldTime = &metav1.Duration{Duration: 60 * time.Second}
+	})
+	f.ready(t, unchanged)
+	e := f.waitIntent(t, cometv1alpha1.ReasonIntentContradiction,
+		"BGPNeighbor/element-1-peer spec.keepaliveTime", "spec.holdTime 1m0s from BGPPeerGroup/spines")
+	f.wantNoRevision(t, e)
+
+	f.patch(t, n, func() { n.Spec.KeepaliveTime = &metav1.Duration{Duration: 20 * time.Second} })
+	f.waitIntent(t, cometv1alpha1.ReasonResolved)
+	f.waitRevision(t, holds(`"keepaliveTime":"20s"`))
+}
+
+func (f *fixture) peerGroup(t *testing.T, mutate func(*cometv1alpha1.BGPPeerGroup)) {
 	t.Helper()
 	group := &cometv1alpha1.BGPPeerGroup{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "spines"},
 		Spec:       cometv1alpha1.BGPPeerGroupSpec{NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "element-1"}},
+	}
+	if mutate != nil {
+		mutate(group)
 	}
 	if err := f.Create(t.Context(), group); err != nil {
 		t.Fatal(err)

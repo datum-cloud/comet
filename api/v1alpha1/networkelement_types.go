@@ -170,6 +170,12 @@ const (
 	// element does not have.
 	ReasonReferenceNotFound = "ReferenceNotFound"
 
+	// ReasonIntentContradiction means intent objects that are each valid
+	// contradict each other: a keepalive that is not less than the hold time
+	// a neighbor inherits, two interfaces with one name, two VLANs with one
+	// ID, or a community set of the wrong type.
+	ReasonIntentContradiction = "IntentContradiction"
+
 	// ReasonRevisionTooLarge means the element's intent does not fit in one
 	// ConfigRevision.
 	ReasonRevisionTooLarge = "RevisionTooLarge"

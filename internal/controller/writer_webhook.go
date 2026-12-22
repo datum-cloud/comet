@@ -152,11 +152,42 @@ func (v *writerValidator) checkStatus(kind string, writers kindWriters, username
 		if kind == "NetworkElement" && v.checkIdentity(fleetSync, username) == nil {
 			return checkSyncStatus(before, after)
 		}
+		if kind == "ConfigDeployment" {
+			return checkDeploymentStatus(v.checkIdentity(cometController, username) == nil, before, after)
+		}
 
 		return nil
 	}
 
 	return fmt.Errorf("%s may not write this status; its writers are: %s", username, strings.Join(allowed, ", "))
+}
+
+// checkDeploymentStatus splits a ConfigDeployment's status between its two
+// writers: the controller may change only status.driftRestore, its record of
+// the drift restores it promoted, and the agent everything else.
+func checkDeploymentStatus(controller bool, before, after *unstructured.Unstructured) error {
+	record := func(o *unstructured.Unstructured) any {
+		value, _, _ := unstructured.NestedFieldNoCopy(o.Object, "status", "driftRestore")
+
+		return value
+	}
+	rest := func(o *unstructured.Unstructured) map[string]any {
+		status, _, _ := unstructured.NestedMap(o.Object, "status")
+		if status == nil {
+			status = map[string]any{}
+		}
+		delete(status, "driftRestore")
+
+		return status
+	}
+	switch {
+	case controller && !reflect.DeepEqual(rest(before), rest(after)):
+		return errors.New("the comet-controller writer may change only status.driftRestore")
+	case !controller && !reflect.DeepEqual(record(before), record(after)):
+		return errors.New("only the comet-controller writer may change status.driftRestore")
+	}
+
+	return nil
 }
 
 // checkSyncSpec refuses a NetworkElement written by the Fleet sync that sets

@@ -55,10 +55,12 @@ type releaseReconciler struct {
 	stuckAfter time.Duration
 
 	// restoring holds the drift restores seen in flight, by deployment UID,
-	// and restoreRefusals the last refusal reported for each. Both serve
-	// events only, and the one worker alone reads and writes them.
+	// restoreRefusals the last refusal reported for each, and restoreDelays
+	// the epoch of the last restore after which a wait was reported. All
+	// serve events only, and the one worker alone reads and writes them.
 	restoring       map[types.UID]restoreSeen
 	restoreRefusals map[types.UID]string
+	restoreDelays   map[types.UID]int64
 }
 
 func (r *releaseReconciler) setup(mgr ctrl.Manager) error {

@@ -500,7 +500,9 @@ spec:
                 has(self.recovery.revokedPrefixes) && oldSelf.recovery.revokedPrefixes.all(p,
                 p in self.recovery.revokedPrefixes))
           status:
-            description: ConfigDeploymentStatus is what the agent observed.
+            description: |-
+              ConfigDeploymentStatus is what the agent observed, and in driftRestore what
+              the controller recorded.
             properties:
               agentVersion:
                 description: AgentVersion is the reporting agent's build.
@@ -630,6 +632,38 @@ spec:
                     x-kubernetes-list-type: set
                 required:
                 - detectedAt
+                type: object
+              driftRestore:
+                description: |-
+                  DriftRestore is comet-controller's record of the drift restores it
+                  promoted at the deployment in a row. It is the one status field that
+                  the controller writes, and the agent leaves it as it is.
+                properties:
+                  count:
+                    description: |-
+                      Count is the number of restores promoted in a row. It returns to 0
+                      when a release commits at the deployment, or when the deployment has
+                      stayed free of drift for the reset window.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  epoch:
+                    description: |-
+                      Epoch is the activation epoch of the last restore counted, so that no
+                      restore is counted twice.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  lastPromotedAt:
+                    description: |-
+                      LastPromotedAt is when the controller recorded that restore, on its own
+                      clock. The wait before the next restore counts from it.
+                    format: date-time
+                    type: string
+                required:
+                - count
+                - epoch
+                - lastPromotedAt
                 type: object
               effectiveSource:
                 description: |-

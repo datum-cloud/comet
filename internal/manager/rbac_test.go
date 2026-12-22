@@ -173,7 +173,7 @@ func TestParseRolesRefusesNoRules(t *testing.T) {
 	}
 }
 
-// `task generate` reads RBAC markers under two packages. One anywhere else
+// `task generate` reads RBAC markers under three packages. One anywhere else
 // would be dropped without a word.
 func TestRBACMarkerPlacement(t *testing.T) {
 	marker := "+kubebuilder:" + "rbac:"
@@ -200,7 +200,7 @@ func TestRBACMarkerPlacement(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, dir := range []string{"internal/controller", "internal/agent"} {
+		for _, dir := range []string{"internal/controller", "internal/agent", "internal/galactic"} {
 			if strings.HasPrefix(filepath.ToSlash(rel), dir+"/") {
 				found[dir] = true
 
@@ -214,7 +214,7 @@ func TestRBACMarkerPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(found) != 2 {
-		t.Errorf("RBAC markers found under %v, want both component packages", found)
+	if len(found) != 3 {
+		t.Errorf("RBAC markers found under %v, want all three component packages", found)
 	}
 }

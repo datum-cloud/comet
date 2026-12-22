@@ -1,0 +1,64 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: comet-galactic
+rules:
+- apiGroups:
+  - ""
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - comet.datumapis.com
+  resources:
+  - bgpneighbors
+  - bgppeergroups
+  - networkelements
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - galactic.datumapis.com
+  resources:
+  - bgppeerprofiles
+  - bgprouters
+  - fabricendpoints
+  - fabrictopologies
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: comet-galactic
+  namespace: comet-system
+rules:
+- apiGroups:
+  - comet.datumapis.com
+  resources:
+  - bgpneighbors
+  - bgppeergroups
+  verbs:
+  - create
+  - update
+- apiGroups:
+  - comet.datumapis.com
+  resources:
+  - bgpneighbors/status
+  verbs:
+  - patch
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+  - get
+  - update

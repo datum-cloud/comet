@@ -62,7 +62,7 @@ func TestGalacticFieldMapping(t *testing.T) {
 		kinds[typ.Name()] = typ
 	}
 
-	row := regexp.MustCompile("(?m)^\\| `([A-Za-z]+)\\.([^`]+)` \\| [^|]*`[^|]+\\| (Copy|Derived|#75 decides) \\|")
+	row := regexp.MustCompile("(?m)^\\| `([A-Za-z]+)\\.([^`]+)` \\| [^|]*`[^|]+\\| (Copy|Derived|Not copied) \\|")
 	rows := row.FindAllStringSubmatch(doc, -1)
 	if len(rows) < 60 {
 		t.Fatalf("found %d mapping rows in %s, want at least 60", len(rows), mappingDoc)

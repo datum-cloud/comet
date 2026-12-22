@@ -67,7 +67,7 @@ func (r *releaseReconciler) setup(mgr ctrl.Manager) error {
 
 // rolloutElementState is what a release reads from a network element.
 type rolloutElementState struct {
-	domain    string
+	domain    domainKey
 	lifecycle cometv1alpha1.Lifecycle
 	ready     bool
 }
@@ -87,7 +87,7 @@ type releaseState struct {
 func releaseProgress(release *cometv1alpha1.ReleaseAuthorization) releaseState {
 	var domains strings.Builder
 	for _, d := range release.Status.Domains {
-		fmt.Fprintf(&domains, "%s=%s/%s;", d.Name, d.Phase, d.FailedMember)
+		fmt.Fprintf(&domains, "%s@%s=%s/%s;", d.Name, d.Site, d.Phase, d.FailedMember)
 	}
 
 	return releaseState{release.Status.Phase, release.Status.RecoveryVerified, domains.String()}
@@ -307,6 +307,9 @@ func (r *releaseReconciler) checkRelease(ctx context.Context, release *cometv1al
 		if _, err := activationSettings(policy, objects.revision); err != nil {
 			return nil, err
 		}
+		if err := r.checkNamed(ctx, release, target, objects, policy); err != nil {
+			return nil, err
+		}
 	}
 	if len(release.Spec.InputManifest) > 0 {
 		if err := checkManifest(release, revisions); err != nil {
@@ -343,16 +346,12 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		// A member of a failure domain goes with its domain.
 		case inDomain(release, target.Deployment):
 		case state == targetFailed:
-			// A release never ends with a domain in progress: the domain
-			// returns first, and the release fails once it is over.
-			if domain := inProgressDomain(release); domain != nil {
-				domain.FailedMember = cmp.Or(domain.FailedMember, target.Deployment)
-
-				continue
+			// A release never ends with a domain in progress: the domains
+			// return first, and the release fails once they are over.
+			r.stop(release, deployments, target.Deployment, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(d, target))
+			if !running(release) {
+				return reconcile.Result{}, nil
 			}
-			fail(release, r.clock.Now(), deployments, cometv1alpha1.ReleaseReasonTargetFailed, describeFailure(d, target))
-
-			return reconcile.Result{}, nil
 		case state == targetActivating:
 			inProgress = cmp.Or(inProgress, target)
 		case state == targetWaiting:
@@ -405,7 +404,9 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		refused := func(refused *targetError) { fail(release, r.clock.Now(), deployments, refused.reason, refused.message) }
 		busy := inFlight(deployments, authorizations)
 		if !withdraws(release) {
-			return r.next(ctx, release, waiting, authorizations, busy, progress, refused)
+			_, result, err := r.next(ctx, release, waiting, authorizations, busy, progress, refused)
+
+			return result, err
 		}
 		if other, domain := domainInProgress(waiting.Deployment, authorizations); other != nil {
 			waiter(release, progress)(cometv1alpha1.ReleaseReasonWaitingForActivation,
@@ -417,7 +418,7 @@ func (r *releaseReconciler) advance(ctx context.Context, release *cometv1alpha1.
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		result, err := r.next(ctx, release, waiting, authorizations, busy, progress, refused)
+		_, result, err := r.next(ctx, release, waiting, authorizations, busy, progress, refused)
 		// The withdrawal passes a deployment elsewhere once its agent is
 		// silent, which no event reports.
 		if len(busy) > 0 && wake > 0 && (result.RequeueAfter == 0 || wake < result.RequeueAfter) {
@@ -515,17 +516,18 @@ func waiter(release *cometv1alpha1.ReleaseAuthorization, progress string) func(r
 	}
 }
 
-// next promotes the target, or says what it waits for. busy names the
-// deployments with an epoch in flight. refused handles a target that can
-// never be promoted.
+// next promotes the target, or says what it waits for, and reports whether it
+// took a step. busy names the deployments with an epoch in flight. refused
+// handles a target that can never be promoted.
 func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
-	authorizations []cometv1alpha1.ReleaseAuthorization, busy []string, progress string, refused func(*targetError)) (reconcile.Result, error) {
+	authorizations []cometv1alpha1.ReleaseAuthorization, busy []string, progress string, refused func(*targetError)) (bool, reconcile.Result, error) {
 	waitFor := waiter(release, progress)
 
 	var result reconcile.Result
+	var promoted bool
 	objects, err := r.targetObjects(ctx, release.Namespace, target)
 	if err != nil {
-		return reconcile.Result{}, err
+		return false, reconcile.Result{}, err
 	}
 	err = checkTarget(release, target, objects)
 	if err == nil {
@@ -534,8 +536,16 @@ func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.Rel
 	if err == nil {
 		err = checkWithdrawnSince(release, target, authorizations)
 	}
+	var policy *cometv1alpha1.RolloutPolicy
 	if err == nil {
-		result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, busy, waitFor)
+		policy, err = r.policy(ctx, objects.enrollment)
+	}
+	if err == nil {
+		// The agent may have staged the target only after the release started.
+		err = r.checkNamed(ctx, release, target, objects, policy)
+	}
+	if err == nil {
+		promoted, result.RequeueAfter, err = r.promoteNext(ctx, release, target, objects, busy, waitFor)
 	}
 	var never *targetError
 	var missing *missingPolicyError
@@ -543,30 +553,30 @@ func (r *releaseReconciler) next(ctx context.Context, release *cometv1alpha1.Rel
 	case errors.As(err, &never):
 		refused(never)
 
-		return reconcile.Result{}, nil
+		return true, reconcile.Result{}, nil
 	case errors.As(err, &missing):
 		waitFor(cometv1alpha1.ReleaseReasonWaitingForPolicy, missing.Error())
 
-		return reconcile.Result{}, nil
+		return false, reconcile.Result{}, nil
 	case err != nil:
-		return reconcile.Result{}, err
+		return false, reconcile.Result{}, err
 	default:
-		return result, nil
+		return promoted, result, nil
 	}
 }
 
 // promoteNext promotes a target that checkTarget accepts once nothing else is
-// activating, its agent reports and it is staged. It returns when to look at
-// the heartbeat again, or zero.
+// activating, its agent reports and it is staged, and reports whether it did.
+// It also returns when to look at the heartbeat again, or zero.
 func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget,
-	objects *targetObjects, busy []string, waitFor func(reason, message string)) (time.Duration, error) {
+	objects *targetObjects, busy []string, waitFor func(reason, message string)) (bool, time.Duration, error) {
 	policy, err := r.policy(ctx, objects.enrollment)
 	if err != nil {
-		return 0, err
+		return false, 0, err
 	}
 	settings, err := activationSettings(policy, objects.revision)
 	if err != nil {
-		return 0, err
+		return false, 0, err
 	}
 	d := objects.deployment
 	heartbeat := d.Status.HeartbeatTime
@@ -583,16 +593,18 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 	case unstaged != "":
 		waitFor(cometv1alpha1.ReleaseReasonWaitingForStaging, unstaged)
 
-		return left, nil
+		return false, left, nil
 	default:
 		if err := r.promote(ctx, release, target, objects, settings); err != nil {
-			return 0, err
+			return false, 0, err
 		}
 		// The write triggers another run, which sets the heartbeat timer.
 		waitFor(cometv1alpha1.ReleaseReasonPromoting, d.Name+" is activating")
+
+		return true, 0, nil
 	}
 
-	return 0, nil
+	return false, 0, nil
 }
 
 // inFlight names the deployments with an epoch in flight, in order. An epoch

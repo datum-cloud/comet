@@ -98,8 +98,9 @@ const (
 	ReleaseReasonTargetFailed = "TargetFailed"
 
 	// ReleaseReasonWaitingForDomain means the next failure domain cannot start
-	// yet: a member is not Ready, not healthy or not staged, or the domain's
-	// enrollments name different rollout policies.
+	// yet: a member is not Ready, not healthy or not staged, the domain's
+	// enrollments name different rollout policies, or its site already has
+	// as many domains in progress as the policy's maxUnavailable allows.
 	ReleaseReasonWaitingForDomain = "WaitingForDomain"
 
 	// ReleaseReasonDomainRolledBack means a member of a failure domain failed,
@@ -129,12 +130,24 @@ const (
 	// ReleaseReasonDomainTooLarge means a domain has more than 32 members,
 	// or the release's domains more than 1024 in all.
 	ReleaseReasonDomainTooLarge = "DomainTooLarge"
+
+	// ReleaseReasonFailureDomainNotNamed means a target's staged change is at
+	// or above its rollout policy's explicitFailureDomainsFrom class, or is
+	// Disruptive on an element whose platform has no commit-confirmed, and
+	// spec.failureDomains does not name its failure domain.
+	ReleaseReasonFailureDomainNotNamed = "FailureDomainNotNamed"
 )
 
 // ReleaseConditionDomainSplit is True once a failure domain of the release is
 // Split. Its message names the domain. It is the condition to alert on: a
 // person decides how to repair the domain.
 const ReleaseConditionDomainSplit = "DomainSplit"
+
+// ReleaseConditionFailing is True while a release that has met a failure
+// waits for its failure domains in progress to return their members. Its
+// reason and message are those of the first failure, which the release ends
+// with unless a domain is Split. It is removed when the release fails.
+const ReleaseConditionFailing = "Failing"
 
 // ReleaseConditionOvertaken is True on an EmergencyWithdrawal once a Release
 // has promoted one of its targets at an epoch above the one the withdrawal
@@ -286,7 +299,11 @@ type ReleaseAuthorizationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(p, isCIDR(p))",message="restored prefixes are prefixes"
 	RestoredPrefixes []string `json:"restoredPrefixes,omitempty"`
 
-	// FailureDomains are the failure domains the release touches.
+	// FailureDomains are the failure domains the release touches, by name. A
+	// name covers the domain of that name at every site. A Release must name
+	// the domain of each target whose staged change is at or above its
+	// rollout policy's explicitFailureDomainsFrom, or is Disruptive on an
+	// element whose platform has no commit-confirmed.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=64
@@ -391,10 +408,12 @@ type ReleaseAuthorizationStatus struct {
 	// +optional
 	RecoveryVerified bool `json:"recoveryVerified,omitempty"`
 
-	// Domains records each failure domain the release touches.
+	// Domains records each failure domain the release touches. A domain is
+	// identified by its site and its name.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
+	// +listMapKey=site
 	// +kubebuilder:validation:MaxItems=256
 	Domains []DomainStatus `json:"domains,omitempty"`
 
@@ -435,6 +454,12 @@ type DomainStatus struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	Name string `json:"name"`
+
+	// Site is the site of the domain's members. Domains of one name at two
+	// sites are two domains.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Site string `json:"site"`
 
 	// Phase is Pending, InProgress, Complete, RolledBack or Split. A domain
 	// is Complete only when every member has committed the new revision, or,

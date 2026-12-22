@@ -90,7 +90,7 @@ func (r *enrollmentReconciler) ready(ctx context.Context, enrollment *cometv1alp
 			fmt.Sprintf("network element %s does not exist or is being deleted, so it cannot take part in a rollout", enrollment.Name)), nil
 	}
 	domain := failureDomain(element)
-	if domain == "" {
+	if domain == (domainKey{}) {
 		return agreed, nil
 	}
 	var elements cometv1alpha1.NetworkElementList

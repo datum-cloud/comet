@@ -192,7 +192,12 @@ spec:
                 - deployment
                 x-kubernetes-list-type: map
               failureDomains:
-                description: FailureDomains are the failure domains the release touches.
+                description: |-
+                  FailureDomains are the failure domains the release touches, by name. A
+                  name covers the domain of that name at every site. A Release must name
+                  the domain of each target whose staged change is at or above its
+                  rollout policy's explicitFailureDomainsFrom, or is Disruptive on an
+                  element whose platform has no commit-confirmed.
                 items:
                   maxLength: 63
                   type: string
@@ -391,7 +396,9 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               domains:
-                description: Domains records each failure domain the release touches.
+                description: |-
+                  Domains records each failure domain the release touches. A domain is
+                  identified by its site and its name.
                 items:
                   description: DomainStatus is one failure domain's progress in a
                     release.
@@ -433,14 +440,23 @@ spec:
                       - RolledBack
                       - Split
                       type: string
+                    site:
+                      description: |-
+                        Site is the site of the domain's members. Domains of one name at two
+                        sites are two domains.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
                   required:
                   - name
                   - phase
+                  - site
                   type: object
                 maxItems: 256
                 type: array
                 x-kubernetes-list-map-keys:
                 - name
+                - site
                 x-kubernetes-list-type: map
               finishedAt:
                 format: date-time

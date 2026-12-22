@@ -24,14 +24,26 @@ const (
 	maxReleaseMembers = 1024
 )
 
-// failureDomain returns the element's resolved failure domain, or "" for an
-// element that is a domain of its own.
-func failureDomain(element *cometv1alpha1.NetworkElement) string {
-	if element == nil || element.Status.Resolved == nil {
-		return ""
+// domainKey identifies a failure domain by its name and its site. Elements
+// with one domain name at two sites are in two domains.
+type domainKey struct{ name, site string }
+
+func (k domainKey) String() string { return k.name + " at site " + k.site }
+
+// keyOf returns the key of a recorded domain.
+func keyOf(domain *cometv1alpha1.DomainStatus) domainKey {
+	return domainKey{domain.Name, domain.Site}
+}
+
+// failureDomain returns the element's failure domain: its resolved failure
+// domain at its site. It is the zero key for an element that is a domain of
+// its own.
+func failureDomain(element *cometv1alpha1.NetworkElement) domainKey {
+	if element == nil || element.Status.Resolved == nil || element.Status.Resolved.FailureDomain == "" {
+		return domainKey{}
 	}
 
-	return element.Status.Resolved.FailureDomain
+	return domainKey{element.Status.Resolved.FailureDomain, element.Spec.Site}
 }
 
 // domainMembers returns, for each named failure domain that a target's element
@@ -39,20 +51,20 @@ func failureDomain(element *cometv1alpha1.NetworkElement) string {
 // domain's Active elements, enrolled or not. A Decommissioning or Retired
 // element takes no new activation, so it is no member, and a release that
 // targets it fails that target's checks.
-func domainMembers(release *cometv1alpha1.ReleaseAuthorization, elements []cometv1alpha1.NetworkElement) map[string][]string {
-	byDomain := map[string][]string{}
-	byName := map[string]string{}
+func domainMembers(release *cometv1alpha1.ReleaseAuthorization, elements []cometv1alpha1.NetworkElement) map[domainKey][]string {
+	byDomain := map[domainKey][]string{}
+	byName := map[string]domainKey{}
 	for i := range elements {
 		e := &elements[i]
 		domain := failureDomain(e)
-		if domain != "" && cmp.Or(e.Spec.Lifecycle, cometv1alpha1.LifecycleActive) == cometv1alpha1.LifecycleActive {
+		if domain != (domainKey{}) && cmp.Or(e.Spec.Lifecycle, cometv1alpha1.LifecycleActive) == cometv1alpha1.LifecycleActive {
 			byName[e.Name] = domain
 			byDomain[domain] = append(byDomain[domain], e.Name)
 		}
 	}
-	members := map[string][]string{}
+	members := map[domainKey][]string{}
 	for _, target := range release.Spec.Deployments {
-		if domain := byName[target.Deployment]; domain != "" {
+		if domain, ok := byName[target.Deployment]; ok {
 			members[domain] = sortedSet(byDomain[domain])
 		}
 	}
@@ -60,11 +72,18 @@ func domainMembers(release *cometv1alpha1.ReleaseAuthorization, elements []comet
 	return members
 }
 
+// sortedKeys returns the domains in name order, and by site within a name.
+func sortedKeys[V any](domains map[domainKey]V) []domainKey {
+	return slices.SortedFunc(maps.Keys(domains), func(a, b domainKey) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.site, b.site))
+	})
+}
+
 // checkDomainSizes returns a targetError if a domain has more members than
 // status can record.
-func checkDomainSizes(members map[string][]string) error {
+func checkDomainSizes(members map[domainKey][]string) error {
 	total := 0
-	for _, domain := range slices.Sorted(maps.Keys(members)) {
+	for _, domain := range sortedKeys(members) {
 		n := len(members[domain])
 		if n > maxDomainMembers {
 			return &targetError{cometv1alpha1.ReleaseReasonDomainTooLarge,
@@ -81,11 +100,11 @@ func checkDomainSizes(members map[string][]string) error {
 }
 
 // recordDomains returns the status of each domain before it starts, in name
-// order.
-func recordDomains(members map[string][]string) []cometv1alpha1.DomainStatus {
+// order and by site within a name.
+func recordDomains(members map[domainKey][]string) []cometv1alpha1.DomainStatus {
 	var domains []cometv1alpha1.DomainStatus
-	for _, name := range slices.Sorted(maps.Keys(members)) {
-		domains = append(domains, cometv1alpha1.DomainStatus{Name: name, Phase: cometv1alpha1.DomainPhasePending, Members: members[name]})
+	for _, key := range sortedKeys(members) {
+		domains = append(domains, cometv1alpha1.DomainStatus{Name: key.name, Site: key.site, Phase: cometv1alpha1.DomainPhasePending, Members: members[key]})
 	}
 
 	return domains
@@ -94,21 +113,22 @@ func recordDomains(members map[string][]string) []cometv1alpha1.DomainStatus {
 // membershipChange returns a targetError naming a domain that has not started
 // and whose members differ from the recorded ones, or a domain that a target
 // joined since. A domain that has started keeps its members.
-func membershipChange(recorded []cometv1alpha1.DomainStatus, live map[string][]string) error {
+func membershipChange(recorded []cometv1alpha1.DomainStatus, live map[domainKey][]string) error {
 	list := func(names []string) string { return cmp.Or(joinCapped(names), "none") }
-	changed := func(domain string, was, is []string) error {
+	changed := func(domain domainKey, was, is []string) error {
 		return &targetError{cometv1alpha1.ReleaseReasonMembershipChanged,
 			fmt.Sprintf("failure domain %s has members %s, and had %s when the release was first seen; cut a new release for its current members",
 				domain, list(is), list(was))}
 	}
-	for _, domain := range recorded {
-		if is := live[domain.Name]; domain.Phase == cometv1alpha1.DomainPhasePending && !slices.Equal(is, domain.Members) {
-			return changed(domain.Name, domain.Members, is)
+	for i := range recorded {
+		domain := &recorded[i]
+		if is := live[keyOf(domain)]; domain.Phase == cometv1alpha1.DomainPhasePending && !slices.Equal(is, domain.Members) {
+			return changed(keyOf(domain), domain.Members, is)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(live)) {
-		if !slices.ContainsFunc(recorded, func(d cometv1alpha1.DomainStatus) bool { return d.Name == name }) {
-			return changed(name, nil, live[name])
+	for _, key := range sortedKeys(live) {
+		if !slices.ContainsFunc(recorded, func(d cometv1alpha1.DomainStatus) bool { return keyOf(&d) == key }) {
+			return changed(key, nil, live[key])
 		}
 	}
 
@@ -119,12 +139,13 @@ func membershipChange(recorded []cometv1alpha1.DomainStatus, live map[string][]s
 // that the release does not target.
 func notTargeted(release *cometv1alpha1.ReleaseAuthorization) error {
 	targets := targetsByName(release)
-	for _, domain := range release.Status.Domains {
+	for i := range release.Status.Domains {
+		domain := &release.Status.Domains[i]
 		for _, member := range domain.Members {
 			if targets[member] == nil {
 				return &targetError{cometv1alpha1.ReleaseReasonMemberNotTargeted,
 					fmt.Sprintf("element %s of failure domain %s is not a target; a release names every member of a domain it changes, with its committed revision if it does not change there",
-						member, domain.Name)}
+						member, keyOf(domain))}
 			}
 		}
 	}
@@ -278,15 +299,114 @@ func returns(domain *cometv1alpha1.DomainStatus) bool {
 	return domain.FailedMember != "" && (len(domain.Members) > 1 || slices.Contains(domain.Members, domain.FailedMember))
 }
 
-// inProgressDomain returns the release's domain in progress, or nil.
-func inProgressDomain(release *cometv1alpha1.ReleaseAuthorization) *cometv1alpha1.DomainStatus {
-	for i := range release.Status.Domains {
-		if release.Status.Domains[i].Phase == cometv1alpha1.DomainPhaseInProgress {
-			return &release.Status.Domains[i]
+// stopping reports whether the release has met a failure, after which no
+// failure domain starts.
+func stopping(release *cometv1alpha1.ReleaseAuthorization) bool {
+	return meta.FindStatusCondition(release.Status.Conditions, cometv1alpha1.ReleaseConditionFailing) != nil ||
+		slices.ContainsFunc(release.Status.Domains, func(d cometv1alpha1.DomainStatus) bool {
+			return d.FailedMember != "" || d.Phase == cometv1alpha1.DomainPhaseRolledBack || d.Phase == cometv1alpha1.DomainPhaseSplit
+		})
+}
+
+// domainsInProgress returns the failure domains in progress under any
+// authorization: those a running Release has InProgress, and those with a
+// member whose epoch is in flight under any authorization, such as an
+// emergency withdrawal. A withdrawal promotes one target at a time and
+// returns none, so it holds a domain only while that target's epoch is in
+// flight. The release's own domains are read from release, which may be
+// newer than its copy in authorizations.
+func domainsInProgress(release *cometv1alpha1.ReleaseAuthorization, authorizations []cometv1alpha1.ReleaseAuthorization,
+	deployments map[string]*cometv1alpha1.ConfigDeployment, elements map[string]*cometv1alpha1.NetworkElement) map[domainKey]bool {
+	busy := map[domainKey]bool{}
+	releases := []*cometv1alpha1.ReleaseAuthorization{release}
+	for i := range authorizations {
+		if a := &authorizations[i]; a.UID != release.UID && a.Spec.Type == cometv1alpha1.ReleaseTypeRelease && running(a) {
+			releases = append(releases, a)
+		}
+	}
+	for _, a := range releases {
+		for i := range a.Status.Domains {
+			if d := &a.Status.Domains[i]; d.Phase == cometv1alpha1.DomainPhaseInProgress {
+				busy[keyOf(d)] = true
+			}
+		}
+	}
+	for name, d := range deployments {
+		// An element with no failure domain is not Ready, so it has no
+		// epoch in flight to count.
+		if key := failureDomain(elements[name]); key != (domainKey{}) && d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight() {
+			busy[key] = true
 		}
 	}
 
-	return nil
+	return busy
+}
+
+// inProgressAt counts the domains in progress at the site.
+func inProgressAt(busy map[domainKey]bool, site string) int {
+	n := 0
+	for key := range busy {
+		if key.site == site {
+			n++
+		}
+	}
+
+	return n
+}
+
+// maxUnavailable is how many failure domains at one site the policy lets be
+// in progress at once. Unset means the schema's default of 1.
+func maxUnavailable(policy *cometv1alpha1.RolloutPolicy) int {
+	return max(int(policy.Spec.MaxUnavailable), 1)
+}
+
+// busyFor leaves out of busy the members of the release's other failure
+// domains in progress, which activate beside the domain's own members.
+func busyFor(release *cometv1alpha1.ReleaseAuthorization, domain *cometv1alpha1.DomainStatus, busy []string) []string {
+	return slices.DeleteFunc(slices.Clone(busy), func(name string) bool {
+		other := domainOf(release, name)
+
+		return other != nil && other != domain && other.Phase == cometv1alpha1.DomainPhaseInProgress
+	})
+}
+
+// mustNameDomain reports whether a Release has to name the failure domain of
+// a target whose staged change is of this class: when the class is at or above
+// the policy's explicitFailureDomainsFrom (Disruptive if unset), and when it
+// is Disruptive on an element whose platform has no commit-confirmed, whatever
+// the policy says. explicitFailureDomainsFrom is at most Disruptive, so the
+// second rule decides nothing that the first does not yet.
+func mustNameDomain(class, from cometv1alpha1.ChangeClass, commitConfirmed bool) bool {
+	from = cmp.Or(from, cometv1alpha1.ChangeClassDisruptive)
+
+	return class.AtLeast(from) || class == cometv1alpha1.ChangeClassDisruptive && !commitConfirmed
+}
+
+// unnamedDomain returns a targetError if the target's staged change needs its
+// failure domain named in a Release's spec.failureDomains, and the release
+// does not name it. A name covers the domain of that name at every site. Only
+// a result staged for the target's revision counts; a target that is not
+// staged yet is checked again before its promotion. platform is nil if the
+// element's platform does not exist.
+func unnamedDomain(release *cometv1alpha1.ReleaseAuthorization, target *cometv1alpha1.ReleaseTarget, objects *targetObjects,
+	policy *cometv1alpha1.RolloutPolicy, platform *cometv1alpha1.Platform) error {
+	domain, d := failureDomain(objects.element), objects.deployment
+	if release.Spec.Type != cometv1alpha1.ReleaseTypeRelease || domain == (domainKey{}) || slices.Contains(release.Spec.FailureDomains, domain.name) ||
+		d == nil || awaitingStaging(d, target) != "" {
+		return nil
+	}
+	class, from := d.Status.Staged.Class, cmp.Or(policy.Spec.ExplicitFailureDomainsFrom, cometv1alpha1.ChangeClassDisruptive)
+	commitConfirmed := platform != nil && platform.Spec.CommitConfirmed
+	if !mustNameDomain(class, from, commitConfirmed) {
+		return nil
+	}
+	why := fmt.Sprintf("rollout policy %s needs the domain of every change from %s named", policy.Name, from)
+	if !class.AtLeast(from) {
+		why = fmt.Sprintf("platform %s has no commit-confirmed", resolvedPlatform(objects.element))
+	}
+
+	return &targetError{cometv1alpha1.ReleaseReasonFailureDomainNotNamed,
+		fmt.Sprintf("failure domain %s is not named in spec.failureDomains: deployment %s has a %s change staged, and %s", domain, d.Name, class, why)}
 }
 
 // unhealthy reports whether the agent reports that a committed revision lost
@@ -353,18 +473,18 @@ func policyConflict(enrollments []*cometv1alpha1.Enrollment) string {
 // domainInProgress returns a running Release that has the deployment's failure
 // domain in progress, returns included, and the domain's name. An emergency
 // withdrawal promotes nothing there until the domain finishes.
-func domainInProgress(deployment string, authorizations []cometv1alpha1.ReleaseAuthorization) (*cometv1alpha1.ReleaseAuthorization, string) {
+func domainInProgress(deployment string, authorizations []cometv1alpha1.ReleaseAuthorization) (*cometv1alpha1.ReleaseAuthorization, domainKey) {
 	for i := range authorizations {
 		a := &authorizations[i]
 		if withdraws(a) || !running(a) {
 			continue
 		}
 		if domain := domainOf(a, deployment); domain != nil && domain.Phase == cometv1alpha1.DomainPhaseInProgress {
-			return a, domain.Name
+			return a, keyOf(domain)
 		}
 	}
 
-	return nil, ""
+	return nil, domainKey{}
 }
 
 // split reports whether a domain of the release is Split, which leaves

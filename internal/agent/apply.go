@@ -535,12 +535,29 @@ func (a *applier) stabilize(ctx context.Context, key types.NamespacedName, w *ap
 			return session, why
 		}
 		gap = true
-		if session.Err() == nil && !a.sleep(ctx, backoff.Step()) {
+		// A subscription can end just before its session does: the session's
+		// end cuts the backoff short, and the agent waits for the next one.
+		if session.Err() == nil && !a.sleepOn(ctx, session, backoff.Step()) {
 			return nil, ""
 		}
 	}
 
 	return nil, ""
+}
+
+// sleepOn is sleep, which also ends when the session does, and reports false
+// only if ctx ended.
+func (a *applier) sleepOn(ctx context.Context, session *gnmi.Session, d time.Duration) bool {
+	timer := a.config.clock.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C():
+		return true
+	case <-session.Done():
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // sleep waits for d on the agent's clock, and reports false if ctx ended.

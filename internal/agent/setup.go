@@ -194,7 +194,7 @@ func setup(mgr ctrl.Manager, site, namespace string, sessions *Sessions, provide
 
 	if activation.apply != nil {
 		a := newApplier(mgr.GetClient(), mgr.GetAPIReader(), sessions, providers, *activation.apply)
-		a.events, a.reporter, a.metrics = recorder, reporter, m
+		a.events, a.reporter, a.metrics, a.heartbeats = recorder, reporter, m, beats
 		if err := mgr.Add(a); err != nil {
 			return fmt.Errorf("add the applier: %w", err)
 		}

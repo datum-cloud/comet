@@ -221,7 +221,7 @@ func TestRefusalReport(t *testing.T) {
 }
 
 func sessionGauge(m *agentMetrics, element string, p phase) float64 {
-	return testutil.ToFloat64(m.sessions.WithLabelValues(element, sessionStates[p]))
+	return testutil.ToFloat64(m.sessions.WithLabelValues(installNamespace, element, sessionStates[p]))
 }
 
 // A dropped session moves its element's gauge from Verified to Lost, and a

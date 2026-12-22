@@ -110,9 +110,10 @@ type applier struct {
 	check func(context.Context, managedElement, []string) (outcome, error)
 	// events records why a recovery waits. It may be nil.
 	events events.EventRecorder
-	// reporter and metrics may be nil.
-	reporter *epochReporter
-	metrics  *agentMetrics
+	// reporter, metrics and heartbeats may be nil.
+	reporter   *epochReporter
+	metrics    *agentMetrics
+	heartbeats *heartbeats
 
 	started chan struct{}
 	mu      sync.Mutex
@@ -989,10 +990,13 @@ func (a *applier) reportRecovery(ctx context.Context, key types.NamespacedName, 
 		if equality.Semantic.DeepEqual(before.Status, d.Status) {
 			return
 		}
+		a.heartbeats.stamp(&before.Status, &d.Status)
 		err := a.client.Status().Patch(ctx, &d, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if !apierrors.IsConflict(err) {
 			if err != nil {
 				log.FromContext(ctx).Error(err, "report RequiresAgentRecovery")
+			} else {
+				a.heartbeats.reported(key, &d.Status)
 			}
 
 			return

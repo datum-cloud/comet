@@ -1046,9 +1046,9 @@ Without the group, RBAC refuses the second command. With the group but another u
   | `comet_agent_activations_total` | counter | `stage`, `outcome` | Journal writes that move an epoch on: `accept` (`Accepted`, `Refused`), `apply` (`Applied`, `ApplyFailed`), `commit` (`Committed`, `HealthCheckFailed`), `recover` (`Recovered`, `Degraded`) |
   | `comet_agent_apply_duration_seconds` | histogram | | From an epoch's Set to its answer or failure |
   | `comet_agent_stabilization_duration_seconds` | histogram | | From the answer to the commit or the failed health check, the confirmation included |
-  | `comet_agent_gnmi_session_state` | gauge | `element`, `state` | 1 for the state of the session to the element (`Connecting`, `Verified`, `Refused`, `Failed`, `Lost`), 0 for the others |
+  | `comet_agent_gnmi_session_state` | gauge | `namespace`, `element`, `state` | 1 for the state of the session to the element (`Connecting`, `Verified`, `Refused`, `Failed`, `Lost`), 0 for the others |
   | `comet_agent_subscription_resyncs_total` | counter | `subscription` | Subscriptions opened again after one ended on a live session: `config` (staging), `stabilization`, `committed` |
-  | `comet_agent_heartbeat_timestamp_seconds` | gauge | `deployment` | The `status.heartbeatTime` last written, in Unix seconds |
+  | `comet_agent_heartbeat_timestamp_seconds` | gauge | `namespace`, `deployment` | The `status.heartbeatTime` last written, in Unix seconds |
 
   **Heartbeat.** The agent writes `status.heartbeatTime` and `status.agentVersion` on each deployment it serves, with every status change and at least every 30 seconds, the interval Galactic's fabric agent uses. No event reports that an agent is still alive, so a timer on the agent's clock queues each deployment 30 seconds after its last heartbeat: the one exception to watching for changes. A standby runs neither the timer nor the reconcilers that write status, so it writes no heartbeat.
 - Fleet sync and Galactic module: time since last successful sync, objects written, mapping failures.

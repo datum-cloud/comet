@@ -74,7 +74,7 @@ func newAgentMetrics() *agentMetrics {
 	m := &agentMetrics{
 		activations: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "comet_agent_activations_total",
-			Help: "Activation journal writes by step (accept, apply, commit, recover) and outcome.",
+			Help: "Activation journal writes by stage (accept, apply, commit, recover) and outcome.",
 		}, []string{"stage", "outcome"}),
 		apply: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "comet_agent_apply_duration_seconds",
@@ -83,13 +83,13 @@ func newAgentMetrics() *agentMetrics {
 		}),
 		stabilization: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "comet_agent_stabilization_duration_seconds",
-			Help:    "How long an applied epoch took from its Set to its commit or failed health check, confirmation included.",
+			Help:    "How long an applied epoch took from the element's answer to its Set to its commit or failed health check, confirmation included.",
 			Buckets: prometheus.ExponentialBuckets(15, 2, 8),
 		}),
 		sessions: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "comet_agent_gnmi_session_state",
 			Help: "1 for the state of the agent's gNMI session to each element, 0 for the other states.",
-		}, []string{"element", "state"}),
+		}, []string{"namespace", "element", "state"}),
 		resyncs: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "comet_agent_subscription_resyncs_total",
 			Help: "Subscriptions the agent opened again after one ended on a live session, by subscription.",
@@ -97,7 +97,7 @@ func newAgentMetrics() *agentMetrics {
 		heartbeats: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "comet_agent_heartbeat_timestamp_seconds",
 			Help: "The status.heartbeatTime the agent last wrote to each ConfigDeployment, in Unix seconds.",
-		}, []string{"deployment"}),
+		}, []string{"namespace", "deployment"}),
 	}
 	for step, outcomes := range activationOutcomes {
 		for _, o := range outcomes {
@@ -143,14 +143,14 @@ func (m *agentMetrics) session(key types.NamespacedName, p phase) {
 		if each == p {
 			value = 1
 		}
-		m.sessions.WithLabelValues(key.Name, name).Set(value)
+		m.sessions.WithLabelValues(key.Namespace, key.Name, name).Set(value)
 	}
 }
 
 // sessionGone removes the element's session series.
 func (m *agentMetrics) sessionGone(key types.NamespacedName) {
 	if m != nil {
-		m.sessions.DeletePartialMatch(prometheus.Labels{"element": key.Name})
+		m.sessions.DeletePartialMatch(prometheus.Labels{"namespace": key.Namespace, "element": key.Name})
 	}
 }
 
@@ -162,13 +162,13 @@ func (m *agentMetrics) resync(subscription string) {
 
 func (m *agentMetrics) heartbeat(key types.NamespacedName, at time.Time) {
 	if m != nil {
-		m.heartbeats.WithLabelValues(key.Name).Set(float64(at.Unix()))
+		m.heartbeats.WithLabelValues(key.Namespace, key.Name).Set(float64(at.Unix()))
 	}
 }
 
 func (m *agentMetrics) heartbeatGone(key types.NamespacedName) {
 	if m != nil {
-		m.heartbeats.DeleteLabelValues(key.Name)
+		m.heartbeats.DeleteLabelValues(key.Namespace, key.Name)
 	}
 }
 

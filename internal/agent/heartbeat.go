@@ -68,7 +68,9 @@ func (h *heartbeats) stamp(before, after *cometv1alpha1.ConfigDeploymentStatus) 
 	// heartbeatInterval after the clock read here.
 	now := h.clock.Now()
 	last := before.HeartbeatTime
-	due := last == nil || !now.Before(last.Add(heartbeatInterval)) || before.AgentVersion != h.version
+	// A heartbeat ahead of the clock, as a previous leader's can be, is due
+	// too: otherwise none is written until the clock catches up.
+	due := last == nil || !now.Before(last.Add(heartbeatInterval)) || last.After(now) || before.AgentVersion != h.version
 	if !due && sameStatus(before, after) {
 		return false
 	}
@@ -95,8 +97,14 @@ func (h *heartbeats) reported(key types.NamespacedName, status *cometv1alpha1.Co
 		return
 	}
 	h.metrics.heartbeat(key, status.HeartbeatTime.Time)
+	// A heartbeat ahead of the clock is due now, so the deployment is queued
+	// no later than heartbeatInterval from now.
+	due := status.HeartbeatTime.Add(heartbeatInterval)
+	if latest := h.clock.Now().Add(heartbeatInterval); due.After(latest) {
+		due = latest
+	}
 	h.mu.Lock()
-	h.due[key] = status.HeartbeatTime.Add(heartbeatInterval)
+	h.due[key] = due
 	h.mu.Unlock()
 	h.wake()
 }
@@ -165,13 +173,14 @@ func (h *heartbeats) queueDue() (time.Time, bool) {
 	ok := false
 	for key, due := range h.due {
 		if !due.After(now) {
-			// The report that writes the heartbeat schedules the next one.
-			delete(h.due, key)
+			// The report that writes the heartbeat schedules the next one. A
+			// reconcile that fails before it reports does not, so the
+			// deployment is queued again in heartbeatInterval regardless.
+			due = now.Add(heartbeatInterval)
+			h.due[key] = due
 			for _, q := range h.queues {
 				q.Add(reconcile.Request{NamespacedName: key})
 			}
-
-			continue
 		}
 		if !ok || due.Before(next) {
 			next, ok = due, true

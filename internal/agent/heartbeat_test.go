@@ -5,19 +5,23 @@
 package agent
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 	"go.datum.net/comet/internal/testenv"
@@ -53,6 +57,54 @@ func TestHeartbeatStamp(t *testing.T) {
 	if !h.stamp(&before, &after) || after.AgentVersion != "v1.2.3" {
 		t.Errorf("agentVersion = %q after an upgrade, want v1.2.3", after.AgentVersion)
 	}
+
+	// A previous leader's clock can be ahead of this one's.
+	before = cometv1alpha1.ConfigDeploymentStatus{HeartbeatTime: at(10 * time.Second), AgentVersion: "v1.2.3"}
+	after = *before.DeepCopy()
+	if !h.stamp(&before, &after) || !after.HeartbeatTime.Equal(at(0)) {
+		t.Errorf("heartbeat = %v over one ahead of the clock, want %v", after.HeartbeatTime, at(0))
+	}
+}
+
+// A deployment is queued every heartbeatInterval, also when no report
+// follows, as when its reconcile fails, and no more once it is forgotten.
+func TestHeartbeatQueue(t *testing.T) {
+	clk := testingclock.NewFakeClock(time.Unix(1700000000, 0))
+	h := newHeartbeats(clk, "", nil)
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	t.Cleanup(queue.ShutDown)
+	if err := h.source().Start(t.Context(), queue); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.Start(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	key := types.NamespacedName{Namespace: installNamespace, Name: "leaf1"}
+	h.reported(key, &cometv1alpha1.ConfigDeploymentStatus{HeartbeatTime: ptr.To(metav1.NewTime(clk.Now()))})
+	for i := range 2 {
+		until(t, "the next heartbeat is timed", clk.HasWaiters)
+		clk.Step(heartbeatInterval - time.Second)
+		if queue.Len() != 0 {
+			t.Fatalf("round %d: queued before the heartbeat is due", i)
+		}
+		clk.Step(time.Second)
+		until(t, "the deployment is queued", func() bool { return queue.Len() == 1 })
+		item, _ := queue.Get()
+		queue.Done(item)
+		if item.NamespacedName != key {
+			t.Fatalf("queued %v, want %v", item.NamespacedName, key)
+		}
+	}
+
+	h.forget(key)
+	until(t, "the timer stops", func() bool { return !clk.HasWaiters() })
+	clk.Step(2 * heartbeatInterval)
+	stays(t, "the queue of a forgotten deployment", func() bool { return queue.Len() == 0 })
 }
 
 // TestHeartbeat runs an agent, with the access the generated role gives it
@@ -118,7 +170,10 @@ func TestHeartbeat(t *testing.T) {
 		s := status()
 		accepted := acceptedCondition(&cometv1alpha1.ConfigDeployment{Status: s})
 
-		return heartbeatAt(start)() && s.BoundDeploymentUID != "" && accepted.Reason == cometv1alpha1.DeploymentReasonActivationNotSupported
+		// Staging has reported too, so no report is still on its way when
+		// the clock steps.
+		return heartbeatAt(start)() && s.BoundDeploymentUID != "" && accepted.Reason == cometv1alpha1.DeploymentReasonActivationNotSupported &&
+			meta.FindStatusCondition(s.Conditions, cometv1alpha1.DeploymentConditionStaged) != nil
 	})
 	wantGauge := func(at time.Time) func() bool {
 		return func() bool {
@@ -131,7 +186,11 @@ func TestHeartbeat(t *testing.T) {
 					continue
 				}
 				for _, m := range family.GetMetric() {
-					if len(m.GetLabel()) == 1 && m.GetLabel()[0].GetValue() == f.key.Name && m.GetGauge().GetValue() == float64(at.Unix()) {
+					labels := map[string]string{}
+					for _, l := range m.GetLabel() {
+						labels[l.GetName()] = l.GetValue()
+					}
+					if len(labels) == 2 && labels["namespace"] == f.key.Namespace && labels["deployment"] == f.key.Name && m.GetGauge().GetValue() == float64(at.Unix()) {
 						return true
 					}
 				}

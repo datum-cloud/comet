@@ -670,7 +670,7 @@ func TestAccess(t *testing.T) {
 	}
 	// What it reads, it reads in every namespace.
 	for group, resources := range map[string][]string{
-		"galactic.datumapis.com": {"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles", "bgppolicies", "bgppeers"},
+		"galactic.datumapis.com": {"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles", "bgppolicies", "bgppeers", "fabricrouterdeployments"},
 		"comet.datumapis.com":    {"networkelements", "bgpneighbors", "bgppeergroups"},
 	} {
 		for _, resource := range resources {

@@ -428,7 +428,10 @@ spec:
               rule: '!has(self.interface) || (isIP(self.address) && ip(self.address).family()
                 == 6 && ip(self.address).isLinkLocalUnicast())'
           status:
-            description: IntentStatus is the observed state every intent kind reports.
+            description: |-
+              BGPNeighborStatus is a neighbor's observed state: the status every intent
+              kind reports, and what comet-galactic reports about the node at the other
+              end of a session it generated.
             properties:
               conditions:
                 description: Conditions are the object's conditions.
@@ -491,6 +494,28 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              galactic:
+                description: |-
+                  Galactic is the node side of the session, as Galactic reports it. Only
+                  comet-galactic writes it, and only on the neighbors it generated.
+                properties:
+                  fabricRevision:
+                    description: FabricRevision is the fabric revision applied on
+                      the node.
+                    maxLength: 253
+                    type: string
+                  node:
+                    description: Node is the name of the Node the member router runs
+                      on.
+                    maxLength: 253
+                    type: string
+                  peerState:
+                    description: |-
+                      PeerState is the node side's BGP session state, as Galactic's BGPPeer
+                      reports it.
+                    maxLength: 64
+                    type: string
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the metadata.generation this status
                   describes.

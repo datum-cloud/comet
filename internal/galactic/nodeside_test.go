@@ -50,9 +50,9 @@ func (h *harness) setPeerState(peer *galacticv1alpha1.BGPPeer, state galacticv1a
 	})
 }
 
-// deployment creates the fabric deployment of router m1, and sets the revision it
+// deployment creates the fabric deployment of router m1 on node-m1, and sets the revision it
 // reports as applied.
-func (h *harness) deployment(revision string) *galacticv1alpha1.FabricRouterDeployment {
+func (h *harness) deployment() *galacticv1alpha1.FabricRouterDeployment {
 	h.t.Helper()
 	d := &galacticv1alpha1.FabricRouterDeployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "m1", Namespace: fabricNS},
@@ -63,7 +63,7 @@ func (h *harness) deployment(revision string) *galacticv1alpha1.FabricRouterDepl
 		},
 	}
 	h.create(d)
-	h.setApplied(d, revision)
+	h.setApplied(d, "rev-1")
 
 	return d
 }
@@ -126,7 +126,7 @@ func TestNodeSide(t *testing.T) {
 	h.nodePeer("m2", tor, galacticv1alpha1.BGPPeerStateActive)
 	// A peer toward another address is not this session's.
 	h.nodePeer("m1", "203.0.113.77", galacticv1alpha1.BGPPeerStateIdle)
-	deployment1 := h.deployment("rev-1")
+	deployment1 := h.deployment()
 
 	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Established", FabricRevision: "rev-1"})
 	// m2 has no deployment: its node and revision stay empty.
@@ -160,7 +160,7 @@ func TestNeighborStatusWriters(t *testing.T) {
 		Spec:       cometv1alpha1.NetworkElementSpec{Site: "site-a"},
 	})
 	peer := h.nodePeer("m1", tor, galacticv1alpha1.BGPPeerStateEstablished)
-	h.deployment("rev-1")
+	h.deployment()
 	h.nodePeer("m2", tor, galacticv1alpha1.BGPPeerStateEstablished)
 	want := cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Established", FabricRevision: "rev-1"}
 	h.waitGalactic(member1, want)
@@ -245,7 +245,7 @@ func TestNodeSideUnpaired(t *testing.T) {
 	meshTopology(h, galacticv1alpha1.FabricSessionSettings{}, "")
 	h.waitNeighbors(member1, member2)
 	peer := h.nodePeer("m1", tor, galacticv1alpha1.BGPPeerStateEstablished)
-	deployment := h.deployment("rev-1")
+	deployment := h.deployment()
 	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Established", FabricRevision: "rev-1"})
 
 	// The relationship ends. The neighbor toward m1 waits for its peer, and
@@ -285,7 +285,7 @@ func TestNodeSideHeld(t *testing.T) {
 	meshTopology(h, galacticv1alpha1.FabricSessionSettings{}, "")
 	h.waitNeighbors(member1, member2)
 	peer := h.nodePeer("m1", tor, galacticv1alpha1.BGPPeerStateEstablished)
-	deployment := h.deployment("rev-1")
+	deployment := h.deployment()
 	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Established", FabricRevision: "rev-1"})
 
 	// The relationship now names a peer profile that does not exist, which

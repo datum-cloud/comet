@@ -310,3 +310,101 @@ jobs:
               docker run --rm --platform "linux/${arch}" "$id" --version
             done
           done
+
+      # The kind install job runs on the runner's own platform, so it takes
+      # the amd64 images from here instead of building the release again.
+      - name: Save the amd64 images
+        run: |
+          images=()
+          for name in comet-controller comet-agent comet-provider-reference; do
+            id="$(docker image ls --format '{{.Repository}}:{{.Tag}}' "ghcr.io/datum-cloud/${name}" | grep -- '-amd64$' | head -n1)"
+            test -n "$id" || { echo "::error::no amd64 image built for ${name}"; exit 1; }
+            images+=("$id")
+          done
+          printf '%s\n' "${images[@]}" > "${RUNNER_TEMP}/comet-images.txt"
+          docker save --output "${RUNNER_TEMP}/comet-images.tar" "${images[@]}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot-images
+          path: |
+            ${{ runner.temp }}/comet-images.tar
+            ${{ runner.temp }}/comet-images.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  # Installs the bundle in a kind cluster, as docs/install.md describes, with
+  # the snapshot release's images, the reference provider and one fake network
+  # element (cmd/comet-gnmitest, which no release includes). The element's
+  # deployment must stage in shadow mode with no change. Then the job
+  # uninstalls in the documented order and waits for the namespace to go. On
+  # failure it prints pod statuses and the controller and agent logs.
+  kind-install:
+    name: Kind install
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      KIND_CLUSTER: comet-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: snapshot-images
+          path: ${{ runner.temp }}/snapshot-images
+
+      # The snapshot tags each image with its version and an arch suffix. The
+      # bundle's overlay (hack/kind/overlay) names the tag "ci".
+      - name: Load the snapshot images and tag them
+        run: |
+          docker load --input "${RUNNER_TEMP}/snapshot-images/comet-images.tar"
+          while IFS= read -r id; do
+            repo="${id%:*}"
+            docker tag "$id" "${repo}:ci"
+            echo "${id} -> ${repo}:ci"
+          done < "${RUNNER_TEMP}/snapshot-images/comet-images.txt"
+
+      # Dockerfile.release is the release's image recipe: it copies a built
+      # binary. The fake element's image is built the same way but is not in
+      # .goreleaser.yaml, so no release includes it.
+      - name: Build the fake element's image
+        run: |
+          mkdir -p linux/amd64
+          CGO_ENABLED=0 go build -trimpath -o linux/amd64/comet-gnmitest ./cmd/comet-gnmitest
+          docker build --file Dockerfile.release --build-arg BINARY=comet-gnmitest --tag comet-gnmitest:ci .
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          cluster_name: ${{ env.KIND_CLUSTER }}
+          config: hack/kind/kind-config.yaml
+          # The nodes are not Ready until the next step installs the CNI.
+          wait: 0s
+
+      # kind's default network plugin does not enforce NetworkPolicy.
+      - name: Install a network plugin that enforces NetworkPolicy
+        run: hack/kind-install.sh cni
+
+      - name: Load the images into the cluster
+        run: hack/kind-install.sh load
+
+      - name: Install cert-manager, the bundle and the fake element
+        run: hack/kind-install.sh install
+
+      - name: Check that every pod is Ready and the element stages with no change
+        run: hack/kind-install.sh verify
+
+      - name: Uninstall in the documented order
+        run: hack/kind-install.sh uninstall
+
+      - name: Pod statuses and logs
+        if: failure()
+        run: hack/kind-install.sh diagnose

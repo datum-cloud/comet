@@ -1,0 +1,103 @@
+# What a deployment repo would apply for the fake element: a rollout policy, a
+# platform served by the reference provider, the element with its reach, a
+# binding, the one interface the element has, and a shadow enrollment.
+# ${ELEMENT_IP} is the fake element's pod address; hack/kind-install.sh sets
+# it with envsubst. Every object carries the deployment-repo writer label.
+apiVersion: comet.datumapis.com/v1alpha1
+kind: RolloutPolicy
+metadata:
+  name: default
+  namespace: comet-system
+  labels:
+    comet.datumapis.com/managed-by: deployment-repo
+spec:
+  stabilizationSeconds: 60
+  applyTimeoutSeconds: 30
+---
+apiVersion: comet.datumapis.com/v1alpha1
+kind: Platform
+metadata:
+  name: reference
+  namespace: comet-system
+  labels:
+    comet.datumapis.com/managed-by: deployment-repo
+spec:
+  provider: reference
+  providerPlatform: reference-os
+  semanticsVersion: 1.0.0
+  # Everything the reference provider can own. A subset is refused at staging,
+  # because the provider renders the shared subtrees as well.
+  ownedPaths:
+  - /interfaces/interface[name=*]
+  - /lacp/interfaces
+  - /network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]
+  - /network-instances/network-instance[name=default]/protocols/protocol[identifier=STATIC][name=STATIC]
+  - /network-instances/network-instance[name=default]/vlans
+  - /routing-policy/defined-sets/prefix-sets
+  - /routing-policy/policy-definitions
+  neverOwnedPaths:
+  - /interfaces/interface[name=mgmt0]
+  - /network-instances/network-instance[name=mgmt]
+---
+apiVersion: comet.datumapis.com/v1alpha1
+kind: NetworkElement
+metadata:
+  name: fake-element
+  namespace: comet-system
+  labels:
+    comet.datumapis.com/managed-by: deployment-repo
+spec:
+  site: example-site
+  serial: SN0001
+  failureDomain: rack-1
+  reach:
+    platformRef:
+      name: reference
+    credentialsRef:
+      name: fake-element
+    gnmi:
+      addresses:
+      - "${ELEMENT_IP}"
+      port: 9339
+      tlsServerName: fake-element
+      caBundleRef:
+        name: fake-element
+        key: ca.crt
+---
+apiVersion: comet.datumapis.com/v1alpha1
+kind: NetworkElementBinding
+metadata:
+  name: fake-element
+  namespace: comet-system
+  labels:
+    comet.datumapis.com/managed-by: deployment-repo
+spec:
+  selector:
+    name: fake-element
+  role: tor
+---
+apiVersion: comet.datumapis.com/v1alpha1
+kind: Interface
+metadata:
+  name: fake-element-eth1
+  namespace: comet-system
+  labels:
+    comet.datumapis.com/managed-by: deployment-repo
+spec:
+  networkElementRef:
+    name: fake-element
+  name: eth1
+  type: Ethernet
+  mtu: 1500
+---
+apiVersion: comet.datumapis.com/v1alpha1
+kind: Enrollment
+metadata:
+  name: fake-element
+  namespace: comet-system
+  labels:
+    comet.datumapis.com/managed-by: deployment-repo
+spec:
+  source: Shadow
+  rolloutPolicyRef:
+    name: default

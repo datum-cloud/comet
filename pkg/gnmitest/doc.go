@@ -5,7 +5,8 @@
 // Package gnmitest is an in-memory fake gNMI target for tests in comet and in
 // provider repositories.
 //
-// Start serves gNMI over a real TLS listener on 127.0.0.1 and holds a JSON
+// Start serves gNMI over a real TLS listener, on 127.0.0.1 unless
+// Config.ListenAddress names another address, and holds a JSON
 // config tree. It implements Capabilities, Get, Set and Subscribe, reports a
 // configurable identity (chassis serial and software version, at the
 // OpenConfig platform and system paths), and, when enabled, the gNMI

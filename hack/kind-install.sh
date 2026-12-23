@@ -64,7 +64,17 @@ spec:
       role: closed
   policyTypes: [Egress]
 POLICY
-  if connect closed; then
+  # The CNI programs a new policy a moment after the API accepts it.
+  local enforced=false
+  for _ in $(seq 1 10); do
+    if ! connect closed; then
+      enforced=true
+      break
+    fi
+    sleep 3
+  done
+  if [[ "$enforced" != true ]]; then
+    kubectl -n kube-system get daemonsets,pods -o wide
     echo "::error::the cluster does not enforce NetworkPolicy, so the bundle's isolation is not tested"
     exit 1
   fi

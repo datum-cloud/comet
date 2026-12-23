@@ -64,13 +64,14 @@ tests:
       exp_annotations:
         summary: An element has had no verified gNMI session for 10 minutes.
         description: "The agent's gNMI session to element site/r1 has not been Verified for 10 minutes."
-  - eval_time: 12m
+  # The stale series' last sample is at 5m, and a sample is read for 5 minutes.
+  - eval_time: 8m
     alertname: CometAgentHeartbeatStale
     exp_alerts:
     - exp_labels: {severity: critical, namespace: site, deployment: r1}
       exp_annotations:
         summary: An agent's heartbeat for a ConfigDeployment is older than 60 seconds.
-        description: "The heartbeat of ConfigDeployment site/r1 is 7m 0s old. This alert cannot see a stopped agent: an agent that stops exports no heartbeat series, and a missing series fires nothing. Watch the agent Deployment's availability for that."
+        description: "The heartbeat of ConfigDeployment site/r1 is 3m 0s old. This alert cannot see a stopped agent: an agent that stops exports no heartbeat series, and a missing series fires nothing. Watch the agent Deployment's availability for that."
   - eval_time: 12m
     alertname: CometReleaseFailedUnverified
     exp_alerts:

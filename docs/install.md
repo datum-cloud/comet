@@ -114,7 +114,8 @@ its three files every `--reload-interval` (1 minute by default) and, when they
 change and load together, serves the new certificate and trusts the new CA on
 its next connection. If the files do not load together, as in the middle of a
 renewal, it keeps serving the current ones and tries again. When a provider
-swaps, it gives open connections 5 seconds to finish and then closes them.
+swaps, it gives open connections 3 seconds to finish and then closes them,
+including one that never completes its TLS handshake.
 
 A CA renewal keeps the key, so leaves signed earlier still verify. cert-manager
 1.18 and later default to a new key on every renewal, so the bundle sets

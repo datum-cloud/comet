@@ -12,21 +12,13 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
 
-// gracefulStopTimeout is how long Serve lets open connections and calls finish
-// after ctx is done before it closes them. A connection that never starts its
-// handshake would otherwise hold the stop for gRPC's connection timeout, 120
-// seconds.
-const gracefulStopTimeout = 5 * time.Second
-
 // Serve registers impl on a gRPC server and serves it on lis until ctx is
-// done, then stops gracefully, closing what is still open after
-// gracefulStopTimeout, and returns nil.
+// done, then stops gracefully and returns nil.
 //
 // On a Unix socket listener tlsConfig must be nil: the socket's file
 // permissions are its access control (see [ListenUnix]). On any other
@@ -56,18 +48,7 @@ func Serve(ctx context.Context, lis net.Listener, impl ProviderServer, tlsConfig
 	go func() {
 		select {
 		case <-ctx.Done():
-			graceful := make(chan struct{})
-			go func() {
-				srv.GracefulStop()
-				close(graceful)
-			}()
-			timer := time.NewTimer(gracefulStopTimeout)
-			defer timer.Stop()
-			select {
-			case <-graceful:
-			case <-timer.C:
-				srv.Stop()
-			}
+			srv.GracefulStop()
 		case <-stopped:
 		}
 	}()

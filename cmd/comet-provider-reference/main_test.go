@@ -194,9 +194,11 @@ func TestServeRenewedFiles(t *testing.T) {
 		t.Fatalf("Describe before the renewal: %v", err)
 	}
 
-	// A connection that never starts its handshake. A graceful stop waits for
-	// it for gRPC's 120 second connection timeout, so without a bound the
-	// swap below would leave the provider unable to answer for two minutes.
+	// A connection that never starts its handshake. gRPC does not track it, so
+	// stopping the old server cannot close it, and the old server's Serve
+	// waits on it for the 120 second connection timeout. Without the swap
+	// closing it, the provider could not answer for two minutes after the
+	// renewal, and the 15 second limit below would be missed.
 	stalled, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +215,7 @@ func TestServeRenewedFiles(t *testing.T) {
 	}
 
 	install(ca2, server2, serverKey2)
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		err := dialWith(ca2, client2, clientKey2, addr)
 		if err == nil {

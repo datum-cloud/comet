@@ -31,6 +31,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -121,16 +122,74 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// swapGrace is how long a stopped server's connections have to finish before
+// they are closed.
+const swapGrace = 3 * time.Second
+
 // handoff lets one server stop and the next take over the same TCP socket.
-// Closing it only interrupts the pending Accept, so the stopped server's
-// accept loop ends and cannot take a connection meant for its successor, and
-// a connection that arrives in between waits in the backlog. Reset clears the
+// Closing it interrupts the pending Accept, so the stopped server's accept
+// loop ends and cannot take a connection meant for its successor, and a
+// connection that arrives in between waits in the backlog. Reset clears the
 // interruption for the next server.
-type handoff struct{ *net.TCPListener }
+//
+// It also tracks the connections it hands out, and closes those still open
+// swapGrace after a close. gRPC does not track a connection until its TLS
+// handshake is done, so Stop cannot close one that never handshakes, and the
+// stopped server's Serve would wait on it for gRPC's 120 second connection
+// timeout while the next server could not start.
+type handoff struct {
+	*net.TCPListener
+	mu    sync.Mutex
+	conns map[*trackedConn]struct{}
+}
 
-func (h handoff) Close() error { return h.SetDeadline(time.Unix(1, 0)) }
+func newHandoff(lis *net.TCPListener) *handoff {
+	return &handoff{TCPListener: lis, conns: map[*trackedConn]struct{}{}}
+}
 
-func (h handoff) Reset() error { return h.SetDeadline(time.Time{}) }
+func (h *handoff) Accept() (net.Conn, error) {
+	c, err := h.TCPListener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	t := &trackedConn{Conn: c, h: h}
+	h.mu.Lock()
+	h.conns[t] = struct{}{}
+	h.mu.Unlock()
+	return t, nil
+}
+
+func (h *handoff) Close() error {
+	h.mu.Lock()
+	open := make([]*trackedConn, 0, len(h.conns))
+	for c := range h.conns {
+		open = append(open, c)
+	}
+	h.mu.Unlock()
+	// Only the connections open now belong to the server that is stopping:
+	// no other has accepted since, and the next one starts after this one has
+	// returned.
+	time.AfterFunc(swapGrace, func() {
+		for _, c := range open {
+			_ = c.Close()
+		}
+	})
+	return h.SetDeadline(time.Unix(1, 0))
+}
+
+func (h *handoff) Reset() error { return h.SetDeadline(time.Time{}) }
+
+type trackedConn struct {
+	net.Conn
+	h *handoff
+}
+
+func (c *trackedConn) Close() error {
+	c.h.mu.Lock()
+	delete(c.h.conns, c)
+	c.h.mu.Unlock()
+	return c.Conn.Close()
+}
 
 func serve(ctx context.Context, o options, stderr io.Writer) error {
 	if o.unixSocket != "" {
@@ -152,7 +211,7 @@ func serve(ctx context.Context, o options, stderr io.Writer) error {
 		return err
 	}
 	defer func() { _ = lis.Close() }()
-	shared := handoff{lis.(*net.TCPListener)}
+	shared := newHandoff(lis.(*net.TCPListener))
 	_, _ = fmt.Fprintf(stderr, "%s: serving on %s\n", name, lis.Addr())
 	for {
 		if err := shared.Reset(); err != nil {

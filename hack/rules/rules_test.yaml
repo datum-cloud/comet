@@ -1,0 +1,206 @@
+# Rule tests for config/monitoring/rules.yaml, run by `task test-rules`.
+# Every series carries a pod label, as the leader's series do after a scrape.
+rule_files:
+- rules.yaml
+
+evaluation_interval: 30s
+
+tests:
+# Each alert fires once, by name, on its failing series, and not on the healthy
+# series beside it.
+- name: each alert fires on its failing series
+  interval: 30s
+  input_series:
+  - series: comet_config_deployments_with_condition{pod="c1", condition="Degraded"}
+    values: "1+0x40"
+  - series: comet_config_deployments_with_condition{pod="c1", condition="RecoveryConflict"}
+    values: "2+0x40"
+  - series: comet_config_deployments_with_condition{pod="c1", condition="Drifted"}
+    values: "1+0x40"
+  - series: comet_agent_gnmi_session_state{pod="a1", namespace="site", element="r1", state="Verified"}
+    values: "0+0x40"
+  - series: comet_agent_gnmi_session_state{pod="a1", namespace="site", element="r1", state="Failed"}
+    values: "1+0x40"
+  - series: comet_agent_gnmi_session_state{pod="a1", namespace="site", element="r2", state="Verified"}
+    values: "1+0x40"
+  - series: comet_agent_heartbeat_timestamp_seconds{pod="a1", namespace="site", deployment="r1"}
+    values: "0+30x10"
+  - series: comet_agent_heartbeat_timestamp_seconds{pod="a1", namespace="site", deployment="r2"}
+    values: "0+30x40"
+  - series: comet_release_authorizations_failed{pod="c1", type="Release", recovery_verified="false"}
+    values: "1+0x40"
+  - series: comet_release_authorizations_failed{pod="c1", type="DriftRestore", recovery_verified="true"}
+    values: "3+0x40"
+  - series: comet_release_stuck_targets{pod="c1", reason="EpochPending"}
+    values: "1+0x40"
+  - series: comet_release_stuck_targets{pod="c1", reason="Paused"}
+    values: "0+0x40"
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: CometDeploymentDegraded
+    exp_alerts:
+    - exp_labels: {severity: critical}
+      exp_annotations:
+        summary: A ConfigDeployment is Degraded.
+        description: "1 ConfigDeployment(s) have Degraded True: recovery on an element failed, and the element needs attention."
+  - eval_time: 12m
+    alertname: CometDeploymentRecoveryConflict
+    exp_alerts:
+    - exp_labels: {severity: critical}
+      exp_annotations:
+        summary: A ConfigDeployment is in recovery conflict.
+        description: "2 ConfigDeployment(s) have RecoveryConflict True: the element's state cannot be reconciled with the epoch in flight, and a person has to decide."
+  - eval_time: 12m
+    alertname: CometDeploymentDrifted
+    exp_alerts:
+    - exp_labels: {severity: warning}
+      exp_annotations:
+        summary: A ConfigDeployment has drifted.
+        description: "1 ConfigDeployment(s) have Drifted True: an element's running configuration differs from its committed revision."
+  - eval_time: 12m
+    alertname: CometElementNoVerifiedSession
+    exp_alerts:
+    - exp_labels: {severity: warning, namespace: site, element: r1}
+      exp_annotations:
+        summary: An element has had no verified gNMI session for 10 minutes.
+        description: "The agent's gNMI session to element site/r1 has not been Verified for 10 minutes."
+  - eval_time: 12m
+    alertname: CometAgentHeartbeatStale
+    exp_alerts:
+    - exp_labels: {severity: critical, namespace: site, deployment: r1}
+      exp_annotations:
+        summary: An agent's heartbeat for a ConfigDeployment is older than 60 seconds.
+        description: "The heartbeat of ConfigDeployment site/r1 is 7m 0s old. This alert cannot see a stopped agent: an agent that stops exports no heartbeat series, and a missing series fires nothing. Watch the agent Deployment's availability for that."
+  - eval_time: 12m
+    alertname: CometReleaseFailedUnverified
+    exp_alerts:
+    - exp_labels: {severity: critical, type: Release}
+      exp_annotations:
+        summary: A Release release failed and its recovery is not verified.
+        description: "1 Release release(s) are Failed without recoveryVerified. They hold back later releases until a repair clears them."
+  - eval_time: 12m
+    alertname: CometReleaseTargetStuck
+    exp_alerts:
+    - exp_labels: {severity: warning, reason: EpochPending}
+      exp_annotations:
+        summary: A release target is stuck, reason EpochPending.
+        description: "1 release(s) have TargetStuck True with reason EpochPending: the agent has not accepted the epoch within the controller's --stuck-target-after."
+
+# Healthy series raise nothing.
+- name: no alert fires on healthy series
+  interval: 30s
+  input_series:
+  - series: comet_config_deployments_with_condition{pod="c1", condition="Degraded"}
+    values: "0+0x40"
+  - series: comet_config_deployments_with_condition{pod="c1", condition="RecoveryConflict"}
+    values: "0+0x40"
+  - series: comet_config_deployments_with_condition{pod="c1", condition="Drifted"}
+    values: "0+0x40"
+  - series: comet_agent_gnmi_session_state{pod="a1", namespace="site", element="r1", state="Verified"}
+    values: "1+0x40"
+  - series: comet_agent_gnmi_session_state{pod="a1", namespace="site", element="r1", state="Lost"}
+    values: "0+0x40"
+  - series: comet_agent_heartbeat_timestamp_seconds{pod="a1", namespace="site", deployment="r1"}
+    values: "0+30x40"
+  - series: comet_release_authorizations_failed{pod="c1", type="Release", recovery_verified="false"}
+    values: "0+0x40"
+  - series: comet_release_authorizations_failed{pod="c1", type="Release", recovery_verified="true"}
+    values: "0+0x40"
+  - series: comet_release_stuck_targets{pod="c1", reason="EpochPending"}
+    values: "0+0x40"
+  alert_rule_test:
+  - {eval_time: 12m, alertname: CometDeploymentDegraded, exp_alerts: []}
+  - {eval_time: 12m, alertname: CometDeploymentRecoveryConflict, exp_alerts: []}
+  - {eval_time: 12m, alertname: CometDeploymentDrifted, exp_alerts: []}
+  - {eval_time: 12m, alertname: CometElementNoVerifiedSession, exp_alerts: []}
+  - {eval_time: 12m, alertname: CometAgentHeartbeatStale, exp_alerts: []}
+  - {eval_time: 12m, alertname: CometReleaseFailedUnverified, exp_alerts: []}
+  - {eval_time: 12m, alertname: CometReleaseTargetStuck, exp_alerts: []}
+
+# A release whose recovery is verified is not an alert, however many there are.
+- name: a failed release with verified recovery raises nothing
+  interval: 30s
+  input_series:
+  - series: comet_release_authorizations_failed{pod="c1", type="Release", recovery_verified="true"}
+    values: "4+0x40"
+  - series: comet_release_authorizations_failed{pod="c1", type="Release", recovery_verified="false"}
+    values: "0+0x40"
+  alert_rule_test:
+  - {eval_time: 12m, alertname: CometReleaseFailedUnverified, exp_alerts: []}
+
+# The element has had no verified session from the start. The alert stays
+# silent at 9 minutes and fires at 10.
+- name: the session alert waits 10 minutes
+  interval: 30s
+  input_series:
+  - series: comet_agent_gnmi_session_state{pod="a1", namespace="site", element="r1", state="Verified"}
+    values: "0+0x60"
+  alert_rule_test:
+  - {eval_time: 5m, alertname: CometElementNoVerifiedSession, exp_alerts: []}
+  - {eval_time: 9m, alertname: CometElementNoVerifiedSession, exp_alerts: []}
+  - {eval_time: 9m30s, alertname: CometElementNoVerifiedSession, exp_alerts: []}
+  - eval_time: 10m
+    alertname: CometElementNoVerifiedSession
+    exp_alerts:
+    - exp_labels: {severity: warning, namespace: site, element: r1}
+      exp_annotations:
+        summary: An element has had no verified gNMI session for 10 minutes.
+        description: "The agent's gNMI session to element site/r1 has not been Verified for 10 minutes."
+
+# The heartbeat is 60 seconds old at 6 minutes and older after.
+- name: the heartbeat alert has a fixed threshold of 60 seconds
+  interval: 30s
+  input_series:
+  - series: comet_agent_heartbeat_timestamp_seconds{pod="a1", namespace="site", deployment="r1"}
+    values: "0+30x10"
+  alert_rule_test:
+  - {eval_time: 5m30s, alertname: CometAgentHeartbeatStale, exp_alerts: []}
+  - {eval_time: 6m, alertname: CometAgentHeartbeatStale, exp_alerts: []}
+  - eval_time: 6m30s
+    alertname: CometAgentHeartbeatStale
+    exp_alerts:
+    - exp_labels: {severity: critical, namespace: site, deployment: r1}
+      exp_annotations:
+        summary: An agent's heartbeat for a ConfigDeployment is older than 60 seconds.
+        description: "The heartbeat of ConfigDeployment site/r1 is 1m 30s old. This alert cannot see a stopped agent: an agent that stops exports no heartbeat series, and a missing series fires nothing. Watch the agent Deployment's availability for that."
+
+# A standby replica reports none of the series. Nothing fires, whatever else
+# the scrape returns.
+- name: no series, no alert
+  interval: 30s
+  input_series:
+  - series: up{job="comet-controller", pod="c2"}
+    values: "1+0x60"
+  alert_rule_test:
+  - {eval_time: 1m, alertname: CometDeploymentDegraded, exp_alerts: []}
+  - {eval_time: 15m, alertname: CometDeploymentDegraded, exp_alerts: []}
+  - {eval_time: 15m, alertname: CometDeploymentRecoveryConflict, exp_alerts: []}
+  - {eval_time: 15m, alertname: CometDeploymentDrifted, exp_alerts: []}
+  - {eval_time: 15m, alertname: CometElementNoVerifiedSession, exp_alerts: []}
+  - {eval_time: 15m, alertname: CometAgentHeartbeatStale, exp_alerts: []}
+  - {eval_time: 15m, alertname: CometReleaseFailedUnverified, exp_alerts: []}
+  - {eval_time: 15m, alertname: CometReleaseTargetStuck, exp_alerts: []}
+
+# A change of leader leaves a gap in the series. A firing alert keeps firing
+# through it, and resolves only after the hold of 5 minutes.
+- name: a gap in the series does not resolve a firing alert
+  interval: 30s
+  input_series:
+  - series: comet_config_deployments_with_condition{pod="c1", condition="Degraded"}
+    values: "1 1 1 stale"
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: CometDeploymentDegraded
+    exp_alerts:
+    - exp_labels: {severity: critical}
+      exp_annotations:
+        summary: A ConfigDeployment is Degraded.
+        description: "1 ConfigDeployment(s) have Degraded True: recovery on an element failed, and the element needs attention."
+  - eval_time: 4m
+    alertname: CometDeploymentDegraded
+    exp_alerts:
+    - exp_labels: {severity: critical}
+      exp_annotations:
+        summary: A ConfigDeployment is Degraded.
+        description: "1 ConfigDeployment(s) have Degraded True: recovery on an element failed, and the element needs attention."
+  - {eval_time: 8m, alertname: CometDeploymentDegraded, exp_alerts: []}

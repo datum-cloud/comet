@@ -49,6 +49,7 @@ rules:
   - bgppeergroups
   verbs:
   - create
+  - delete
   - update
 - apiGroups:
   - comet.datumapis.com

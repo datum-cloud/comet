@@ -32,14 +32,15 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
-// Galactic's kinds are read, never written. The module writes the two kinds it
-// owns in the installation namespace only, takes a lease there, and reports
-// with events about any object, so it also creates events in the namespaces of
-// Galactic's topologies.
+// Galactic's kinds are read, never written. The module writes and deletes the
+// two kinds it owns in the installation namespace only; RBAC cannot tell a
+// writer's objects apart, so remove deletes only those with the module's
+// label. It takes a lease there, and reports with events about any object, so
+// it also creates events in the namespaces of Galactic's topologies.
 //
 // +kubebuilder:rbac:groups=galactic.datumapis.com,resources=fabrictopologies;fabricendpoints;bgprouters;bgppeerprofiles;bgppolicies;bgppeers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=networkelements;bgpneighbors;bgppeergroups,verbs=get;list;watch
-// +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors;bgppeergroups,verbs=create;update
+// +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors;bgppeergroups,verbs=create;update;delete
 // +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors/status,verbs=patch
 // +kubebuilder:rbac:groups="";events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,namespace=comet-system,resources=leases,verbs=get;create;update
@@ -161,7 +162,8 @@ var inputChanged = predicate.Funcs{
 }
 
 // Reconcile writes the neighbors and peer groups that the fabric's topologies
-// want, and reports on them. It deletes nothing.
+// want, and reports on them. It then removes what no session wants, node side
+// first (see remove).
 func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	in, err := r.read(ctx)
 	if err != nil {
@@ -169,9 +171,11 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	var sessions []*session
+	incomplete := false
 	for _, namespace := range slices.Sorted(maps.Keys(in)) {
 		p := planNamespace(in[namespace])
 		r.report(&p)
+		incomplete = incomplete || len(p.events) > 0
 		sessions = append(sessions, p.sessions...)
 	}
 
@@ -189,6 +193,12 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			neighbors[s.neighbor.Name] = true
 			errs = append(errs, r.writeNeighbor(ctx, s))
 		}
+	}
+
+	// A held or invalid topology yields no sessions though its pairings go on,
+	// so what the plans want is incomplete and nothing is removed.
+	if !incomplete {
+		errs = append(errs, r.remove(ctx, neighbors, groups))
 	}
 
 	return reconcile.Result{}, errors.Join(errs...)
@@ -316,6 +326,7 @@ func (r *reconciler) writeNeighbor(ctx context.Context, s *session) error {
 	want := s.neighbor
 	want.Namespace = r.namespace
 	want.Labels = map[string]string{cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByCometGalactic}
+	want.Annotations = map[string]string{AnnotationNodeSide: s.nodeSide}
 	var have cometv1alpha1.BGPNeighbor
 	err := r.live.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	switch {
@@ -330,8 +341,12 @@ func (r *reconciler) writeNeighbor(ctx context.Context, s *session) error {
 		r.reportNotOwned(&have, "BGPNeighbor")
 
 		return nil
-	case !equality.Semantic.DeepEqual(have.Spec, want.Spec):
+	case !equality.Semantic.DeepEqual(have.Spec, want.Spec) || have.Annotations[AnnotationNodeSide] != s.nodeSide:
 		have.Spec = want.Spec
+		if have.Annotations == nil {
+			have.Annotations = map[string]string{}
+		}
+		have.Annotations[AnnotationNodeSide] = s.nodeSide
 		if err := r.client.Update(ctx, &have); err != nil {
 			return wrap("update neighbor "+want.Name, err)
 		}
@@ -362,6 +377,8 @@ func (r *reconciler) reportElement(ctx context.Context, n *cometv1alpha1.BGPNeig
 	}
 	before := n.DeepCopy()
 	meta.SetStatusCondition(&n.Status.Conditions, condition)
+	// A session that is wanted again is not waiting for the node side.
+	meta.RemoveStatusCondition(&n.Status.Conditions, ConditionAwaitingNodeSide)
 	n.Status.ObservedGeneration = n.Generation
 	if equality.Semantic.DeepEqual(before.Status, n.Status) {
 		return nil

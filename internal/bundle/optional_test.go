@@ -21,6 +21,8 @@ import (
 const (
 	galacticName = "comet-galactic"
 	fleetName    = "comet-inventory-fleet"
+	// centralName is the account and role of the central part, apart from the site part's.
+	centralName = "comet-inventory-fleet-central"
 
 	galacticIdentity = "--writer-identity=comet-galactic=system:serviceaccount:comet-system:comet-galactic"
 	fleetIdentity    = "--writer-identity=fleet-sync=system:serviceaccount:comet-system:comet-inventory-fleet"
@@ -49,7 +51,7 @@ func hasArgPrefix(args []string, prefix string) bool {
 // requireRunning checks what every comet Deployment promises: 2 replicas,
 // leader election, a component image, a metrics port and probes on a health
 // port, and a service account of its own name.
-func requireRunning(t *testing.T, d *appsv1.Deployment) {
+func requireRunning(t *testing.T, d *appsv1.Deployment, account string) {
 	t.Helper()
 	if d.Spec.Replicas == nil || *d.Spec.Replicas != 2 {
 		t.Errorf("%s replicas = %v, want 2", d.Name, d.Spec.Replicas)
@@ -65,8 +67,8 @@ func requireRunning(t *testing.T, d *appsv1.Deployment) {
 	if !slices.Contains(c.Args, "--metrics-bind-address=:8080") {
 		t.Errorf("%s does not serve metrics on :8080: %v", d.Name, c.Args)
 	}
-	if spec.ServiceAccountName != d.Name {
-		t.Errorf("%s runs as service account %q", d.Name, spec.ServiceAccountName)
+	if spec.ServiceAccountName != account {
+		t.Errorf("%s runs as service account %q, want %q", d.Name, spec.ServiceAccountName, account)
 	}
 	name, _, _ := strings.Cut(c.Image, ":")
 	if !slices.Contains(componentImages, name) || !strings.Contains(c.Image, ":") {
@@ -145,7 +147,7 @@ func TestSelectingNothingRendersTheCore(t *testing.T) {
 func TestGalacticModule(t *testing.T) {
 	b := renderWith(t, "galactic")
 	d := deployment(t, b, galacticName)
-	requireRunning(t, d)
+	requireRunning(t, d, galacticName)
 	if !slices.Contains(d.Spec.Template.Spec.Containers[0].Args, "--installation-namespace="+namespace) {
 		t.Errorf("the module does not name the installation namespace: %v", d.Spec.Template.Spec.Containers[0].Args)
 	}
@@ -324,10 +326,26 @@ func TestBothComponentsTogether(t *testing.T) {
 	}
 }
 
+// TestCentralAndSitePartsShareACluster: a cluster that is both the central
+// cluster and a site holds both parts, so nothing they render may collide.
+func TestCentralAndSitePartsShareACluster(t *testing.T) {
+	site := renderWith(t, "fleet-sync-site")
+	central := render(t, "fleet-sync")
+	seen := map[string]bool{}
+	for _, u := range site {
+		seen[u.GetKind()+"/"+u.GetNamespace()+"/"+u.GetName()] = true
+	}
+	for _, u := range central {
+		if id := u.GetKind() + "/" + u.GetNamespace() + "/" + u.GetName(); seen[id] {
+			t.Errorf("the central part and the site part both render %s", id)
+		}
+	}
+}
+
 func TestFleetSyncCentral(t *testing.T) {
 	b := render(t, "fleet-sync")
 	d := deployment(t, b, fleetName)
-	requireRunning(t, d)
+	requireRunning(t, d, centralName)
 
 	// The arguments name files, and every file is in a mounted volume.
 	spec := d.Spec.Template.Spec
@@ -372,14 +390,19 @@ func TestFleetSyncCentral(t *testing.T) {
 		t.Errorf("the central part renders %d Secrets; the installer supplies them", n)
 	}
 	cm := get[corev1.ConfigMap](t, b, "ConfigMap", "comet-inventory-fleet")
-	for _, key := range []string{"fleet-namespace", "clusters.yaml", "platforms.yaml"} {
+	for _, key := range []string{"clusters.yaml", "platforms.yaml"} {
 		if cm.Data[key] == "" {
 			t.Errorf("the ConfigMap has no %s", key)
 		}
 	}
+	// The namespace is empty, so the sync refuses to start until it is set; a
+	// placeholder text would pass the sync's own check.
+	if v, ok := cm.Data["fleet-namespace"]; !ok || v != "" {
+		t.Errorf("the ConfigMap's fleet-namespace = %q (present %t), want present and empty", v, ok)
+	}
 
 	// Its only access in the central cluster is its election.
-	role := get[rbacv1.Role](t, b, "Role", fleetName)
+	role := get[rbacv1.Role](t, b, "Role", centralName)
 	for _, r := range role.Rules {
 		for _, res := range r.Resources {
 			if res != "leases" && res != "events" {
@@ -390,8 +413,8 @@ func TestFleetSyncCentral(t *testing.T) {
 	if secretsRules(role.Rules) || len(b.of("ClusterRole")) != 0 || len(b.of("ClusterRoleBinding")) != 0 {
 		t.Error("the central part grants Secrets or cluster-wide access")
 	}
-	rb := get[rbacv1.RoleBinding](t, b, "RoleBinding", fleetName)
-	if rb.RoleRef.Name != role.Name || !slices.Equal(rb.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: fleetName, Namespace: namespace}}) {
+	rb := get[rbacv1.RoleBinding](t, b, "RoleBinding", centralName)
+	if rb.RoleRef.Name != role.Name || !slices.Equal(rb.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: centralName, Namespace: namespace}}) {
 		t.Errorf("the RoleBinding is %+v for %+v", rb.RoleRef, rb.Subjects)
 	}
 }

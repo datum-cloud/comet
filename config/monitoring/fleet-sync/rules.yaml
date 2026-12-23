@@ -20,11 +20,14 @@ spec:
       # finds Fleet answering while the last pass succeeded. A healthy sync
       # therefore reads under 15 seconds, and 30 more for the scrape lag.
       # While Fleet does not answer, or a pass fails for any site, the series
-      # only grows. 300 seconds is 5 minutes of that, ten times the healthy
-      # reading, and long enough to ride out a failed pass's first retries.
-      # A new leader starts its count at its own start, so a change of leader
-      # resets it.
+      # only grows. 300 seconds is 5 minutes of that, about seven times
+      # the worst healthy reading, and long enough to ride out a failed pass's first retries.
+      # The count starts when a replica starts, not when it takes the lease, so
+      # a standby that has run for hours reads old until its first pass or probe
+      # after it becomes leader, a few seconds. The one minute of "for" keeps
+      # that gap from alerting.
       expr: max(comet_inventory_fleet_seconds_since_last_sync) > 300
+      for: 1m
       keep_firing_for: 5m
       labels:
         severity: warning

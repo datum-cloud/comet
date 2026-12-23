@@ -248,16 +248,17 @@ ConfigMap `comet-inventory-fleet`, and a network policy. You supply:
 
 | Value | Where | Notes |
 |---|---|---|
-| Fleet namespace | ConfigMap key `fleet-namespace` | The Fleet namespace that holds the inventory. The placeholder `CHANGE-ME` makes the sync refuse to start |
+| Fleet namespace | ConfigMap key `fleet-namespace` | The Fleet namespace that holds the inventory. Empty in the bundle, and the sync refuses to start while it is |
 | Site clusters | ConfigMap key `clusters.yaml` | One entry per site cluster: `site`, `fleetSite` and `kubeconfig`, the path of that cluster's credential file. The sync refuses to start on an empty list, a repeated site and a missing file |
 | Platform table | ConfigMap key `platforms.yaml` | Fleet `DeviceType` name to comet `Platform` name, under `platforms:` |
 | Credentials | Secret `comet-inventory-fleet-credentials`, which you create | Mounted at `/etc/comet-inventory-fleet/credentials`. It holds `fleet.kubeconfig` for Fleet's API server and one kubeconfig for each site cluster, named by `clusters.yaml`, for example `/etc/comet-inventory-fleet/credentials/site-a.kubeconfig`. The bundle issues and delivers none; the pods wait until the Secret exists |
 | Egress | `comet-inventory-fleet` NetworkPolicy | Only name resolution is open. Add one `ipBlock` rule with the port for the central cluster's API server, for Fleet's and for each site cluster's |
 | Metrics | same policy | Add an ingress rule with a `namespaceSelector` for the monitoring namespace, on port 8080 |
 
-Replace the ConfigMap's keys with a patch in your overlay. Keep the Fleet
-credential read-only: the sync only reads Fleet. Fleet's inventory is
-project-wide, so the central cluster is the one place that holds it.
+Replace the ConfigMap's keys with a patch in your overlay. Run the sync once, in the central
+cluster, because only that cluster reaches Fleet, and give it a read-only Fleet
+credential: the sync only reads Fleet. A cluster that is both the central cluster
+and a site can hold both parts, which are named apart.
 
 **The site part**, `config/fleet-sync-site`, a component for each site cluster.
 It adds the service account `comet-inventory-fleet`, and a Role and RoleBinding
@@ -296,7 +297,7 @@ admitted by the policy of each workload, as for the core.
 
 | Alert | Fires when |
 |---|---|
-| `CometInventoryStale` | `comet_inventory_fleet_seconds_since_last_sync` is over 300 seconds |
+| `CometInventoryStale` | `comet_inventory_fleet_seconds_since_last_sync` has been over 300 seconds for 1 minute |
 
 **The threshold.** The sync resets that series after each pass that wrote
 everything it needed to, and after each probe of Fleet (every 10 seconds by
@@ -304,7 +305,7 @@ default, `--fleet-probe-interval`) that finds Fleet answering while the last
 pass succeeded. A healthy sync therefore reads under 15 seconds, and a scrape
 adds at most 30. While Fleet does not answer, or a site cluster refuses a
 write, nothing resets it and it grows. 300 seconds is 5 minutes of that, and
-leaves a failed pass its first retries. A new leader counts from its own start.
+leaves a failed pass its first retries. The alert waits one more minute (`for: 1m`), because a standby that becomes leader reads old until its first pass or probe, which takes seconds; the count starts when a replica starts, not when it takes the lease.
 To change it, replace the `300` in the alert's expression with a patch in your
 overlay, and the summary, which names the 5 minutes. Only the leading replica
 exports the series, and a missing series fires nothing, as for the core's

@@ -17,7 +17,7 @@ spec:
     metadata:
       labels: *labels
     spec:
-      serviceAccountName: comet-inventory-fleet
+      serviceAccountName: comet-inventory-fleet-central
       securityContext:
         runAsNonRoot: true
         seccompProfile:

@@ -1,5 +1,5 @@
-# The sync's settings. Every value here is a placeholder that the sync refuses
-# to start on until the installer replaces it (a patch in the overlay, or this
+# The sync's settings. Each is empty here, and the sync refuses to start on an
+# empty one until the installer sets it (a patch in the overlay, or this
 # ConfigMap replaced). Credential files are read from the Secret mounted at
 # /etc/comet-inventory-fleet/credentials, so the kubeconfig paths below name
 # keys of that Secret.
@@ -10,7 +10,7 @@ metadata:
   namespace: comet-system
 data:
   # The Fleet namespace that holds the inventory.
-  fleet-namespace: CHANGE-ME
+  fleet-namespace: ""
   # One entry per site cluster: the comet site, the Fleet Site whose facilities
   # the site holds, and the file with the sync's credential for the cluster.
   clusters.yaml: |

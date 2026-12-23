@@ -234,3 +234,73 @@ func TestNeighborStatusWriters(t *testing.T) {
 		return nil
 	})
 }
+
+// Acceptance, unpaired neighbor: a neighbor that no relationship pairs any
+// more, and that waits for the node side to go, keeps following the node
+// side's peer and deployment. Once the peer is gone the module deletes the
+// neighbor, so it never reports a state for a peer that is not there.
+func TestNodeSideUnpaired(t *testing.T) {
+	h := start(t)
+	meshFabric(h)
+	meshTopology(h, galacticv1alpha1.FabricSessionSettings{}, "")
+	h.waitNeighbors(member1, member2)
+	peer := h.nodePeer("m1", tor, galacticv1alpha1.BGPPeerStateEstablished)
+	deployment := h.deployment("m1", "node-m1", "rev-1")
+	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Established", FabricRevision: "rev-1"})
+
+	// The relationship ends. The neighbor toward m1 waits for its peer, and
+	// the one toward m2, which has no peer, goes.
+	h.endMesh()
+	h.waitingOnMember1()
+	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Established", FabricRevision: "rev-1"})
+
+	// The node side changes while nothing pairs the neighbor.
+	h.setPeerState(peer, galacticv1alpha1.BGPPeerStateIdle)
+	h.setApplied(deployment, "rev-2")
+	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Idle", FabricRevision: "rev-2"})
+	// The condition that says it waits, and the spec, are still there.
+	h.waitingOnMember1()
+
+	// The peer goes, and so does the neighbor.
+	h.deletePeer(peer)
+	eventually(t, func() error {
+		got, err := h.neighbors()
+		if err != nil {
+			return err
+		}
+		if n := got[member1]; n != nil {
+			return fmt.Errorf("neighbor toward %s still exists, reporting %+v", member1, n.Status.Galactic)
+		}
+
+		return nil
+	})
+}
+
+// Acceptance, held topology: while Galactic holds the topology, the module
+// leaves its neighbors as they are, and their node side still follows
+// Galactic: a peer that goes leaves peerState empty.
+func TestNodeSideHeld(t *testing.T) {
+	h := start(t)
+	meshFabric(h)
+	meshTopology(h, galacticv1alpha1.FabricSessionSettings{}, "")
+	h.waitNeighbors(member1, member2)
+	peer := h.nodePeer("m1", tor, galacticv1alpha1.BGPPeerStateEstablished)
+	deployment := h.deployment("m1", "node-m1", "rev-1")
+	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Established", FabricRevision: "rev-1"})
+
+	// The relationship now names a peer profile that does not exist, which
+	// Galactic holds the topology for.
+	h.setRelationships(meshOf(galacticv1alpha1.FabricSessionSettings{
+		PeerProfileRef: &galacticv1alpha1.LocalObjectRef{Name: "absent"},
+	}), nil)
+	h.waitEvent(ReasonPeerProfileNotFound, "FabricTopology", "topology", "absent")
+
+	h.setPeerState(peer, galacticv1alpha1.BGPPeerStateActive)
+	h.setApplied(deployment, "rev-2")
+	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", PeerState: "Active", FabricRevision: "rev-2"})
+
+	h.deletePeer(peer)
+	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{Node: "node-m1", FabricRevision: "rev-2"})
+	// Nothing is removed while the topology is held.
+	h.waitNeighbors(member1, member2)
+}

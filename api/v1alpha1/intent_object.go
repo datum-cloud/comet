@@ -84,7 +84,7 @@ func (o *BGPInstance) GetIntentStatus() *IntentStatus { return &o.Status }
 func (o *BGPNeighbor) GetNetworkElementRef() NetworkElementRef { return o.Spec.NetworkElementRef }
 
 // GetIntentStatus implements IntentObject.
-func (o *BGPNeighbor) GetIntentStatus() *IntentStatus { return &o.Status }
+func (o *BGPNeighbor) GetIntentStatus() *IntentStatus { return &o.Status.IntentStatus }
 
 // GetNetworkElementRef implements IntentObject.
 func (o *BGPPeerGroup) GetNetworkElementRef() NetworkElementRef { return o.Spec.NetworkElementRef }

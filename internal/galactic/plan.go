@@ -56,6 +56,9 @@ type session struct {
 	endpoint     string
 	neighbor     *cometv1alpha1.BGPNeighbor
 	group        *cometv1alpha1.BGPPeerGroup
+
+	// nodeSide is the value of AnnotationNodeSide.
+	nodeSide string
 }
 
 // A planEvent is something to tell the operator about a topology that the
@@ -338,6 +341,7 @@ func (g *generator) pair(
 	spec.FamilySettings = mapFamilySettings(familySettings)
 
 	out.topology, out.relationship, out.endpoint, out.neighbor = g.topology, relationship, element.endpoint.Name, neighbor
+	out.nodeSide = nodeSideValue(g.topology.Namespace, member.endpoint.Spec.RouterRef.Name, local)
 	g.out.sessions = append(g.out.sessions, out)
 }
 

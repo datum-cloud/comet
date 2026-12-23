@@ -30,6 +30,7 @@ rules:
   - bgppolicies
   - bgprouters
   - fabricendpoints
+  - fabricrouterdeployments
   - fabrictopologies
   verbs:
   - get
@@ -49,6 +50,7 @@ rules:
   - bgppeergroups
   verbs:
   - create
+  - delete
   - update
 - apiGroups:
   - comet.datumapis.com

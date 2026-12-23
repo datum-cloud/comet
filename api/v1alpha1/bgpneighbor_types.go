@@ -28,8 +28,41 @@ type BGPNeighbor struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	// +required
-	Spec   BGPNeighborSpec `json:"spec"`
-	Status IntentStatus    `json:"status,omitempty"`
+	Spec   BGPNeighborSpec   `json:"spec"`
+	Status BGPNeighborStatus `json:"status,omitempty"`
+}
+
+// BGPNeighborStatus is a neighbor's observed state: the status every intent
+// kind reports, and what comet-galactic reports about the node at the other
+// end of a session it generated.
+type BGPNeighborStatus struct {
+	IntentStatus `json:",inline"`
+
+	// Galactic is the node side of the session, as Galactic reports it. Only
+	// comet-galactic writes it, and only on the neighbors it generated.
+	// +optional
+	Galactic *BGPNeighborGalacticStatus `json:"galactic,omitempty"`
+}
+
+// BGPNeighborGalacticStatus is the other end of a session that Galactic
+// generated: the member router's node, its session state and its fabric
+// revision. A field is empty while Galactic reports nothing for it.
+type BGPNeighborGalacticStatus struct {
+	// Node is the name of the Node the member router runs on.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node,omitempty"`
+
+	// PeerState is the node side's BGP session state, as Galactic's BGPPeer
+	// reports it.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	PeerState string `json:"peerState,omitempty"`
+
+	// FabricRevision is the fabric revision applied on the node.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	FabricRevision string `json:"fabricRevision,omitempty"`
 }
 
 // BGPNeighborSpec is a BGP session's intended configuration.

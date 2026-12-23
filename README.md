@@ -236,6 +236,11 @@ Deployment
   Conditions:
     TYPE     STATUS  REASON           MESSAGE
     Drifted  True    OutOfBandChange  -
+
+Galactic sessions
+  NEIGHBOR      NODE    PEER STATE   FABRIC REVISION
+  leaf1-spine1  node-a  ESTABLISHED  fabric-0a1b2c
+  leaf1-spine2  node-b  -            -
 ```
 
 | Field | Taken from |
@@ -246,6 +251,16 @@ Deployment
 | Applied revision and epoch | `status.appliedRevision` and `status.appliedEpoch` |
 | Staged revision and class | `status.staged.revision` and `status.staged.class` |
 | Drift detected and paths | `status.drift.detectedAt` and `status.drift.paths`. The paths are listed only while the agent reports drift |
+
+The Galactic sessions section lists the element's `BGPNeighbor` objects that
+carry `status.galactic`, which only `comet-galactic` writes, one line each in
+name order. It shows the neighbor's name, the Galactic node, the peer state and
+the fabric revision at the other end, from `status.galactic.node`,
+`status.galactic.peerState` and `status.galactic.fabricRevision`. A neighbor
+with that status is listed even when all three fields are empty. The section is
+left out when none of the element's neighbors carries the status, as it is on a
+cluster without `comet-galactic`. `comet` reads only comet's own API here and
+links no Galactic code.
 
 A value that is not set is shown as `-`. An element with no `ConfigDeployment`
 is shown as not enrolled. An element that does not exist is an error that

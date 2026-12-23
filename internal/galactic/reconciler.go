@@ -17,6 +17,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -32,14 +34,15 @@ import (
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
-// Galactic's kinds are read, never written. The module writes the two kinds it
-// owns in the installation namespace only, takes a lease there, and reports
-// with events about any object, so it also creates events in the namespaces of
-// Galactic's topologies.
+// Galactic's kinds are read, never written. The module writes and deletes the
+// two kinds it owns in the installation namespace only; RBAC cannot tell a
+// writer's objects apart, so remove deletes only those with the module's
+// label. It takes a lease there, and reports with events about any object, so
+// it also creates events in the namespaces of Galactic's topologies.
 //
-// +kubebuilder:rbac:groups=galactic.datumapis.com,resources=fabrictopologies;fabricendpoints;bgprouters;bgppeerprofiles;bgppolicies;bgppeers,verbs=get;list;watch
+// +kubebuilder:rbac:groups=galactic.datumapis.com,resources=fabrictopologies;fabricendpoints;bgprouters;bgppeerprofiles;bgppolicies;bgppeers;fabricrouterdeployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=comet.datumapis.com,resources=networkelements;bgpneighbors;bgppeergroups,verbs=get;list;watch
-// +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors;bgppeergroups,verbs=create;update
+// +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors;bgppeergroups,verbs=create;update;delete
 // +kubebuilder:rbac:groups=comet.datumapis.com,namespace=comet-system,resources=bgpneighbors/status,verbs=patch
 // +kubebuilder:rbac:groups="";events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,namespace=comet-system,resources=leases,verbs=get;create;update
@@ -77,6 +80,10 @@ const (
 )
 
 const action = "Generate"
+
+// fieldManager is the manager that owns the status fields the module applies
+// to a BGPNeighbor, so that comet-controller's conditions stay its own.
+const fieldManager = "comet-galactic"
 
 // Config is what comet-galactic needs to know about the installation.
 type Config struct {
@@ -141,7 +148,10 @@ func (r *reconciler) setup(mgr ctrl.Manager) error {
 		Watches(&galacticv1alpha1.BGPRouter{}, all, spec).
 		Watches(&galacticv1alpha1.BGPPeerProfile{}, all, spec).
 		Watches(&galacticv1alpha1.BGPPolicy{}, all, spec).
-		Watches(&galacticv1alpha1.BGPPeer{}, all, spec).
+		// The node side is reported from status, so a change of the session
+		// state or of the applied revision matters as well.
+		Watches(&galacticv1alpha1.BGPPeer{}, all, builder.WithPredicates(predicate.Or(inputChanged, sessionStateChanged))).
+		Watches(&galacticv1alpha1.FabricRouterDeployment{}, all, builder.WithPredicates(predicate.Or(inputChanged, deploymentReported))).
 		Watches(&cometv1alpha1.NetworkElement{}, all, spec).
 		Watches(&cometv1alpha1.BGPNeighbor{}, all, spec).
 		Watches(&cometv1alpha1.BGPPeerGroup{}, all, spec).
@@ -160,18 +170,51 @@ var inputChanged = predicate.Funcs{
 	},
 }
 
+// sessionStateChanged passes an update that changes a peer's session state.
+var sessionStateChanged = predicate.Funcs{
+	CreateFunc: func(event.CreateEvent) bool { return false },
+	DeleteFunc: func(event.DeleteEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok1 := e.ObjectOld.(*galacticv1alpha1.BGPPeer)
+		after, ok2 := e.ObjectNew.(*galacticv1alpha1.BGPPeer)
+
+		return ok1 && ok2 && before.Status.SessionState != after.Status.SessionState
+	},
+}
+
+// deploymentReported passes an update that changes the revision a deployment
+// reports as applied.
+var deploymentReported = predicate.Funcs{
+	CreateFunc: func(event.CreateEvent) bool { return false },
+	DeleteFunc: func(event.DeleteEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok1 := e.ObjectOld.(*galacticv1alpha1.FabricRouterDeployment)
+		after, ok2 := e.ObjectNew.(*galacticv1alpha1.FabricRouterDeployment)
+
+		return ok1 && ok2 && before.Status.AppliedRevision != after.Status.AppliedRevision
+	},
+}
+
 // Reconcile writes the neighbors and peer groups that the fabric's topologies
-// want, and reports on them. It deletes nothing.
+// want, and reports on them. It then removes what no session wants, node side
+// first (see remove).
 func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	in, err := r.read(ctx)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
+	nodes, err := r.readNodes(ctx)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
 	var sessions []*session
+	incomplete := false
 	for _, namespace := range slices.Sorted(maps.Keys(in)) {
 		p := planNamespace(in[namespace])
 		r.report(&p)
+		incomplete = incomplete || len(p.events) > 0
 		sessions = append(sessions, p.sessions...)
 	}
 
@@ -187,9 +230,18 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	for _, s := range sessions {
 		if !neighbors[s.neighbor.Name] {
 			neighbors[s.neighbor.Name] = true
-			errs = append(errs, r.writeNeighbor(ctx, s))
+			errs = append(errs, r.writeNeighbor(ctx, s, nodes))
 		}
 	}
+
+	// A held or invalid topology yields no sessions though its pairings go on,
+	// so what the plans want is incomplete and nothing is removed.
+	if !incomplete {
+		errs = append(errs, r.remove(ctx, neighbors, groups))
+	}
+	// A neighbor that no session wants any more, or that a held topology left
+	// as it was, still has a node side that Galactic keeps configuring.
+	errs = append(errs, r.reportUnpaired(ctx, neighbors, nodes))
 
 	return reconcile.Result{}, errors.Join(errs...)
 }
@@ -312,10 +364,11 @@ func (r *reconciler) writeGroup(ctx context.Context, want *cometv1alpha1.BGPPeer
 
 // writeNeighbor writes a session's neighbor and reports whether its element
 // exists.
-func (r *reconciler) writeNeighbor(ctx context.Context, s *session) error {
+func (r *reconciler) writeNeighbor(ctx context.Context, s *session, nodes *nodeData) error {
 	want := s.neighbor
 	want.Namespace = r.namespace
 	want.Labels = map[string]string{cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByCometGalactic}
+	want.Annotations = map[string]string{AnnotationNodeSide: s.nodeSide}
 	var have cometv1alpha1.BGPNeighbor
 	err := r.live.Get(ctx, client.ObjectKeyFromObject(want), &have)
 	switch {
@@ -330,19 +383,23 @@ func (r *reconciler) writeNeighbor(ctx context.Context, s *session) error {
 		r.reportNotOwned(&have, "BGPNeighbor")
 
 		return nil
-	case !equality.Semantic.DeepEqual(have.Spec, want.Spec):
+	case !equality.Semantic.DeepEqual(have.Spec, want.Spec) || have.Annotations[AnnotationNodeSide] != s.nodeSide:
 		have.Spec = want.Spec
+		if have.Annotations == nil {
+			have.Annotations = map[string]string{}
+		}
+		have.Annotations[AnnotationNodeSide] = s.nodeSide
 		if err := r.client.Update(ctx, &have); err != nil {
 			return wrap("update neighbor "+want.Name, err)
 		}
 	}
 
-	return r.reportElement(ctx, &have, s)
+	return r.reportElement(ctx, &have, s, nodes)
 }
 
 // reportElement sets the neighbor's ElementFound condition, and emits an event
 // when the element goes missing.
-func (r *reconciler) reportElement(ctx context.Context, n *cometv1alpha1.BGPNeighbor, s *session) error {
+func (r *reconciler) reportElement(ctx context.Context, n *cometv1alpha1.BGPNeighbor, s *session, nodes *nodeData) error {
 	element := n.Spec.NetworkElementRef.Name
 	var found cometv1alpha1.NetworkElement
 	err := r.client.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: element}, &found)
@@ -360,24 +417,87 @@ func (r *reconciler) reportElement(ctx context.Context, n *cometv1alpha1.BGPNeig
 		condition.Message = fmt.Sprintf("NetworkElement %q does not exist in namespace %q; create it, or correct the %s annotation of FabricEndpoint %q",
 			element, r.namespace, ElementAnnotation, s.endpoint)
 	}
-	before := n.DeepCopy()
-	meta.SetStatusCondition(&n.Status.Conditions, condition)
-	n.Status.ObservedGeneration = n.Generation
-	if equality.Semantic.DeepEqual(before.Status, n.Status) {
+	was := meta.FindStatusCondition(n.Status.Conditions, ConditionElementFound)
+	// A session that is wanted again is not waiting for the node side. The
+	// apply below cannot remove a condition another manager wrote.
+	if err := r.clearWaiting(ctx, n); err != nil {
+		return err
+	}
+	// Applying the condition as it stands keeps its transition time, and a
+	// reconcile that changes nothing writes nothing.
+	conditions := []metav1.Condition{}
+	if was != nil {
+		conditions = append(conditions, *was)
+	}
+	meta.SetStatusCondition(&conditions, condition)
+	galactic := nodes.statusOf(n)
+	if was != nil && equality.Semantic.DeepEqual(*was, conditions[0]) && n.Status.ObservedGeneration == n.Generation &&
+		equality.Semantic.DeepEqual(n.Status.Galactic, galactic) {
 		return nil
 	}
-	// The controller writes conditions in the same list, and a merge patch
-	// replaces it, so a patch from a stale read must fail.
-	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
-	if err := r.client.Status().Patch(ctx, n, patch); err != nil {
-		return client.IgnoreNotFound(wrap("patch status of neighbor "+n.Name, err))
+	if err := r.applyStatus(ctx, n, conditions, n.Generation, galactic); err != nil {
+		return client.IgnoreNotFound(wrap("apply status of neighbor "+n.Name, err))
 	}
-	if was := meta.FindStatusCondition(before.Status.Conditions, ConditionElementFound); condition.Status == metav1.ConditionFalse &&
+	if condition.Status == metav1.ConditionFalse &&
 		(was == nil || was.Status != metav1.ConditionFalse) {
 		r.events.Eventf(n, nil, corev1.EventTypeWarning, ReasonElementNotFound, action, "%s", condition.Message)
 	}
 
 	return nil
+}
+
+// clearWaiting removes the AwaitingNodeSide condition from a neighbor that a
+// session wants again.
+func (r *reconciler) clearWaiting(ctx context.Context, n *cometv1alpha1.BGPNeighbor) error {
+	if meta.FindStatusCondition(n.Status.Conditions, ConditionAwaitingNodeSide) == nil {
+		return nil
+	}
+	before := n.DeepCopy()
+	meta.RemoveStatusCondition(&n.Status.Conditions, ConditionAwaitingNodeSide)
+	// The controller writes conditions in the same list, and a merge patch
+	// replaces it, so a patch from a stale read must fail.
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+
+	return client.IgnoreNotFound(wrap("patch status of neighbor "+n.Name, r.client.Status().Patch(ctx, n, patch)))
+}
+
+// applyStatus applies the fields of a neighbor's status that the module owns:
+// the given conditions, the observed generation (when not zero) and the node
+// side. It is a server-side apply under the module's own field manager, so the
+// conditions that comet-controller writes in the same list stay as they are,
+// and a field the module stops reporting is removed. A caller that must keep a
+// field passes it again.
+func (r *reconciler) applyStatus(ctx context.Context, n *cometv1alpha1.BGPNeighbor, conditions []metav1.Condition, observedGeneration int64, galactic *cometv1alpha1.BGPNeighborGalacticStatus) error {
+	status := map[string]any{}
+	if observedGeneration != 0 {
+		status["observedGeneration"] = observedGeneration
+	}
+	if len(conditions) > 0 {
+		list := make([]any, 0, len(conditions))
+		for i := range conditions {
+			c, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&conditions[i])
+			if err != nil {
+				return err
+			}
+			list = append(list, c)
+		}
+		status["conditions"] = list
+	}
+	if galactic != nil {
+		g, err := runtime.DefaultUnstructuredConverter.ToUnstructured(galactic)
+		if err != nil {
+			return err
+		}
+		status["galactic"] = g
+	}
+	apply := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": cometv1alpha1.GroupVersion.String(),
+		"kind":       "BGPNeighbor",
+		"metadata":   map[string]any{"name": n.Name, "namespace": n.Namespace},
+		"status":     status,
+	}}
+
+	return r.client.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(fieldManager), client.ForceOwnership)
 }
 
 func wrap(what string, err error) error {

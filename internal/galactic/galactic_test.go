@@ -596,8 +596,10 @@ func TestOwnership(t *testing.T) {
 
 // Acceptance, access: an identity bound to the generated role cannot create,
 // update or delete any Galactic kind, nor any comet kind other than BGP
-// neighbors and peer groups, which it may create and update, and whose status
-// it may patch. Removing what it wrote is the work of a later change.
+// neighbors and peer groups, which it may create, update and delete one at a
+// time, and whose status it may patch. It may delete no collection of them, and
+// delete nothing outside the installation namespace; TestRemovalLeavesOtherWriters
+// covers what it deletes inside it.
 func TestAccess(t *testing.T) {
 	h := startAPI(t)
 
@@ -624,6 +626,8 @@ func TestAccess(t *testing.T) {
 	allowed := map[string]bool{
 		"comet.datumapis.com/bgpneighbors/create":       true,
 		"comet.datumapis.com/bgpneighbors/update":       true,
+		"comet.datumapis.com/bgpneighbors/delete":       true,
+		"comet.datumapis.com/bgppeergroups/delete":      true,
 		"comet.datumapis.com/bgppeergroups/create":      true,
 		"comet.datumapis.com/bgppeergroups/update":      true,
 		"comet.datumapis.com/bgpneighbors/status/patch": true,
@@ -666,7 +670,7 @@ func TestAccess(t *testing.T) {
 	}
 	// What it reads, it reads in every namespace.
 	for group, resources := range map[string][]string{
-		"galactic.datumapis.com": {"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles", "bgppolicies", "bgppeers"},
+		"galactic.datumapis.com": {"fabrictopologies", "fabricendpoints", "bgprouters", "bgppeerprofiles", "bgppolicies", "bgppeers", "fabricrouterdeployments"},
 		"comet.datumapis.com":    {"networkelements", "bgpneighbors", "bgppeergroups"},
 	} {
 		for _, resource := range resources {

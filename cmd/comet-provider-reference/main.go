@@ -121,12 +121,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// keepOpen stops a server's shutdown from closing the listener, so the next
-// server takes over the same socket and a connection that arrives in between
-// waits in the backlog.
-type keepOpen struct{ net.Listener }
+// handoff lets one server stop and the next take over the same TCP socket.
+// Closing it only interrupts the pending Accept, so the stopped server's
+// accept loop ends and cannot take a connection meant for its successor, and
+// a connection that arrives in between waits in the backlog. Reset clears the
+// interruption for the next server.
+type handoff struct{ *net.TCPListener }
 
-func (keepOpen) Close() error { return nil }
+func (h handoff) Close() error { return h.SetDeadline(time.Unix(1, 0)) }
+
+func (h handoff) Reset() error { return h.SetDeadline(time.Time{}) }
 
 func serve(ctx context.Context, o options, stderr io.Writer) error {
 	if o.unixSocket != "" {
@@ -148,12 +152,16 @@ func serve(ctx context.Context, o options, stderr io.Writer) error {
 		return err
 	}
 	defer func() { _ = lis.Close() }()
+	shared := handoff{lis.(*net.TCPListener)}
 	_, _ = fmt.Fprintf(stderr, "%s: serving on %s\n", name, lis.Addr())
 	for {
+		if err := shared.Reset(); err != nil {
+			return err
+		}
 		runCtx, stop := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() {
-			done <- providerv1alpha1.Serve(runCtx, keepOpen{lis}, reference.New(), tlsConfig)
+			done <- providerv1alpha1.Serve(runCtx, shared, reference.New(), tlsConfig)
 			stop() // a server that failed ends the wait for renewal
 		}()
 		next, nextFingerprint := waitForRenewal(runCtx, o, fingerprint, stderr)

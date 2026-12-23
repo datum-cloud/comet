@@ -148,7 +148,9 @@ tests:
         summary: An element has had no verified gNMI session for 10 minutes.
         description: "The agent's gNMI session to element site/r1 has not been Verified for 10 minutes."
 
-# The heartbeat is 60 seconds old at 6 minutes and older after.
+# The last heartbeat is at 5 minutes. It is 60 seconds old at 6 minutes, which
+# is not over the threshold, and older after. The alert waits a minute more,
+# so that a healthy agent whose heartbeat and scrape both lag does not fire.
 - name: the heartbeat alert has a fixed threshold of 60 seconds
   interval: 30s
   input_series:
@@ -157,13 +159,27 @@ tests:
   alert_rule_test:
   - {eval_time: 5m30s, alertname: CometAgentHeartbeatStale, exp_alerts: []}
   - {eval_time: 6m, alertname: CometAgentHeartbeatStale, exp_alerts: []}
-  - eval_time: 6m30s
+  - {eval_time: 6m30s, alertname: CometAgentHeartbeatStale, exp_alerts: []}
+  - {eval_time: 7m, alertname: CometAgentHeartbeatStale, exp_alerts: []}
+  - eval_time: 7m30s
     alertname: CometAgentHeartbeatStale
     exp_alerts:
     - exp_labels: {severity: critical, namespace: site, deployment: r1}
       exp_annotations:
         summary: An agent's heartbeat for a ConfigDeployment is older than 60 seconds.
-        description: "The heartbeat of ConfigDeployment site/r1 is 1m 30s old. This alert cannot see a stopped agent: an agent that stops exports no heartbeat series, and a missing series fires nothing. Watch the agent Deployment's availability for that."
+        description: "The heartbeat of ConfigDeployment site/r1 is 2m 30s old. This alert cannot see a stopped agent: an agent that stops exports no heartbeat series, and a missing series fires nothing. Watch the agent Deployment's availability for that."
+
+# An agent whose heartbeat lags by 90 seconds for one evaluation, as a 30
+# second heartbeat, a 30 second scrape and a 30 second evaluation can add up
+# to, raises nothing.
+- name: a lagging heartbeat that recovers raises nothing
+  interval: 30s
+  input_series:
+  - series: comet_agent_heartbeat_timestamp_seconds{pod="a1", namespace="site", deployment="r1"}
+    values: "0+30x10 _x3 420+30x20"
+  alert_rule_test:
+  - {eval_time: 7m, alertname: CometAgentHeartbeatStale, exp_alerts: []}
+  - {eval_time: 9m, alertname: CometAgentHeartbeatStale, exp_alerts: []}
 
 # A standby replica reports none of the series. Nothing fires, whatever else
 # the scrape returns.
@@ -204,4 +220,11 @@ tests:
       exp_annotations:
         summary: A ConfigDeployment is Degraded.
         description: "1 ConfigDeployment(s) have Degraded True: recovery on an element failed, and the element needs attention."
-  - {eval_time: 8m, alertname: CometDeploymentDegraded, exp_alerts: []}
+  - eval_time: 5m
+    alertname: CometDeploymentDegraded
+    exp_alerts:
+    - exp_labels: {severity: critical}
+      exp_annotations:
+        summary: A ConfigDeployment is Degraded.
+        description: "1 ConfigDeployment(s) have Degraded True: recovery on an element failed, and the element needs attention."
+  - {eval_time: 7m30s, alertname: CometDeploymentDegraded, exp_alerts: []}

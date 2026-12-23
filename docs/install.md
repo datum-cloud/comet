@@ -7,8 +7,8 @@ tag. The [design](design.md#deployment) says what each part does.
 
 The bundle installs the controller, the agent, their access rules, the
 admission webhook, the network policies and a template for provider
-Deployments. The optional components (the Galactic module and the Fleet sync)
-and alert rules are not in it.
+Deployments. The optional components are the Galactic module, the Fleet sync
+and the monitoring component, which `config/monitoring` holds.
 
 ## Prerequisites
 
@@ -163,9 +163,9 @@ Only the leading replica of the controller and of the agent exports the series. 
 standby exports none, and the rules treat a missing series as no data: none fires on
 it, and none reads it as 0. A firing alert is held for 5 minutes after its series
 vanish (`keep_firing_for`), so a change of leader does not resolve it. This also
-delays a real resolution by up to 5 minutes. The `keepFiringFor` field needs an
-operator version that supports it; an older one drops it, and a firing alert then
-resolves when the series are missing.
+delays a real resolution by up to 5 minutes. The `keepFiringFor` field needs Prometheus
+2.42 or later and an operator whose `PrometheusRule` has it; an older operator drops
+it, and a firing alert then resolves when the series are missing.
 
 | Alert | Fires when |
 |---|---|
@@ -173,7 +173,7 @@ resolves when the series are missing.
 | `CometDeploymentRecoveryConflict` | Any `ConfigDeployment` has `RecoveryConflict` true |
 | `CometDeploymentDrifted` | Any `ConfigDeployment` has `Drifted` true. The series reads 0 until the agent reports drift |
 | `CometElementNoVerifiedSession` | An element's gNMI session has not been `Verified` for 10 minutes |
-| `CometAgentHeartbeatStale` | A deployment's heartbeat is older than 60 seconds |
+| `CometAgentHeartbeatStale` | A deployment's heartbeat has been older than 60 seconds for 1 minute. The wait covers the 30 second heartbeat interval and the scrape lag |
 | `CometReleaseFailedUnverified` | A release is `Failed` without `recoveryVerified` |
 | `CometReleaseTargetStuck` | A release has `TargetStuck` true. The controller's `--stuck-target-after` already applies the delay |
 

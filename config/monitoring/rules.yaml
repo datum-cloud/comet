@@ -5,7 +5,8 @@
 # missing series as 0: no rule uses absent(), "or vector(0)" or a comparison
 # with 0 that a missing series would satisfy. While no replica reports, no alert
 # fires. keep_firing_for holds a firing alert through a change of leader, so a
-# gap in the series does not resolve it.
+# gap in the series does not resolve it. That needs Prometheus 2.42 or later
+# and an operator whose PrometheusRule has keepFiringFor.
 #
 # Test these rules with `task test-rules` (hack/rules/rules_test.yaml).
 apiVersion: monitoring.coreos.com/v1
@@ -69,6 +70,10 @@ spec:
     # timeout does not move it. See docs/install.md to change it.
     - alert: CometAgentHeartbeatStale
       expr: time() - max by (namespace, deployment) (comet_agent_heartbeat_timestamp_seconds) > 60
+      # The agent writes a heartbeat every 30 seconds, and a scrape can lag it
+      # by another 30, so a healthy agent's heartbeat can read 60 seconds old
+      # for one evaluation. A minute of it is a stopped heartbeat.
+      for: 1m
       keep_firing_for: 5m
       labels:
         severity: critical

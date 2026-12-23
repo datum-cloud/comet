@@ -1,0 +1,47 @@
+# The overlay the kind install job applies: config/examples/overlay with the
+# kind cluster's addresses and the CI images. hack/kind-install.sh fills in
+# ${API_SERVER_IP}, ${POD_CIDR} and ${PROVIDER_NAME} with envsubst after the
+# build.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../../config/examples/overlay
+# The job retags the snapshot release's images to "ci" and loads them into the
+# cluster, so no pull is needed.
+images:
+- name: ghcr.io/datum-cloud/comet-controller
+  newName: ghcr.io/datum-cloud/comet-controller
+  newTag: ci
+- name: ghcr.io/datum-cloud/comet-agent
+  newName: ghcr.io/datum-cloud/comet-agent
+  newTag: ci
+- name: ghcr.io/datum-cloud/comet-provider-reference
+  newName: ghcr.io/datum-cloud/comet-provider-reference
+  newTag: ci
+patches:
+- target:
+    kind: NetworkPolicy
+    name: comet-agent-elements-egress
+  patch: |-
+    - op: replace
+      path: /spec/egress
+      value:
+      - to:
+        - ipBlock:
+            cidr: "${POD_CIDR}"
+        ports:
+        - protocol: TCP
+          port: 9339
+- target:
+    kind: NetworkPolicy
+    name: comet-apiserver-egress
+  patch: |-
+    - op: replace
+      path: /spec/egress
+      value:
+      - to:
+        - ipBlock:
+            cidr: "${API_SERVER_IP}/32"
+        ports:
+        - protocol: TCP
+          port: 6443

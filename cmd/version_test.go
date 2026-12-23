@@ -26,6 +26,7 @@ var binaries = []string{
 	"comet-agent",
 	"comet-controller",
 	"comet-galactic",
+	"comet-gnmitest",
 	"comet-inventory-fleet",
 	"comet-provider-reference",
 	"comet-ssh",

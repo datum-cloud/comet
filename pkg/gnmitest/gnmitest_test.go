@@ -961,3 +961,23 @@ func TestListSubscriptionKeysEntries(t *testing.T) {
 	}, nil)
 	wantSync(t, ch)
 }
+
+func TestListenAddress(t *testing.T) {
+	f := start(t, Config{ListenAddress: "127.0.0.2:0"})
+	if got := f.target.Addr(); !strings.HasPrefix(got, "127.0.0.2:") {
+		t.Errorf("Addr() = %q, want an address on 127.0.0.2", got)
+	}
+
+	ca, err := NewCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ca.Issue("localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target, err := Start(Config{Certificate: cert, ListenAddress: "not an address"}); err == nil {
+		target.Close()
+		t.Error("Start with an unusable ListenAddress succeeded, want an error")
+	}
+}

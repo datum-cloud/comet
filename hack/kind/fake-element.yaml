@@ -1,0 +1,85 @@
+# The fake network element: the gNMI target of pkg/gnmitest, in a pod of its
+# own namespace. It serves mTLS from the fake-element-tls Secret that
+# hack/kind-install.sh creates, and names the pod's own address as its
+# management address (${POD_IP} is expanded by the command, not by the shell).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fake-element
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fake-element-config
+  namespace: fake-element
+data:
+  config.json: |
+    {
+      "components": {"component": [{"name": "chassis", "state": {"type": "openconfig-platform-types:CHASSIS"}}]},
+      "interfaces": {"interface": [
+        {"name": "mgmt0", "subinterfaces": {"subinterface": [{"index": 0, "ipv4": {"addresses": {"address": [{"ip": "${POD_IP}", "state": {"ip": "${POD_IP}"}}]}}}]}},
+        {"name": "eth1", "config": {"name": "eth1", "type": "iana-if-type:ethernetCsmacd", "mtu": 1500}}
+      ]},
+      "network-instances": {"network-instance": [
+        {"name": "default", "config": {"name": "default", "type": "openconfig-network-instance-types:DEFAULT_INSTANCE"}, "interfaces": {"interface": []}},
+        {"name": "mgmt", "config": {"name": "mgmt", "type": "openconfig-network-instance-types:L3VRF"}, "interfaces": {"interface": [{"id": "mgmt0.0", "config": {"id": "mgmt0.0", "interface": "mgmt0", "subinterface": 0}}]}}
+      ]}
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-element
+  namespace: fake-element
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fake-element
+  template:
+    metadata:
+      labels:
+        app: fake-element
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: target
+        image: comet-gnmitest:ci
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        args:
+        - --listen=:9339
+        - --tls-cert=/etc/target/tls.crt
+        - --tls-key=/etc/target/tls.key
+        - --client-ca=/etc/target/ca.crt
+        - --config=/etc/config/config.json
+        - --serial=SN0001
+        - --model=fake-model
+        - --software-version=1.0
+        ports:
+        - {name: gnmi, containerPort: 9339}
+        readinessProbe:
+          tcpSocket: {port: gnmi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - {name: tls, mountPath: /etc/target, readOnly: true}
+        - {name: config, mountPath: /etc/config, readOnly: true}
+      volumes:
+      - name: tls
+        secret:
+          secretName: fake-element-tls
+      - name: config
+        configMap:
+          name: fake-element-config

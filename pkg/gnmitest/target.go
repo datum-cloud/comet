@@ -35,6 +35,10 @@ type Config struct {
 	// ClientCAs, when set, makes the target require a client certificate
 	// that verifies against this pool.
 	ClientCAs *x509.CertPool
+	// ListenAddress is the host:port the target listens on. Default:
+	// 127.0.0.1:0, which only the test's own process reaches. A target that
+	// runs in a pod sets an address the pod's network serves, such as :9339.
+	ListenAddress string
 	// Username, when set, makes the target refuse with Unauthenticated any
 	// call whose metadata does not carry it and Password.
 	Username string
@@ -109,7 +113,8 @@ const (
 	dropAfter
 )
 
-// Start starts a target on a TLS listener on 127.0.0.1.
+// Start starts a target on a TLS listener, on 127.0.0.1 unless
+// Config.ListenAddress says otherwise.
 func Start(cfg Config) (*Target, error) {
 	if len(cfg.Certificate.Certificate) == 0 {
 		return nil, errors.New("gnmitest: Config.Certificate is required")
@@ -152,7 +157,10 @@ func Start(cfg Config) (*Target, error) {
 		tlsCfg.ClientCAs = cfg.ClientCAs
 		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if cfg.ListenAddress == "" {
+		cfg.ListenAddress = "127.0.0.1:0"
+	}
+	l, err := net.Listen("tcp", cfg.ListenAddress)
 	if err != nil {
 		return nil, fmt.Errorf("gnmitest: listen: %w", err)
 	}

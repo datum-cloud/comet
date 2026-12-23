@@ -325,18 +325,60 @@ func TestWebhookIsInstalledSeparately(t *testing.T) {
 	}
 }
 
-func TestCertificatesUseTheInstallationIssuer(t *testing.T) {
+func TestCertificatesUseTheCometIssuer(t *testing.T) {
 	for _, dir := range []string{"base", "examples/overlay"} {
 		b := render(t, dir)
 		issuers := map[string]bool{}
-		for _, u := range b.of("Issuer") {
-			issuers[u.GetNamespace()+"/"+u.GetName()] = true
+		for _, u := range b.of("ClusterIssuer") {
+			issuers[u.GetName()] = true
 		}
 		for _, u := range b.of("Certificate") {
 			name, _, _ := unstructured.NestedString(u.Object, "spec", "issuerRef", "name")
-			if !issuers[u.GetNamespace()+"/"+name] {
-				t.Errorf("%s: certificate %s names issuer %q, which the bundle does not install", dir, u.GetName(), name)
+			kind, _, _ := unstructured.NestedString(u.Object, "spec", "issuerRef", "kind")
+			if kind != "ClusterIssuer" || !issuers[name] {
+				t.Errorf("%s: certificate %s names %s %q, which the bundle does not install", dir, u.GetName(), kind, name)
 			}
+		}
+	}
+}
+
+// The agent's role reads every Secret in the installation namespace, so the
+// CA's private key must be kept out of it. Any Secret a CA certificate or the
+// issuer names must live in another namespace.
+func TestCAKeyIsOutsideTheInstallationNamespace(t *testing.T) {
+	for _, dir := range []string{"base", "examples/overlay"} {
+		b := render(t, dir)
+		caSecrets := map[string]bool{}
+		cas := 0
+		for _, u := range b.of("Certificate") {
+			if isCA, _, _ := unstructured.NestedBool(u.Object, "spec", "isCA"); !isCA {
+				continue
+			}
+			cas++
+			secret, _, _ := unstructured.NestedString(u.Object, "spec", "secretName")
+			caSecrets[secret] = true
+			if u.GetNamespace() == namespace {
+				t.Errorf("%s: CA certificate %s keeps its key in %s", dir, u.GetName(), namespace)
+			}
+		}
+		if cas == 0 {
+			t.Errorf("%s: no CA certificate rendered, so the check proves nothing", dir)
+		}
+		for _, u := range b.of("ClusterIssuer") {
+			if secret, found, _ := unstructured.NestedString(u.Object, "spec", "ca", "secretName"); found && !caSecrets[secret] {
+				t.Errorf("%s: issuer %s signs with Secret %q, which no CA certificate creates", dir, u.GetName(), secret)
+			}
+		}
+		// No Certificate in the installation namespace may keep a Secret named
+		// like a CA's.
+		for _, u := range b.of("Certificate") {
+			secret, _, _ := unstructured.NestedString(u.Object, "spec", "secretName")
+			if u.GetNamespace() == namespace && caSecrets[secret] {
+				t.Errorf("%s: certificate %s writes the CA's Secret name into %s", dir, u.GetName(), namespace)
+			}
+		}
+		if len(b.of("Issuer")) != 0 {
+			t.Errorf("%s: a namespaced Issuer would need its CA Secret in %s", dir, namespace)
 		}
 	}
 }

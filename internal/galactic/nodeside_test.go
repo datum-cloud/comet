@@ -173,7 +173,7 @@ func TestNeighborStatusWriters(t *testing.T) {
 		if err := h.c.Get(t.Context(), name, &n); err != nil {
 			return err
 		}
-		if condition(&n, ConditionElementFound) == nil {
+		if meta.FindStatusCondition(n.Status.Conditions, ConditionElementFound) == nil {
 			return fmt.Errorf("no ElementFound condition yet")
 		}
 		before := n.DeepCopy()
@@ -198,7 +198,7 @@ func TestNeighborStatusWriters(t *testing.T) {
 		if !meta.IsStatusConditionTrue(n.Status.Conditions, cometv1alpha1.IntentCovered) {
 			return fmt.Errorf("the module removed the controller's %s condition: %+v", cometv1alpha1.IntentCovered, n.Status.Conditions)
 		}
-		if c := condition(&n, ConditionElementFound); c == nil || c.Status != metav1.ConditionTrue {
+		if c := meta.FindStatusCondition(n.Status.Conditions, ConditionElementFound); c == nil || c.Status != metav1.ConditionTrue {
 			return fmt.Errorf("condition %+v, want %s true", c, ConditionElementFound)
 		}
 

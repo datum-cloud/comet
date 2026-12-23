@@ -48,9 +48,22 @@ netpol_enforced() {
   kubectl -n netpol-check wait --for=condition=Ready pod/server --timeout=120s
   local ip
   ip="$(kubectl -n netpol-check get pod server -o jsonpath='{.status.podIP}')"
+  # connect runs a pod with the role label $1 that tries to reach the server,
+  # and succeeds when it does. kubectl run does not report the pod's exit
+  # code reliably, so read the pod's phase.
+  local attempt=0
   connect() {
-    kubectl -n netpol-check run "$1" --rm -i --restart=Never --image="$agnhost" --labels="role=$1" -- \
-      connect --timeout=5s "${ip}:8080" >/dev/null 2>&1
+    attempt=$((attempt + 1))
+    local pod="$1-${attempt}" phase=""
+    kubectl -n netpol-check run "$pod" --restart=Never --image="$agnhost" --labels="role=$1" -- \
+      connect --timeout=5s "${ip}:8080" >/dev/null
+    for _ in $(seq 1 60); do
+      phase="$(kubectl -n netpol-check get pod "$pod" -o jsonpath='{.status.phase}')"
+      [[ "$phase" == Succeeded || "$phase" == Failed ]] && break
+      sleep 2
+    done
+    kubectl -n netpol-check delete pod "$pod" --wait=false >/dev/null
+    [[ "$phase" == Succeeded ]]
   }
   connect open || { echo "::error::the check pod cannot reach the server even without a policy"; exit 1; }
   kubectl -n netpol-check apply -f - <<POLICY

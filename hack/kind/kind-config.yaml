@@ -1,0 +1,8 @@
+# kind's default network plugin does not enforce NetworkPolicy, which the
+# bundle's isolation needs, so the job installs Calico instead (see the "cni"
+# step of hack/kind-install.sh). The pod network is Calico's default.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: 192.168.0.0/16

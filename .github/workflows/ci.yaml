@@ -362,7 +362,13 @@ jobs:
           version: v0.33.0
           node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
           cluster_name: ${{ env.KIND_CLUSTER }}
-          wait: 120s
+          config: hack/kind/kind-config.yaml
+          # The nodes are not Ready until the next step installs the CNI.
+          wait: 0s
+
+      # kind's default network plugin does not enforce NetworkPolicy.
+      - name: Install a network plugin that enforces NetworkPolicy
+        run: hack/kind-install.sh cni
 
       - name: Load the images into the cluster
         run: hack/kind-install.sh load

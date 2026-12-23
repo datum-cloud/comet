@@ -4,6 +4,7 @@
 # shadow mode with no change. Then it uninstalls in the documented order. The
 # kind-install job in .github/workflows/ci.yaml runs it. See docs/install.md.
 #
+#   hack/kind-install.sh cni        # a network plugin that enforces NetworkPolicy
 #   hack/kind-install.sh install    # cert-manager, the bundle, the element
 #   hack/kind-install.sh verify     # pods Ready, session verified, shadow staged
 #   hack/kind-install.sh uninstall  # the documented order, then the namespace
@@ -17,6 +18,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ns=comet-system
+calico_version="${CALICO_VERSION:-v3.33.1}"
 cert_manager_version="${CERT_MANAGER_VERSION:-v1.22.0}"
 # The username behind the deployment-repo writer label (see config/base).
 writer=system:serviceaccount:flux-system:kustomize-controller
@@ -30,6 +32,18 @@ endlog() { echo "::endgroup::"; }
 # as_writer runs kubectl as the deployment repo. Admission refuses a comet
 # object from any other identity.
 as_writer() { kubectl --as="$writer" --as-group=system:masters "$@"; }
+
+# cni installs a network plugin that enforces NetworkPolicy. The cluster is
+# created without one (hack/kind/kind-config.yaml).
+cni() {
+  log "Install Calico ${calico_version}"
+  kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${calico_version}/manifests/calico.yaml"
+  kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
+  kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=300s
+  kubectl wait --for=condition=Ready node --all --timeout=300s
+  kubectl -n kube-system rollout status deployment/coredns --timeout=300s
+  endlog
+}
 
 load() {
   for image in comet-controller comet-agent comet-provider-reference; do
@@ -264,10 +278,11 @@ diagnose() {
 }
 
 case "${1:-}" in
+  cni) cni ;;
   load) load ;;
   install) install ;;
   verify) verify ;;
   uninstall) uninstall ;;
   diagnose) diagnose ;;
-  *) echo "usage: $0 load|install|verify|uninstall|diagnose" >&2; exit 2 ;;
+  *) echo "usage: $0 cni|load|install|verify|uninstall|diagnose" >&2; exit 2 ;;
 esac

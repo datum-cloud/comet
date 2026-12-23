@@ -1,0 +1,19 @@
+# Named for the provider alone: the agent connects to
+# <spec.provider>.comet-system.svc.
+apiVersion: v1
+kind: Service
+metadata:
+  name: "${PROVIDER_NAME}"
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: provider
+    app.kubernetes.io/part-of: comet
+    comet.datumapis.com/provider: "${PROVIDER_NAME}"
+spec:
+  selector:
+    comet.datumapis.com/provider: "${PROVIDER_NAME}"
+  ports:
+  - name: provider
+    port: 9443
+    targetPort: provider

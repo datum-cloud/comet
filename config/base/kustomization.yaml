@@ -1,4 +1,32 @@
-# The comet deployment base. It is empty until the components have manifests.
+# The core of a comet installation: the namespace, the CRDs, the controller,
+# the agent, their access rules, the network policies and the certificate
+# issuers. It holds no ValidatingWebhookConfiguration; see ../webhook-install.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-resources: []
+resources:
+- namespace.yaml
+- ../crd
+- ../rbac/role.yaml
+- ../rbac/agent_role.yaml
+- serviceaccounts.yaml
+- rolebindings.yaml
+- certificates.yaml
+- controller.yaml
+- agent.yaml
+- networkpolicies.yaml
+configMapGenerator:
+# The values an installer sets. The site name is required: the agent takes
+# --site from it.
+- name: comet-install
+  namespace: comet-system
+  literals:
+  - site=CHANGE-ME
+  options:
+    disableNameSuffixHash: true
+images:
+- name: ghcr.io/datum-cloud/comet-controller
+  newName: ghcr.io/datum-cloud/comet-controller
+  newTag: latest
+- name: ghcr.io/datum-cloud/comet-agent
+  newName: ghcr.io/datum-cloud/comet-agent
+  newTag: latest

@@ -1,0 +1,72 @@
+# No ServiceAccount, no role and no API token: the pod cannot call the API
+# server. It mounts only its own serving certificate.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: comet-provider-${PROVIDER_NAME}
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: provider
+    app.kubernetes.io/part-of: comet
+    comet.datumapis.com/provider: "${PROVIDER_NAME}"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: provider
+      comet.datumapis.com/provider: "${PROVIDER_NAME}"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: comet
+        app.kubernetes.io/component: provider
+        app.kubernetes.io/part-of: comet
+        comet.datumapis.com/provider: "${PROVIDER_NAME}"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  comet.datumapis.com/provider: "${PROVIDER_NAME}"
+      containers:
+      - name: provider
+        image: ghcr.io/datum-cloud/comet-provider-reference
+        args:
+        - --listen=:9443
+        - --tls-cert=/etc/comet/tls/tls.crt
+        - --tls-key=/etc/comet/tls/tls.key
+        - --tls-client-ca=/etc/comet/tls/ca.crt
+        ports:
+        - {name: provider, containerPort: 9443}
+        # The provider serves mTLS gRPC only and has no health endpoint, so
+        # the probes check that it accepts connections.
+        readinessProbe:
+          tcpSocket: {port: provider}
+          periodSeconds: 10
+        livenessProbe:
+          tcpSocket: {port: provider}
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: tls
+          mountPath: /etc/comet/tls
+          readOnly: true
+      volumes:
+      - name: tls
+        secret:
+          secretName: comet-provider-${PROVIDER_NAME}-tls

@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: comet-agent
+  namespace: comet-system
+  labels: &labels
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: agent
+    app.kubernetes.io/part-of: comet
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: comet-agent
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # Only nodes that reach the management network. Label them with
+      # comet.datumapis.com/management-reach=true.
+      nodeSelector:
+        comet.datumapis.com/management-reach: "true"
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: *labels
+      containers:
+      - name: agent
+        image: ghcr.io/datum-cloud/comet-agent
+        env:
+        - name: COMET_SITE
+          valueFrom:
+            configMapKeyRef:
+              name: comet-install
+              key: site
+        args:
+        - --leader-elect
+        - --metrics-bind-address=:8080
+        - --health-probe-bind-address=:8081
+        - --site=$(COMET_SITE)
+        - --provider-port=9443
+        - --provider-tls-cert=/etc/comet/provider-tls/tls.crt
+        - --provider-tls-key=/etc/comet/provider-tls/tls.key
+        - --provider-ca=/etc/comet/provider-tls/ca.crt
+        ports:
+        - {name: metrics, containerPort: 8080}
+        - {name: health, containerPort: 8081}
+        livenessProbe:
+          httpGet: {path: /healthz, port: health}
+        readinessProbe:
+          httpGet: {path: /readyz, port: health}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: provider-tls
+          mountPath: /etc/comet/provider-tls
+          readOnly: true
+      volumes:
+      - name: provider-tls
+        secret:
+          secretName: comet-agent-provider-client

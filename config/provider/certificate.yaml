@@ -1,0 +1,18 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: comet-provider-${PROVIDER_NAME}
+  namespace: comet-system
+spec:
+  secretName: comet-provider-${PROVIDER_NAME}-tls
+  duration: 2160h
+  renewBefore: 720h
+  dnsNames:
+  - "${PROVIDER_NAME}.comet-system.svc"
+  usages:
+  - server auth
+  - digital signature
+  - key encipherment
+  issuerRef:
+    name: comet-ca
+    kind: Issuer

@@ -1,0 +1,111 @@
+# The installation namespace denies everything by default. The policies below
+# open only what each component needs. A provider's own policy is in
+# ../provider.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: comet-system
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Name resolution, for the controller and the agent. Providers get none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-dns-egress
+  namespace: comet-system
+spec:
+  podSelector:
+    matchExpressions:
+    - {key: app.kubernetes.io/component, operator: In, values: [controller, agent]}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+---
+# Egress to the API server, which the controller and the agent cannot run
+# without. The API server's address is the installer's to set, so the policy
+# allows none until an installer adds the address, as an ipBlock with the
+# port. See ../examples/overlay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-apiserver-egress
+  namespace: comet-system
+spec:
+  podSelector:
+    matchExpressions:
+    - {key: app.kubernetes.io/component, operator: In, values: [controller, agent]}
+  policyTypes: [Egress]
+  egress: []
+---
+# The API server calls the webhooks on the controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-controller-webhook-ingress
+  namespace: comet-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: controller
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 9443}
+---
+# Metrics scraping, on the controller and the agent. It admits nobody until an
+# installer adds the namespace the metrics collector runs in, as a
+# namespaceSelector on kubernetes.io/metadata.name. See ../examples/overlay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-metrics-ingress
+  namespace: comet-system
+spec:
+  podSelector:
+    matchExpressions:
+    - {key: app.kubernetes.io/component, operator: In, values: [controller, agent]}
+  policyTypes: [Ingress]
+  ingress: []
+---
+# The agent may call providers, on the provider port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-agent-providers-egress
+  namespace: comet-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: agent
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: provider
+    ports:
+    - {protocol: TCP, port: 9443}
+---
+# The agent's egress to network elements. It allows none until an installer
+# adds the management prefixes, each with the gNMI port, 9339 by default. See
+# ../examples/overlay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-agent-elements-egress
+  namespace: comet-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: agent
+  policyTypes: [Egress]
+  egress: []

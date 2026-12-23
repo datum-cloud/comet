@@ -1,0 +1,60 @@
+# An example installation: one site, one management prefix and one provider.
+# The documentation prefixes 192.0.2.0/24 (management) and 198.51.100.10/32
+# (API server) and the namespace "monitoring" stand for the installer's own.
+#
+# The provider's name is not set here. The Flux Kustomization that applies
+# this directory sets PROVIDER_NAME in postBuild.substitute (the tests use
+# "reference"). With several providers, give each its own Kustomization over
+# ../../provider and keep the core in one of its own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+- ../../provider
+configMapGenerator:
+- name: comet-install
+  namespace: comet-system
+  behavior: merge
+  literals:
+  - site=example-site
+patches:
+- target:
+    kind: NetworkPolicy
+    name: comet-agent-elements-egress
+  patch: |-
+    - op: add
+      path: /spec/egress
+      value:
+      - to:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+        ports:
+        - protocol: TCP
+          port: 9339
+- target:
+    kind: NetworkPolicy
+    name: comet-apiserver-egress
+  patch: |-
+    - op: add
+      path: /spec/egress
+      value:
+      - to:
+        - ipBlock:
+            cidr: 198.51.100.10/32
+        ports:
+        - protocol: TCP
+          port: 6443
+- target:
+    kind: NetworkPolicy
+    name: comet-metrics-ingress
+  patch: |-
+    - op: add
+      path: /spec/ingress
+      value:
+      - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+        ports:
+        - protocol: TCP
+          port: 8080

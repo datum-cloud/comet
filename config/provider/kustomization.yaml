@@ -1,0 +1,16 @@
+# The template for one platform provider. ${PROVIDER_NAME} is the provider's
+# name, which is the DNS label the agent connects to, so it must equal
+# spec.provider of the Platform. Set it with a Flux Kustomization's
+# postBuild.substitute, or with envsubst. One Kustomization per provider names
+# each provider. See ../examples/overlay and ../../docs/install.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- deployment.yaml
+- service.yaml
+- certificate.yaml
+- networkpolicy.yaml
+images:
+- name: ghcr.io/datum-cloud/comet-provider-reference
+  newName: ghcr.io/datum-cloud/comet-provider-reference
+  newTag: latest

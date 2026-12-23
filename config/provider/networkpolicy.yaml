@@ -1,0 +1,19 @@
+# Deny all egress, and admit only the agent, on the provider port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-provider-${PROVIDER_NAME}
+  namespace: comet-system
+spec:
+  podSelector:
+    matchLabels:
+      comet.datumapis.com/provider: "${PROVIDER_NAME}"
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: agent
+    ports:
+    - {protocol: TCP, port: 9443}
+  egress: []

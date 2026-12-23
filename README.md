@@ -13,7 +13,9 @@ Coming from `comet exec` or `comet config get`? See the
 [migration note](docs/migration-comet-ssh.md).
 
 The repository also holds the comet operator, a set of Kubernetes controllers
-that are not implemented yet. See [Development](#development).
+that are not implemented yet. See [Development](#development). The
+[install guide](docs/install.md) covers installing the operator's core in a
+cluster from the `comet-kustomize` bundle.
 
 ## Install
 

@@ -147,6 +147,90 @@ func TestServeTCP(t *testing.T) {
 	}
 }
 
+// TestServeRenewedFiles replaces the certificate, key and client CA files, as
+// cert-manager does on renewal, and expects the running provider to serve the
+// new certificate and trust the new CA without a restart.
+func TestServeRenewedFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, kind string, der []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	issue := func() (ca, server, client *x509.Certificate, serverKey, clientKey *ecdsa.PrivateKey) {
+		ca, caKey := newCert(t, nil, nil)
+		server, serverKey = newCert(t, ca, caKey)
+		client, clientKey = newCert(t, ca, caKey)
+		return ca, server, client, serverKey, clientKey
+	}
+	install := func(ca, server *x509.Certificate, serverKey *ecdsa.PrivateKey) {
+		keyDER, err := x509.MarshalPKCS8PrivateKey(serverKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("server.crt", "CERTIFICATE", server.Raw)
+		write("server.key", "PRIVATE KEY", keyDER)
+		write("ca.crt", "CERTIFICATE", ca.Raw)
+	}
+	dialWith := func(ca, client *x509.Certificate, clientKey *ecdsa.PrivateKey, addr string) error {
+		roots := x509.NewCertPool()
+		roots.AddCert(ca)
+		cfg, err := providerv1alpha1.ClientTLSConfig(tls.Certificate{Certificate: [][]byte{client.Raw}, PrivateKey: clientKey}, roots, "localhost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return describe(t, addr, cfg)
+	}
+
+	ca1, server1, client1, serverKey1, clientKey1 := issue()
+	install(ca1, server1, serverKey1)
+	_, addr := start(t, "--listen", "127.0.0.1:0", "--reload-interval", "50ms",
+		"--tls-cert", filepath.Join(dir, "server.crt"),
+		"--tls-key", filepath.Join(dir, "server.key"),
+		"--tls-client-ca", filepath.Join(dir, "ca.crt"))
+	if err := dialWith(ca1, client1, clientKey1, addr); err != nil {
+		t.Fatalf("Describe before the renewal: %v", err)
+	}
+
+	// A connection that never starts its handshake. gRPC does not track it, so
+	// stopping the old server cannot close it, and the old server's Serve
+	// waits on it for the 120 second connection timeout. Without the swap
+	// closing it, the provider could not answer for two minutes after the
+	// renewal, and the 15 second limit below would be missed.
+	stalled, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stalled.Close() })
+
+	// A half-written renewal (the new certificate with the old key) must not
+	// stop the provider serving.
+	ca2, server2, client2, serverKey2, clientKey2 := issue()
+	write("server.crt", "CERTIFICATE", server2.Raw)
+	time.Sleep(200 * time.Millisecond)
+	if err := dialWith(ca1, client1, clientKey1, addr); err != nil {
+		t.Fatalf("Describe during a half-written renewal: %v", err)
+	}
+
+	install(ca2, server2, serverKey2)
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		err := dialWith(ca2, client2, clientKey2, addr)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Describe with the renewed CA: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := dialWith(ca1, client1, clientKey1, addr); err == nil {
+		t.Error("Describe with the old CA still succeeds after the renewal")
+	}
+}
+
 // newCert returns a certificate signed by the parent, or a self-signed CA
 // with no parent.
 func newCert(t *testing.T, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {

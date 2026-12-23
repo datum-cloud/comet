@@ -125,3 +125,79 @@ jobs:
           subject-name: ghcr.io/datum-cloud/comet-provider-reference
           subject-digest: ${{ steps.digests.outputs.comet-provider-reference }}
           push-to-registry: true
+
+  # The tag GoReleaser gives the images: the release tag without its leading v.
+  version:
+    name: Image tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      image-tag: ${{ steps.tag.outputs.image-tag }}
+    steps:
+      - id: tag
+        run: echo "image-tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  # The Kustomize bundle, with its image references set to this release's
+  # image tag. It runs after the release job, which checks that the tag is on
+  # main and pushes the images.
+  bundle:
+    name: Kustomize bundle
+    needs: [release, version]
+    permissions:
+      contents: read
+      packages: write # push the OCI artifact to ghcr.io
+      id-token: write
+    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
+    with:
+      bundle-name: ghcr.io/datum-cloud/comet-kustomize
+      bundle-path: config
+      images: |
+        - { path: config/base, name: ghcr.io/datum-cloud/comet-controller, tag: "${{ needs.version.outputs.image-tag }}" }
+        - { path: config/base, name: ghcr.io/datum-cloud/comet-agent, tag: "${{ needs.version.outputs.image-tag }}" }
+        - { path: config/provider, name: ghcr.io/datum-cloud/comet-provider-reference, tag: "${{ needs.version.outputs.image-tag }}" }
+
+  # The reusable workflow pushes the bundle but does not sign or attest it, so
+  # this job does for the bundle what GoReleaser does for the images: a keyless
+  # cosign signature on each pushed tag's digest, and build provenance on the
+  # release tag's digest.
+  bundle-attest:
+    name: Sign and attest the bundle
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write     # store the signatures and attestation beside the bundle
+      id-token: write     # keyless cosign signing and build provenance
+      attestations: write # store the provenance attestation
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      # Each tag the bundle was pushed under has its own digest, so each is
+      # signed by digest.
+      - name: Sign each pushed tag
+        env:
+          TAGS: ${{ needs.bundle.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+            echo "Signing ${ref%%:*}@${digest} (${ref})"
+            cosign sign --yes "${ref%%:*}@${digest}"
+          done <<< "$TAGS"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/comet-kustomize
+          subject-digest: ${{ needs.bundle.outputs.digest }}
+          push-to-registry: true

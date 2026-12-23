@@ -1,0 +1,89 @@
+# One issuer in the installation namespace signs every certificate comet uses
+# between its own components: the webhook's serving certificate, the agent's
+# client certificate for providers and each provider's serving certificate.
+# cert-manager must be installed in the cluster. Leaves last 90 days and renew
+# 30 days before the end; each component picks up the renewed files without a
+# restart.
+#
+# The issuer is namespaced on purpose. A ClusterIssuer would let anyone who can
+# create a Certificate in any namespace obtain a client certificate the
+# providers accept. The cost is that the CA's private key is a Secret in
+# comet-system, which the agent's role can read; docs/install.md says so.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: comet-selfsigned
+  namespace: comet-system
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: comet-ca
+  namespace: comet-system
+spec:
+  isCA: true
+  commonName: comet-ca
+  secretName: comet-ca
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    # A renewal keeps the key, so the leaves it signed keep verifying.
+    # cert-manager 1.18 and later default to Always, which would issue a new
+    # CA on every renewal. docs/install.md has the procedure for replacing the
+    # key on purpose.
+    rotationPolicy: Never
+  # Ten years, renewed two years before the end.
+  duration: 87600h
+  renewBefore: 17520h
+  issuerRef:
+    name: comet-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: comet-ca
+  namespace: comet-system
+spec:
+  ca:
+    secretName: comet-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: webhook-server-cert
+  namespace: comet-system
+spec:
+  secretName: webhook-server-cert
+  duration: 2160h
+  renewBefore: 720h
+  dnsNames:
+  - webhook-service.comet-system.svc
+  - webhook-service.comet-system.svc.cluster.local
+  usages:
+  - server auth
+  - digital signature
+  - key encipherment
+  issuerRef:
+    name: comet-ca
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: comet-agent-provider-client
+  namespace: comet-system
+spec:
+  secretName: comet-agent-provider-client
+  commonName: comet-agent
+  duration: 2160h
+  renewBefore: 720h
+  usages:
+  - client auth
+  - digital signature
+  - key encipherment
+  issuerRef:
+    name: comet-ca
+    kind: Issuer

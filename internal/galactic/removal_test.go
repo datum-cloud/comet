@@ -89,9 +89,10 @@ func (h *harness) restoreMesh(settings galacticv1alpha1.FabricSessionSettings) {
 	h.setRelationships(meshOf(settings), nil)
 }
 
-// waitingOn waits until the neighbor toward the address says it waits for the
+// waitingOnMember1 waits until the neighbor toward the first member says it waits for the
 // node side, and returns it.
-func (h *harness) waitingOn(address string) *cometv1alpha1.BGPNeighbor {
+func (h *harness) waitingOnMember1() *cometv1alpha1.BGPNeighbor {
+	address := member1
 	h.t.Helper()
 	var out *cometv1alpha1.BGPNeighbor
 	eventually(h.t, func() error {
@@ -146,7 +147,7 @@ func TestRemovalWaitsForNodeSide(t *testing.T) {
 	h.endMesh()
 
 	// m2 has no peer: its neighbor goes at once, and m1's stays.
-	waiting := h.waitingOn(member1)
+	waiting := h.waitingOnMember1()
 	h.waitNeighbors(member1)
 	if !equality.Semantic.DeepEqual(waiting.Spec, before[member1].Spec) {
 		t.Errorf("the retained neighbor's spec is %+v, want %+v", waiting.Spec, before[member1].Spec)
@@ -172,7 +173,7 @@ func TestRemovalIgnoresGeneratedLabels(t *testing.T) {
 	peer, _ := removalFabric(h, nil)
 
 	h.endMesh()
-	h.waitingOn(member1)
+	h.waitingOnMember1()
 	h.waitNeighbors(member1)
 
 	h.deletePeer(peer)
@@ -194,7 +195,7 @@ func TestRemovalOnAnnotationRemoved(t *testing.T) {
 
 		return h.c.Update(t.Context(), &ep)
 	})
-	h.waitingOn(member1)
+	h.waitingOnMember1()
 	h.waitNeighbors(member1)
 
 	h.deletePeer(peer)
@@ -225,7 +226,7 @@ func TestRemovalRestored(t *testing.T) {
 	peer, before := removalFabric(h, generatedLabels)
 
 	h.endMesh()
-	h.waitingOn(member1)
+	h.waitingOnMember1()
 	h.waitNeighbors(member1)
 
 	h.restoreMesh(galacticv1alpha1.FabricSessionSettings{})
@@ -267,6 +268,19 @@ func (h *harness) mustNeighbor(address string) *cometv1alpha1.BGPNeighbor {
 	return got[address]
 }
 
+// groupCount fails unless the installation namespace holds want peer groups.
+func (h *harness) groupCount(want int) error {
+	groups, err := h.groups()
+	if err != nil {
+		return err
+	}
+	if len(groups) != want {
+		return fmt.Errorf("%d peer groups, want %d", len(groups), want)
+	}
+
+	return nil
+}
+
 func (h *harness) groups() ([]cometv1alpha1.BGPPeerGroup, error) {
 	var list cometv1alpha1.BGPPeerGroupList
 	err := h.c.List(h.t.Context(), &list, client.InNamespace(installNS))
@@ -288,33 +302,21 @@ func TestRemovalPeerGroup(t *testing.T) {
 	peer := h.peer("m1-to-tor", "m1", tor, generatedLabels)
 	h.waitNeighbors(member1, member2)
 	eventually(t, func() error {
-		if groups, err := h.groups(); err != nil || len(groups) != 1 {
-			return fmt.Errorf("peer groups %v (error %v), want one", groups, err)
-		}
-
-		return nil
+		return h.groupCount(1)
 	})
 
 	h.endMesh()
-	h.waitingOn(member1)
+	h.waitingOnMember1()
 	h.waitNeighbors(member1)
 	// The neighbor toward m1 still names the group.
 	consistently(t, func() error {
-		if groups, err := h.groups(); err != nil || len(groups) != 1 {
-			return fmt.Errorf("peer groups %v (error %v), want the one a neighbor names", groups, err)
-		}
-
-		return nil
+		return h.groupCount(1)
 	})
 
 	h.deletePeer(peer)
 	h.waitNeighbors()
 	eventually(t, func() error {
-		if groups, err := h.groups(); err != nil || len(groups) != 0 {
-			return fmt.Errorf("peer groups %v (error %v), want none", groups, err)
-		}
-
-		return nil
+		return h.groupCount(0)
 	})
 }
 

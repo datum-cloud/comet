@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+  labels: &labels
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: inventory-fleet
+    app.kubernetes.io/part-of: comet
+spec:
+  # Two replicas, one of them the leader. Only the leader writes and exports
+  # the sync's metrics; a standby takes over when the lease lapses.
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: comet-inventory-fleet
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: *labels
+      containers:
+      - name: inventory-fleet
+        image: ghcr.io/datum-cloud/comet-inventory-fleet
+        env:
+        - name: FLEET_NAMESPACE
+          valueFrom:
+            configMapKeyRef:
+              name: comet-inventory-fleet
+              key: fleet-namespace
+        args:
+        - --leader-elect
+        - --metrics-bind-address=:8080
+        - --health-probe-bind-address=:8081
+        - --fleet-kubeconfig=/etc/comet-inventory-fleet/credentials/fleet.kubeconfig
+        - --fleet-namespace=$(FLEET_NAMESPACE)
+        - --clusters-file=/etc/comet-inventory-fleet/config/clusters.yaml
+        - --platforms-file=/etc/comet-inventory-fleet/config/platforms.yaml
+        - --installation-namespace=comet-system
+        ports:
+        - {name: metrics, containerPort: 8080}
+        - {name: health, containerPort: 8081}
+        livenessProbe:
+          httpGet: {path: /healthz, port: health}
+        readinessProbe:
+          httpGet: {path: /readyz, port: health}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/comet-inventory-fleet/config
+          readOnly: true
+        - name: credentials
+          mountPath: /etc/comet-inventory-fleet/credentials
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: comet-inventory-fleet
+          items:
+          - {key: clusters.yaml, path: clusters.yaml}
+          - {key: platforms.yaml, path: platforms.yaml}
+      # Supplied by the installer: fleet.kubeconfig for Fleet's API server and
+      # one kubeconfig for each site cluster, which that cluster issued. The
+      # bundle creates no such Secret, so the pods wait until it exists.
+      - name: credentials
+        secret:
+          secretName: comet-inventory-fleet-credentials

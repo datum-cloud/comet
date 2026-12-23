@@ -1,0 +1,30 @@
+# What the sync needs in the central cluster: the lease of its leader election
+# (--leader-elect, lock name comet-inventory-fleet.comet.datumapis.com) and the
+# events that election emits. It reads and writes no other object here. Written
+# by hand: the sync's code has no RBAC markers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+rules:
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [create, get, update]
+- apiGroups: ["", events.k8s.io]
+  resources: [events]
+  verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: comet-inventory-fleet
+subjects:
+- kind: ServiceAccount
+  name: comet-inventory-fleet
+  namespace: comet-system

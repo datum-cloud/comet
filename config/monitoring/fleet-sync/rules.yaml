@@ -1,0 +1,37 @@
+# The stale-inventory alert (docs/design.md, Operations). Like ../rules.yaml it
+# reads a series only the leading replica exports, aggregates with max, and
+# fires on nothing while no replica reports. Test it with `task test-rules`
+# (hack/rules/rules_test.yaml).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/part-of: comet
+spec:
+  groups:
+  - name: comet.inventory
+    rules:
+    - alert: CometInventoryStale
+      # The sync resets this series after every pass that wrote everything it
+      # needed to, and after every probe of Fleet (10 seconds by default) that
+      # finds Fleet answering while the last pass succeeded. A healthy sync
+      # therefore reads under 15 seconds, and 30 more for the scrape lag.
+      # While Fleet does not answer, or a pass fails for any site, the series
+      # only grows. 300 seconds is 5 minutes of that, ten times the healthy
+      # reading, and long enough to ride out a failed pass's first retries.
+      # A new leader starts its count at its own start, so a change of leader
+      # resets it.
+      expr: max(comet_inventory_fleet_seconds_since_last_sync) > 300
+      keep_firing_for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: The Fleet sync has not brought the sites up to date for over 5 minutes.
+        description: >-
+          The Fleet sync last read Fleet and brought every site cluster up to date
+          {{ $value | humanizeDuration }} ago. Fleet may not answer, or a site
+          cluster refused a write. The sites keep the copies they have, and the
+          InventorySynced time of their elements goes stale.

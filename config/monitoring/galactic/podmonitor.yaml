@@ -1,0 +1,24 @@
+# Selects the pods of the comet-galactic Deployment by the labels
+# config/galactic gives them and scrapes the port it names "metrics".
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: comet-galactic
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: galactic
+    app.kubernetes.io/part-of: comet
+spec:
+  namespaceSelector:
+    matchNames:
+    - comet-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: comet
+      app.kubernetes.io/component: galactic
+      app.kubernetes.io/part-of: comet
+  podMetricsEndpoints:
+  - port: metrics
+    path: /metrics
+    scheme: http

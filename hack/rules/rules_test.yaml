@@ -1,7 +1,9 @@
-# Rule tests for config/monitoring/rules.yaml, run by `task test-rules`.
+# Rule tests for config/monitoring/rules.yaml and
+# config/monitoring/fleet-sync/rules.yaml, run by `task test-rules`.
 # Every series carries a pod label, as the leader's series do after a scrape.
 rule_files:
 - rules.yaml
+- fleet-sync-rules.yaml
 
 evaluation_interval: 30s
 
@@ -228,3 +230,43 @@ tests:
         summary: A ConfigDeployment is Degraded.
         description: "1 ConfigDeployment(s) have Degraded True: recovery on an element failed, and the element needs attention."
   - {eval_time: 7m30s, alertname: CometDeploymentDegraded, exp_alerts: []}
+
+# The stale-inventory alert (config/monitoring/fleet-sync/rules.yaml). The sync
+# resets its series after every successful pass, so a series that only grows
+# means the sync is failing. The series here grows by 30 seconds a step: it
+# reads 300 at 5m, which is not past the threshold, and 330 at 5m30s.
+- name: the stale inventory alert fires past 300 seconds and not before
+  interval: 30s
+  input_series:
+  - series: comet_inventory_fleet_seconds_since_last_sync{pod="s1"}
+    values: "0+30x40"
+  alert_rule_test:
+  - {eval_time: 2m, alertname: CometInventoryStale, exp_alerts: []}
+  - {eval_time: 5m, alertname: CometInventoryStale, exp_alerts: []}
+  - eval_time: 5m30s
+    alertname: CometInventoryStale
+    exp_alerts:
+    - exp_labels: {severity: warning}
+      exp_annotations:
+        summary: The Fleet sync has not brought the sites up to date for over 5 minutes.
+        description: "The Fleet sync last read Fleet and brought every site cluster up to date 5m 30s ago. Fleet may not answer, or a site cluster refused a write. The sites keep the copies they have, and the InventorySynced time of their elements goes stale."
+
+# A sync that keeps passing keeps its series near zero, and the standby's
+# missing series does not matter.
+- name: a fresh sync raises nothing
+  interval: 30s
+  input_series:
+  - series: comet_inventory_fleet_seconds_since_last_sync{pod="s1"}
+    values: "10+0x40"
+  alert_rule_test:
+  - {eval_time: 15m, alertname: CometInventoryStale, exp_alerts: []}
+
+# Where the sync is not installed, or no replica reports yet, the series does
+# not exist, and the alert stays silent: it never reads a missing series as old.
+- name: no series raises nothing
+  interval: 30s
+  input_series:
+  - series: comet_release_stuck_targets{pod="c1", reason="EpochPending"}
+    values: "0+0x40"
+  alert_rule_test:
+  - {eval_time: 15m, alertname: CometInventoryStale, exp_alerts: []}

@@ -155,6 +155,8 @@ jobs:
       images: |
         - { path: config/base, name: ghcr.io/datum-cloud/comet-controller, tag: "${{ needs.version.outputs.image-tag }}" }
         - { path: config/base, name: ghcr.io/datum-cloud/comet-agent, tag: "${{ needs.version.outputs.image-tag }}" }
+        - { path: config/galactic, name: ghcr.io/datum-cloud/comet-galactic, tag: "${{ needs.version.outputs.image-tag }}" }
+        - { path: config/fleet-sync, name: ghcr.io/datum-cloud/comet-inventory-fleet, tag: "${{ needs.version.outputs.image-tag }}" }
         - { path: config/provider, name: ghcr.io/datum-cloud/comet-provider-reference, tag: "${{ needs.version.outputs.image-tag }}" }
 
   # The reusable workflow pushes the bundle but does not sign or attest it, so

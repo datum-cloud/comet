@@ -8,7 +8,9 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,9 +35,49 @@ type rendered []*unstructured.Unstructured
 // restriction, so that a directory may name files in its siblings.
 func render(t *testing.T, dir string) rendered {
 	t.Helper()
+	return build(t, dir, filepath.Join(configDir, dir))
+}
+
+// renderWith builds the example overlay's core, with the components of config/
+// added, the way an installer lists them under `components:`. It writes a
+// kustomization in a temporary directory that names the real ones.
+func renderWith(t *testing.T, components ...string) rendered {
+	t.Helper()
+	abs, err := filepath.Abs(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Kustomize refuses an absolute path as a root, so name each directory
+	// relative to the temporary one.
+	rel := func(name string) string {
+		r, err := filepath.Rel(dir, filepath.Join(abs, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	var b strings.Builder
+	b.WriteString("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- " +
+		rel("examples/overlay") + "\n")
+	if len(components) > 0 {
+		b.WriteString("components:\n")
+	}
+	for _, c := range components {
+		b.WriteString("- " + rel(c) + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return build(t, strings.Join(components, "+"), dir)
+}
+
+// build runs kustomize on path and decodes the result; dir names it in messages.
+func build(t *testing.T, dir, path string) rendered {
+	t.Helper()
 	opts := krusty.MakeDefaultOptions()
 	opts.LoadRestrictions = 0 // LoadRestrictionsNone
-	m, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), filepath.Join(configDir, dir))
+	m, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), path)
 	if err != nil {
 		t.Fatalf("kustomize build %s: %v", dir, err)
 	}
@@ -109,10 +151,16 @@ func all[T any](t *testing.T, r rendered, kind string) []T {
 
 // TestEveryDirectoryBuilds renders each kustomization under config/.
 func TestEveryDirectoryBuilds(t *testing.T) {
-	var dirs []string
+	var dirs, components []string
 	err := filepath.WalkDir(configDir, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && d.Name() == "kustomization.yaml" {
 			rel, _ := filepath.Rel(configDir, filepath.Dir(p))
+			// A component cannot be built alone. The tests of the optional
+			// components build it into the overlay (renderWith).
+			if data, rerr := os.ReadFile(p); rerr == nil && strings.Contains(string(data), "\nkind: Component") {
+				components = append(components, rel)
+				return nil
+			}
 			dirs = append(dirs, rel)
 		}
 		return err
@@ -120,7 +168,13 @@ func TestEveryDirectoryBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"base", "crd", "webhook-install", "provider", "monitoring", "examples/overlay"} {
+	for _, want := range []string{"galactic", "fleet-sync-site"} {
+		if !slices.Contains(components, want) {
+			t.Errorf("config/%s is not a component", want)
+		}
+	}
+	for _, want := range []string{"base", "crd", "webhook-install", "provider", "monitoring", "examples/overlay",
+		"fleet-sync", "monitoring/galactic", "monitoring/fleet-sync"} {
 		found := false
 		for _, d := range dirs {
 			found = found || d == want

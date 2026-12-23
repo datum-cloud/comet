@@ -1,0 +1,49 @@
+# The optional Galactic module, as a Kustomize component for the site cluster:
+# list it under `components:` of the overlay that includes ../base. It adds the
+# comet-galactic Deployment, its service account bound to the generated role,
+# and the module's writer identity on the controller. Galactic's own CRDs must
+# already be installed in the cluster. Without this component the core renders
+# no Galactic workload and the controller has no comet-galactic identity.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- ../rbac/galactic_role.yaml
+- serviceaccount.yaml
+- rolebindings.yaml
+- deployment.yaml
+images:
+- name: ghcr.io/datum-cloud/comet-galactic
+  newName: ghcr.io/datum-cloud/comet-galactic
+  newTag: latest
+patches:
+- target:
+    kind: Deployment
+    name: comet-controller
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --writer-identity=comet-galactic=system:serviceaccount:comet-system:comet-galactic
+# The module is a pod of the same namespace, so each policy base holds for the
+# controller and the agent is extended to select it: name resolution, the API
+# server (one address, set once) and metrics scraping (one namespace, set once).
+- target:
+    kind: NetworkPolicy
+    name: comet-dns-egress
+  patch: |-
+    - op: add
+      path: /spec/podSelector/matchExpressions/0/values/-
+      value: galactic
+- target:
+    kind: NetworkPolicy
+    name: comet-apiserver-egress
+  patch: |-
+    - op: add
+      path: /spec/podSelector/matchExpressions/0/values/-
+      value: galactic
+- target:
+    kind: NetworkPolicy
+    name: comet-metrics-ingress
+  patch: |-
+    - op: add
+      path: /spec/podSelector/matchExpressions/0/values/-
+      value: galactic

@@ -1,0 +1,36 @@
+# The site part of the optional Fleet sync, as a Kustomize component for a site
+# cluster: list it under `components:` of the overlay that includes ../base.
+# The sync itself runs once, centrally (see ../fleet-sync), and writes to this
+# cluster with a credential this cluster issues. This component gives that
+# credential's identity, a service account, the access the sync needs and
+# nothing else, and tells the controller the identity and the site, so that
+# admission accepts the sync's writes under the fleet-sync label and only for
+# this site's elements.
+#
+# Issuing the credential and delivering it to the central cluster is the
+# installer's job; see docs/install.md. Without this component the controller
+# has no fleet-sync identity and admission refuses that label.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- serviceaccount.yaml
+- role.yaml
+patches:
+- target:
+    kind: Deployment
+    name: comet-controller
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/env
+      value:
+      - name: COMET_SITE
+        valueFrom:
+          configMapKeyRef:
+            name: comet-install
+            key: site
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --site=$(COMET_SITE)
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --writer-identity=fleet-sync=system:serviceaccount:comet-system:comet-inventory-fleet

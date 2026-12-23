@@ -154,6 +154,8 @@ tasks:
         mkdir -p "$out"
         go run ./hack/rulespec config/monitoring/rules.yaml > "$out/rules.yaml"
         "$dir/promtool" check rules "$out/rules.yaml"
+        go run ./hack/rulespec config/monitoring/fleet-sync/rules.yaml > "$out/fleet-sync-rules.yaml"
+        "$dir/promtool" check rules "$out/fleet-sync-rules.yaml"
         cp hack/rules/rules_test.yaml "$out/rules_test.yaml"
         "$dir/promtool" test rules "$out/rules_test.yaml"
 

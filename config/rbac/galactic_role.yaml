@@ -30,6 +30,7 @@ rules:
   - bgppolicies
   - bgprouters
   - fabricendpoints
+  - fabricrouterdeployments
   - fabrictopologies
   verbs:
   - get

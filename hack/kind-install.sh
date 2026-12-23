@@ -176,7 +176,18 @@ metadata:
   endlog
 
   log "Create the fake element's objects"
-  ELEMENT_IP="$(cat "$work/element-ip")" envsubst '${ELEMENT_IP}' < "$root/hack/kind/element.yaml" | as_writer apply -f -
+  # Right after the webhook configuration, the Service may not route to the
+  # ready replica yet, and every webhook fails closed. A deployment repo's
+  # reconciler retries; so does this loop, for a minute.
+  ELEMENT_IP="$(cat "$work/element-ip")" envsubst '${ELEMENT_IP}' < "$root/hack/kind/element.yaml" > "$work/element.yaml"
+  local deadline=$((SECONDS + 60))
+  until as_writer apply -f "$work/element.yaml"; do
+    if ((SECONDS >= deadline)); then
+      echo "::error::the element's objects were refused for a minute after the webhook configuration"
+      return 1
+    fi
+    sleep 3
+  done
   endlog
 }
 

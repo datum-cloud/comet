@@ -1,0 +1,108 @@
+# Alert rules for the design's alerts (docs/design.md, Operations).
+#
+# Only the leading replica of the controller, and of the agent, exports these
+# series, so every expression aggregates across pods with max, and none reads a
+# missing series as 0: no rule uses absent(), "or vector(0)" or a comparison
+# with 0 that a missing series would satisfy. While no replica reports, no alert
+# fires. keep_firing_for holds a firing alert through a change of leader, so a
+# gap in the series does not resolve it. That needs Prometheus 2.42 or later
+# and an operator whose PrometheusRule has keepFiringFor.
+#
+# Test these rules with `task test-rules` (hack/rules/rules_test.yaml).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: comet
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/part-of: comet
+spec:
+  groups:
+  - name: comet.deployments
+    rules:
+    - alert: CometDeploymentDegraded
+      expr: max(comet_config_deployments_with_condition{condition="Degraded"}) > 0
+      keep_firing_for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: A ConfigDeployment is Degraded.
+        description: >-
+          {{ $value }} ConfigDeployment(s) have Degraded True: recovery on an
+          element failed, and the element needs attention.
+    - alert: CometDeploymentRecoveryConflict
+      expr: max(comet_config_deployments_with_condition{condition="RecoveryConflict"}) > 0
+      keep_firing_for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: A ConfigDeployment is in recovery conflict.
+        description: >-
+          {{ $value }} ConfigDeployment(s) have RecoveryConflict True: the
+          element's state cannot be reconciled with the epoch in flight, and a
+          person has to decide.
+    - alert: CometDeploymentDrifted
+      expr: max(comet_config_deployments_with_condition{condition="Drifted"}) > 0
+      keep_firing_for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: A ConfigDeployment has drifted.
+        description: >-
+          {{ $value }} ConfigDeployment(s) have Drifted True: an element's
+          running configuration differs from its committed revision.
+  - name: comet.agent
+    rules:
+    - alert: CometElementNoVerifiedSession
+      expr: max by (namespace, element) (comet_agent_gnmi_session_state{state="Verified"}) == 0
+      for: 10m
+      keep_firing_for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: An element has had no verified gNMI session for 10 minutes.
+        description: >-
+          The agent's gNMI session to element {{ $labels.namespace }}/{{ $labels.element }}
+          has not been Verified for 10 minutes.
+    # The threshold is the default of heartbeatTimeoutSeconds on RolloutPolicy.
+    # A rule cannot read each policy's own value, so a policy with another
+    # timeout does not move it. See docs/install.md to change it.
+    - alert: CometAgentHeartbeatStale
+      expr: time() - max by (namespace, deployment) (comet_agent_heartbeat_timestamp_seconds) > 60
+      # The agent writes a heartbeat every 30 seconds, and a scrape can lag it
+      # by another 30, so a healthy agent's heartbeat can read 60 seconds old
+      # for one evaluation. A minute of it is a stopped heartbeat.
+      for: 1m
+      keep_firing_for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: An agent's heartbeat for a ConfigDeployment is older than 60 seconds.
+        description: >-
+          The heartbeat of ConfigDeployment {{ $labels.namespace }}/{{ $labels.deployment }}
+          is {{ $value | humanizeDuration }} old. This alert cannot see a stopped agent:
+          an agent that stops exports no heartbeat series, and a missing series fires nothing.
+          Watch the agent Deployment's availability for that.
+  - name: comet.releases
+    rules:
+    - alert: CometReleaseFailedUnverified
+      expr: max by (type) (comet_release_authorizations_failed{recovery_verified="false"}) > 0
+      keep_firing_for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: A {{ $labels.type }} release failed and its recovery is not verified.
+        description: >-
+          {{ $value }} {{ $labels.type }} release(s) are Failed without recoveryVerified.
+          They hold back later releases until a repair clears them.
+    - alert: CometReleaseTargetStuck
+      expr: max by (reason) (comet_release_stuck_targets) > 0
+      keep_firing_for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: A release target is stuck, reason {{ $labels.reason }}.
+        description: >-
+          {{ $value }} release(s) have TargetStuck True with reason {{ $labels.reason }}:
+          the agent has not accepted the epoch within the controller's --stuck-target-after.

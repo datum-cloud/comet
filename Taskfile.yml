@@ -19,6 +19,13 @@ vars:
   # it, run task generate and task notice, and compare the copyright statements
   # of the new models with openconfig/COPYRIGHT beside the bindings.
   OPENCONFIG_MODELS_COMMIT: 160da73440205de252066233b1ee0f3085d51d2d
+  # promtool comes from the Prometheus release of this version. The checksums
+  # are those of its sha256sums.txt, for the platforms task test-rules supports.
+  PROMETHEUS_VERSION: 3.13.7
+  PROMETHEUS_SHA256_LINUX_AMD64: 69b8fa6c5edd912da5f5ad1d8a89520c325cd859a0838b30bf98621e593dac89
+  PROMETHEUS_SHA256_LINUX_ARM64: ae7a89897e666e98ccf7ebd92fad605a62d49123529d18ac1106fcdc326bbe92
+  PROMETHEUS_SHA256_DARWIN_AMD64: 0283b1f2dd714c576eedd07fb2aa00f78bfa9aa4978660a04612d6bddf5924b6
+  PROMETHEUS_SHA256_DARWIN_ARM64: 733f8142149191836043aad5b4c8a20f12f912b1d101cf9fe108c87b5843ef26
   PROTOC_GEN_GO_VERSION: v1.36.12
   PROTOC_GEN_GO_GRPC_VERSION: v1.6.2
 
@@ -113,6 +120,42 @@ tasks:
           fi
         done
         exit $failed
+
+  test-rules:
+    desc: Run the alert rule tests in hack/rules with a pinned promtool
+    silent: true
+    cmds:
+      - |
+        set -eu
+        os=$(uname -s | tr '[:upper:]' '[:lower:]')
+        arch=$(uname -m)
+        case "$arch" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+        case "$os-$arch" in
+          linux-amd64) want={{.PROMETHEUS_SHA256_LINUX_AMD64}} ;;
+          linux-arm64) want={{.PROMETHEUS_SHA256_LINUX_ARM64}} ;;
+          darwin-amd64) want={{.PROMETHEUS_SHA256_DARWIN_AMD64}} ;;
+          darwin-arm64) want={{.PROMETHEUS_SHA256_DARWIN_ARM64}} ;;
+          *) echo "no promtool checksum for $os-$arch"; exit 1 ;;
+        esac
+        dir="{{.ROOT_DIR}}/bin/promtool-{{.PROMETHEUS_VERSION}}"
+        if [ ! -x "$dir/promtool" ]; then
+          mkdir -p "$dir"
+          name="prometheus-{{.PROMETHEUS_VERSION}}.$os-$arch"
+          curl -fsSL -o "$dir/$name.tar.gz" "https://github.com/prometheus/prometheus/releases/download/v{{.PROMETHEUS_VERSION}}/$name.tar.gz"
+          echo "$want  $dir/$name.tar.gz" > "$dir/sha256"
+          if command -v sha256sum >/dev/null; then sha256sum -c "$dir/sha256"; else shasum -a 256 -c "$dir/sha256"; fi
+          tar -xzf "$dir/$name.tar.gz" -C "$dir" --strip-components=1 "$name/promtool"
+          rm -f "$dir/$name.tar.gz" "$dir/sha256"
+        fi
+        # promtool reads a plain rule file, so the tests run against the groups
+        # of the PrometheusRule the bundle ships. rule_files in the test file is
+        # relative to the test file, so both go to one directory.
+        out="{{.ROOT_DIR}}/bin/rules"
+        mkdir -p "$out"
+        go run ./hack/rulespec config/monitoring/rules.yaml > "$out/rules.yaml"
+        "$dir/promtool" check rules "$out/rules.yaml"
+        cp hack/rules/rules_test.yaml "$out/rules_test.yaml"
+        "$dir/promtool" test rules "$out/rules_test.yaml"
 
   generate:
     desc: Generate deepcopy code, CRDs, RBAC and webhook manifests with controller-gen, Go from the provider protos, and the OpenConfig bindings
@@ -260,4 +303,5 @@ tasks:
       - task: lint-fixtures
       - task: vuln
       - task: test
+      - task: test-rules
       - task: build

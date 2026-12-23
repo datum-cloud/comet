@@ -120,7 +120,7 @@ func TestEveryDirectoryBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"base", "crd", "webhook-install", "provider", "examples/overlay"} {
+	for _, want := range []string{"base", "crd", "webhook-install", "provider", "monitoring", "examples/overlay"} {
 		found := false
 		for _, d := range dirs {
 			found = found || d == want

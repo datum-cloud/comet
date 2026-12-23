@@ -7,8 +7,8 @@ tag. The [design](design.md#deployment) says what each part does.
 
 The bundle installs the controller, the agent, their access rules, the
 admission webhook, the network policies and a template for provider
-Deployments. The optional components (the Galactic module and the Fleet sync)
-and alert rules are not in it.
+Deployments. The optional components are the Galactic module, the Fleet sync
+and the monitoring component, which `config/monitoring` holds.
 
 ## Prerequisites
 
@@ -29,6 +29,7 @@ and alert rules are not in it.
 |---|---|
 | `config/base` | The namespace, the CRDs, the controller and agent (2 replicas each, leader elected), a disruption budget for the controller, one service account per component bound to its generated role, the certificate issuer, and the network policies |
 | `config/webhook-install` | The `ValidatingWebhookConfiguration` alone, with the serving certificate's CA injected |
+| `config/monitoring` | Optional. The alert rules and the scrape configuration for the controller and the agent, as a `PrometheusRule` and two `PodMonitor`s. Apply it only on a cluster that runs the Prometheus operator; the core includes none of its kinds |
 | `config/provider` | The template for one provider: a Deployment of 2 replicas, a Service, a serving certificate and a network policy |
 | `config/examples/overlay` | An example overlay with a site, one management prefix and one provider |
 
@@ -140,6 +141,67 @@ breaks nothing, because the existing leaves keep verifying against the old CA
 in their own Secrets. The outage stalls staging and activation only: committed
 element config is unaffected. Do it in a quiet window. The API server's trust
 of the webhook follows the CA automatically, because cert-manager injects it.
+
+## Monitoring
+
+`config/monitoring` is optional, because its kinds come from the Prometheus
+operator, which not every cluster runs. The core installs and runs without it.
+Apply it, through a Flux Kustomization of its own or by hand, once the operator's
+CRDs exist. It holds:
+
+- One `PodMonitor` for the controller and one for the agent. Each selects the
+  pods of its Deployment by the `app.kubernetes.io` labels `config/base` sets and
+  scrapes the container port named `metrics` (8080). The agent's monitor sets
+  `honorLabels`, because the agent's series carry a `namespace` label of their own.
+- One `PrometheusRule`, `comet`, with the alerts below.
+
+The metrics collector must still be admitted by the `comet-metrics-ingress`
+network policy (see "Values you set"), and your Prometheus must select these
+objects. If it selects by label, add that label with a patch in your overlay.
+
+Only the leading replica of the controller and of the agent exports the series. A
+standby exports none, and the rules treat a missing series as no data: none fires on
+it, and none reads it as 0. A firing alert is held for 5 minutes after its series
+vanish (`keep_firing_for`), so a change of leader does not resolve it. This also
+delays a real resolution by up to 5 minutes. The `keepFiringFor` field needs Prometheus
+2.42 or later and an operator whose `PrometheusRule` has it; an older operator drops
+it, and a firing alert then resolves when the series are missing.
+
+| Alert | Fires when |
+|---|---|
+| `CometDeploymentDegraded` | Any `ConfigDeployment` has `Degraded` true |
+| `CometDeploymentRecoveryConflict` | Any `ConfigDeployment` has `RecoveryConflict` true |
+| `CometDeploymentDrifted` | Any `ConfigDeployment` has `Drifted` true. The series reads 0 until the agent reports drift |
+| `CometElementNoVerifiedSession` | An element's gNMI session has not been `Verified` for 10 minutes |
+| `CometAgentHeartbeatStale` | A deployment's heartbeat has been older than 60 seconds for 1 minute. The wait covers the 30 second heartbeat interval and the scrape lag |
+| `CometReleaseFailedUnverified` | A release is `Failed` without `recoveryVerified` |
+| `CometReleaseTargetStuck` | A release has `TargetStuck` true. The controller's `--stuck-target-after` already applies the delay |
+
+**The heartbeat threshold.** A rule cannot read each `RolloutPolicy`'s
+`heartbeatTimeoutSeconds`, so `CometAgentHeartbeatStale` uses that field's
+default, 60 seconds, as a fixed threshold. If your policies set another timeout,
+change the `60` in the alert's expression, in a patch in your overlay:
+
+```yaml
+patches:
+- target:
+    kind: PrometheusRule
+    name: comet
+  patch: |-
+    - op: replace
+      path: /spec/groups/1/rules/1/expr
+      value: time() - max by (namespace, deployment) (comet_agent_heartbeat_timestamp_seconds) > 120
+```
+
+Also change the alert's summary, which names the threshold. The alert cannot see a
+stopped agent: an agent that stops exports no heartbeat series. Watch the agent
+Deployment's availability for that.
+
+The alert for a stale `InventorySynced` belongs to the Fleet sync's optional
+component, which is not part of this directory.
+
+To test a change to the rules, run `task test-rules`. It downloads the pinned
+`promtool`, checks its checksum and runs `hack/rules/rules_test.yaml`.
 
 ## Install
 

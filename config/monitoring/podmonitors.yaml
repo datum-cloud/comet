@@ -1,0 +1,53 @@
+# One PodMonitor for each Deployment, selecting its pods by the labels
+# config/base gives them and scraping the port it names "metrics". Only the
+# leading replica serves these series; a standby serves none, which the rules
+# in rules.yaml allow for.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: comet-controller
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: comet
+spec:
+  namespaceSelector:
+    matchNames:
+    - comet-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: comet
+      app.kubernetes.io/component: controller
+      app.kubernetes.io/part-of: comet
+  podMetricsEndpoints:
+  - port: metrics
+    path: /metrics
+    scheme: http
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: comet-agent
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: agent
+    app.kubernetes.io/part-of: comet
+spec:
+  namespaceSelector:
+    matchNames:
+    - comet-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: comet
+      app.kubernetes.io/component: agent
+      app.kubernetes.io/part-of: comet
+  podMetricsEndpoints:
+  # The agent's session and heartbeat series carry a "namespace" label of their
+  # own, the namespace of the element or the deployment. The scrape would
+  # otherwise rename it to exported_namespace, which the rules do not read.
+  - port: metrics
+    path: /metrics
+    scheme: http
+    honorLabels: true

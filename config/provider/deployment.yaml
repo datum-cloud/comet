@@ -48,6 +48,15 @@ spec:
         - --tls-client-ca=/etc/comet/tls/ca.crt
         ports:
         - {name: provider, containerPort: 9443}
+        # The provider serves mTLS gRPC only and has no health endpoint, so
+        # the probes check that it accepts connections.
+        readinessProbe:
+          tcpSocket: {port: provider}
+          periodSeconds: 10
+        livenessProbe:
+          tcpSocket: {port: provider}
+          initialDelaySeconds: 10
+          periodSeconds: 20
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

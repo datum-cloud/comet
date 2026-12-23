@@ -61,6 +61,21 @@ spec:
   - ports:
     - {protocol: TCP, port: 9443}
 ---
+# Metrics scraping, on the controller and the agent. It admits nobody until an
+# installer adds the namespace the metrics collector runs in, as a
+# namespaceSelector on kubernetes.io/metadata.name. See ../examples/overlay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-metrics-ingress
+  namespace: comet-system
+spec:
+  podSelector:
+    matchExpressions:
+    - {key: app.kubernetes.io/component, operator: In, values: [controller, agent]}
+  policyTypes: [Ingress]
+  ingress: []
+---
 # The agent may call providers, on the provider port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

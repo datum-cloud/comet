@@ -5,6 +5,8 @@ metadata:
   namespace: comet-system
 spec:
   secretName: comet-provider-${PROVIDER_NAME}-tls
+  duration: 2160h
+  renewBefore: 720h
   dnsNames:
   - "${PROVIDER_NAME}.comet-system.svc"
   usages:

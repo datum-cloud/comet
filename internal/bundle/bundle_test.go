@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -361,6 +362,106 @@ func TestImagesAreComponentImages(t *testing.T) {
 				if !strings.Contains(c.Image, ":") {
 					t.Errorf("%s: Deployment %s image %q has no tag", dir, d.Name, c.Image)
 				}
+			}
+		}
+	}
+}
+
+// ingressTo returns the ports admitted to pods with the labels, by the
+// namespace the traffic comes from, and the rules that name no namespace.
+func ingressTo(t *testing.T, b rendered, podLabels map[string]string) (byNamespace map[string][]int, other []networkingv1.NetworkPolicyIngressRule) {
+	t.Helper()
+	byNamespace = map[string][]int{}
+	for _, np := range all[networkingv1.NetworkPolicy](t, b, "NetworkPolicy") {
+		sel, err := metav1.LabelSelectorAsSelector(&np.Spec.PodSelector)
+		if err != nil || !sel.Matches(labels.Set(podLabels)) {
+			continue
+		}
+		for _, rule := range np.Spec.Ingress {
+			named := false
+			for _, from := range rule.From {
+				if from.NamespaceSelector != nil && from.PodSelector == nil && from.IPBlock == nil {
+					ns := from.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
+					byNamespace[ns] = append(byNamespace[ns], portsOf(rule.Ports)...)
+					named = true
+				}
+			}
+			if !named {
+				other = append(other, rule)
+			}
+		}
+	}
+	return byNamespace, other
+}
+
+func TestMetricsCanBeScraped(t *testing.T) {
+	const metricsPort = 8080
+	for _, name := range []string{"comet-controller", "comet-agent"} {
+		// With a monitoring namespace set, only that namespace reaches the port.
+		b := render(t, "examples/overlay")
+		pod := deployment(t, b, name).Spec.Template.Labels
+		byNS, other := ingressTo(t, b, pod)
+		if got := byNS["monitoring"]; !slices.Equal(got, []int{metricsPort}) {
+			t.Errorf("%s: the monitoring namespace reaches ports %v, want [%d]", name, got, metricsPort)
+		}
+		for _, rule := range other {
+			if slices.Contains(portsOf(rule.Ports), metricsPort) {
+				t.Errorf("%s: a rule that names no namespace admits the metrics port: %+v", name, rule)
+			}
+		}
+		if len(byNS) != 1 {
+			t.Errorf("%s: namespaces admitted = %v, want only monitoring", name, byNS)
+		}
+
+		// Before an installer sets one, nobody does.
+		base := render(t, "base")
+		byNS, other = ingressTo(t, base, deployment(t, base, name).Spec.Template.Labels)
+		if len(byNS) != 0 {
+			t.Errorf("%s: the base admits namespaces %v before an installer sets one", name, byNS)
+		}
+		for _, rule := range other {
+			if slices.Contains(portsOf(rule.Ports), metricsPort) {
+				t.Errorf("%s: the base admits the metrics port: %+v", name, rule)
+			}
+		}
+		// The metrics port is the one the component serves.
+		args := deployment(t, base, name).Spec.Template.Spec.Containers[0].Args
+		if !slices.Contains(args, "--metrics-bind-address=:8080") {
+			t.Errorf("%s does not serve metrics on :%d: %v", name, metricsPort, args)
+		}
+	}
+}
+
+func TestProviderHasProbes(t *testing.T) {
+	c := deployment(t, render(t, "examples/overlay"), "comet-provider-"+provider).Spec.Template.Spec.Containers[0]
+	for name, probe := range map[string]*corev1.Probe{"readiness": c.ReadinessProbe, "liveness": c.LivenessProbe} {
+		if probe == nil || probe.TCPSocket == nil {
+			t.Errorf("the provider has no %s probe on its port: %+v", name, probe)
+			continue
+		}
+		if got := probe.TCPSocket.Port; got.Type != intstr.String || got.StrVal != c.Ports[0].Name {
+			t.Errorf("the %s probe checks %v, want the provider port %q", name, got, c.Ports[0].Name)
+		}
+	}
+}
+
+func TestCertificatesSetTheirLifetimes(t *testing.T) {
+	for _, dir := range []string{"base", "examples/overlay"} {
+		for _, u := range render(t, dir).of("Certificate") {
+			duration, _, _ := unstructured.NestedString(u.Object, "spec", "duration")
+			renewBefore, _, _ := unstructured.NestedString(u.Object, "spec", "renewBefore")
+			d, err1 := time.ParseDuration(duration)
+			r, err2 := time.ParseDuration(renewBefore)
+			if err1 != nil || err2 != nil || d <= 0 || r <= 0 || r >= d {
+				t.Errorf("%s: certificate %s has duration %q and renewBefore %q, want both set and renewBefore shorter", dir, u.GetName(), duration, renewBefore)
+				continue
+			}
+			isCA, _, _ := unstructured.NestedBool(u.Object, "spec", "isCA")
+			if isCA && d < 5*365*24*time.Hour {
+				t.Errorf("%s: the CA lasts %s, want years", dir, d)
+			}
+			if !isCA && d > 100*24*time.Hour {
+				t.Errorf("%s: leaf %s lasts %s, want a short life", dir, u.GetName(), d)
 			}
 		}
 	}

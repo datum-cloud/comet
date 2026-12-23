@@ -1,7 +1,9 @@
 # One issuer in the installation namespace signs every certificate comet
 # uses between its own components: the webhook's serving certificate, the
 # agent's client certificate for providers and each provider's serving
-# certificate. cert-manager must be installed in the cluster.
+# certificate. cert-manager must be installed in the cluster. Leaves last 90
+# days and renew 30 days before the end; each component picks up the renewed
+# files without a restart.
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
@@ -19,6 +21,11 @@ spec:
   isCA: true
   commonName: comet-ca
   secretName: comet-ca
+  # Ten years, renewed two years before the end with the same key, so the
+  # leaves it signed keep verifying. docs/install.md has the procedure for
+  # replacing the key.
+  duration: 87600h
+  renewBefore: 17520h
   privateKey:
     algorithm: ECDSA
     size: 256
@@ -42,6 +49,8 @@ metadata:
   namespace: comet-system
 spec:
   secretName: webhook-server-cert
+  duration: 2160h
+  renewBefore: 720h
   dnsNames:
   - webhook-service.comet-system.svc
   - webhook-service.comet-system.svc.cluster.local
@@ -61,6 +70,8 @@ metadata:
 spec:
   secretName: comet-agent-provider-client
   commonName: comet-agent
+  duration: 2160h
+  renewBefore: 720h
   usages:
   - client auth
   - digital signature

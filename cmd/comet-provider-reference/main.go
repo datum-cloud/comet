@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"go.datum.net/comet/internal/buildinfo"
 	"go.datum.net/comet/internal/providers/reference"
@@ -49,6 +51,7 @@ func main() {
 type options struct {
 	unixSocket, listen     string
 	tlsCert, tlsKey, tlsCA string
+	reloadInterval         time.Duration
 }
 
 // check refuses anything but one Unix socket, or one TCP address with all of
@@ -61,6 +64,8 @@ func (o options) check() error {
 		}
 	}
 	switch {
+	case o.reloadInterval <= 0:
+		return errors.New("--reload-interval must be positive")
 	case (o.unixSocket == "") == (o.listen == ""):
 		return errors.New("set one of --unix-socket and --listen")
 	case o.unixSocket != "" && tlsFiles > 0:
@@ -83,6 +88,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.tlsCert, "tls-cert", "", "PEM file with the server's certificate, for --listen.")
 	fs.StringVar(&o.tlsKey, "tls-key", "", "PEM file with the server's private key, for --listen.")
 	fs.StringVar(&o.tlsCA, "tls-client-ca", "", "PEM file with the CAs that sign client certificates, for --listen.")
+	fs.DurationVar(&o.reloadInterval, "reload-interval", time.Minute, "How often to check the --tls files and serve renewed ones, for --listen.")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -115,37 +121,110 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// keepOpen stops a server's shutdown from closing the listener, so the next
+// server takes over the same socket and a connection that arrives in between
+// waits in the backlog.
+type keepOpen struct{ net.Listener }
+
+func (keepOpen) Close() error { return nil }
+
 func serve(ctx context.Context, o options, stderr io.Writer) error {
-	lis, tlsConfig, err := listen(ctx, o)
+	if o.unixSocket != "" {
+		lis, err := providerv1alpha1.ListenUnix(o.unixSocket)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stderr, "%s: serving on %s\n", name, lis.Addr())
+		return providerv1alpha1.Serve(ctx, lis, reference.New(), nil)
+	}
+
+	tlsConfig, fingerprint, err := loadTLS(o)
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(stderr, "%s: serving on %s\n", name, lis.Addr())
-	return providerv1alpha1.Serve(ctx, lis, reference.New(), tlsConfig)
-}
-
-func listen(ctx context.Context, o options) (net.Listener, *tls.Config, error) {
-	if o.unixSocket != "" {
-		lis, err := providerv1alpha1.ListenUnix(o.unixSocket)
-		return lis, nil, err
-	}
-	cert, err := tls.LoadX509KeyPair(o.tlsCert, o.tlsKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load the server certificate: %w", err)
-	}
-	pem, err := os.ReadFile(o.tlsCA)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the client CAs: %w", err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, nil, fmt.Errorf("%s holds no PEM certificate", o.tlsCA)
-	}
-	tlsConfig, err := providerv1alpha1.ServerTLSConfig(cert, pool)
-	if err != nil {
-		return nil, nil, err
-	}
 	var lc net.ListenConfig
 	lis, err := lc.Listen(ctx, "tcp", o.listen)
-	return lis, tlsConfig, err
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lis.Close() }()
+	_, _ = fmt.Fprintf(stderr, "%s: serving on %s\n", name, lis.Addr())
+	for {
+		runCtx, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			done <- providerv1alpha1.Serve(runCtx, keepOpen{lis}, reference.New(), tlsConfig)
+			stop() // a server that failed ends the wait for renewal
+		}()
+		next, nextFingerprint := waitForRenewal(runCtx, o, fingerprint, stderr)
+		stop()
+		if err := <-done; err != nil || ctx.Err() != nil {
+			return err
+		}
+		tlsConfig, fingerprint = next, nextFingerprint
+		_, _ = fmt.Fprintf(stderr, "%s: serving renewed certificates\n", name)
+	}
+}
+
+// waitForRenewal returns the TLS config for the files once their content
+// differs from fingerprint and loads, or nil when ctx ends first. cert-manager
+// renews a certificate by replacing the Secret, and the kubelet swaps the
+// mounted files without telling the process, so the files are read again
+// every o.reloadInterval. A set that does not load, as while a renewal is
+// half written, is tried again at the next check; the provider keeps serving
+// its current certificates meanwhile.
+func waitForRenewal(ctx context.Context, o options, fingerprint [sha256.Size]byte, stderr io.Writer) (*tls.Config, [sha256.Size]byte) {
+	t := time.NewTicker(o.reloadInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fingerprint
+		case <-t.C:
+		}
+		cfg, fp, err := loadTLS(o)
+		switch {
+		case err != nil:
+			_, _ = fmt.Fprintf(stderr, "%s: keeping the current certificates: %v\n", name, err)
+		case fp != fingerprint:
+			return cfg, fp
+		}
+	}
+}
+
+// loadTLS reads the three TLS files and returns the config they make with a
+// fingerprint of their content.
+func loadTLS(o options) (*tls.Config, [sha256.Size]byte, error) {
+	var fp [sha256.Size]byte
+	certPEM, err := os.ReadFile(o.tlsCert)
+	if err != nil {
+		return nil, fp, fmt.Errorf("read the server certificate: %w", err)
+	}
+	keyPEM, err := os.ReadFile(o.tlsKey)
+	if err != nil {
+		return nil, fp, fmt.Errorf("read the server key: %w", err)
+	}
+	caPEM, err := os.ReadFile(o.tlsCA)
+	if err != nil {
+		return nil, fp, fmt.Errorf("read the client CAs: %w", err)
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fp, fmt.Errorf("load the server certificate: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, fp, fmt.Errorf("%s holds no PEM certificate", o.tlsCA)
+	}
+	cfg, err := providerv1alpha1.ServerTLSConfig(cert, pool)
+	if err != nil {
+		return nil, fp, err
+	}
+	h := sha256.New()
+	for _, b := range [][]byte{certPEM, keyPEM, caPEM} {
+		_, _ = fmt.Fprintf(h, "%d:", len(b))
+		_, _ = h.Write(b)
+	}
+	copy(fp[:], h.Sum(nil))
+	return cfg, fp, nil
 }

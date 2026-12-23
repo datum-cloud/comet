@@ -156,3 +156,48 @@ jobs:
         - { path: config/base, name: ghcr.io/datum-cloud/comet-controller, tag: "${{ needs.version.outputs.image-tag }}" }
         - { path: config/base, name: ghcr.io/datum-cloud/comet-agent, tag: "${{ needs.version.outputs.image-tag }}" }
         - { path: config/provider, name: ghcr.io/datum-cloud/comet-provider-reference, tag: "${{ needs.version.outputs.image-tag }}" }
+
+  # The reusable workflow pushes the bundle but does not sign or attest it, so
+  # this job does for the bundle what GoReleaser does for the images: a keyless
+  # cosign signature on each pushed tag's digest, and build provenance on the
+  # release tag's digest.
+  bundle-attest:
+    name: Sign and attest the bundle
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write     # store the signatures and attestation beside the bundle
+      id-token: write     # keyless cosign signing and build provenance
+      attestations: write # store the provenance attestation
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      # Each tag the bundle was pushed under has its own digest, so each is
+      # signed by digest.
+      - name: Sign each pushed tag
+        env:
+          TAGS: ${{ needs.bundle.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+            echo "Signing ${ref%%:*}@${digest} (${ref})"
+            cosign sign --yes "${ref%%:*}@${digest}"
+          done <<< "$TAGS"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/datum-cloud/comet-kustomize
+          subject-digest: ${{ needs.bundle.outputs.digest }}
+          push-to-registry: true

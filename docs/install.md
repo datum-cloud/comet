@@ -43,6 +43,7 @@ for each provider, each with its own `PROVIDER_NAME`.
 | Site name | `comet-install` ConfigMap, key `site` | Required. The agent's `--site` takes it. The base value `CHANGE-ME` is a placeholder |
 | Management prefixes | `comet-agent-elements-egress` NetworkPolicy | The agent may reach elements only here. Add one `ipBlock` rule per prefix, on the gNMI port (9339 unless an element sets `gnmi.port`). With none, the agent has no egress to elements |
 | API server address | `comet-apiserver-egress` NetworkPolicy | Required. The controller and the agent reach the API server only at the `ipBlock` you add here, with its port (6443 on most clusters, 443 on some managed ones). With none, neither can start. Find the address with `kubectl get endpoints kubernetes` |
+| Monitoring namespace | `comet-metrics-ingress` NetworkPolicy | Required for metrics. The controller and the agent serve metrics on port 8080, and default deny blocks them. Add one `namespaceSelector` rule on `kubernetes.io/metadata.name` for the namespace your metrics collector runs in. With none, no series arrive, and an alert that reads a missing series as no data stays silent |
 | Provider name | `PROVIDER_NAME` variable of the provider's Flux Kustomization (`postBuild.substitute`), or `envsubst` | The DNS label the agent connects to, so it must equal `spec.provider` of the `Platform`. It names the Service, the Deployment (`comet-provider-<name>`) and the certificate. Use one Kustomization over `config/provider` for each provider |
 | Provider image | `images:` of the overlay | The template names `ghcr.io/datum-cloud/comet-provider-reference`. Replace it with the provider's image, pinned by digest |
 | Deployment repo identity | `--writer-identity=deployment-repo=...` on `comet-controller` | The username your deployment tooling applies comet objects as. The base uses Flux's `kustomize-controller` service account |
@@ -57,6 +58,17 @@ Each provider's policy denies all egress and admits only the agent, on the
 provider port 9443. The provider pod has no service account, role or API
 token, and mounts only its own serving certificate.
 
+### API server egress on Cilium
+
+An `ipBlock` for the API server does not match on every CNI. Cilium by
+default does not match an API server that runs on cluster nodes by address, so
+the controller and the agent could not start. There, leave
+`comet-apiserver-egress` empty and add a `CiliumNetworkPolicy` that selects
+the same pods (label `app.kubernetes.io/part-of: comet`, component
+`controller` or `agent`) with an egress rule of
+`toEntities: [kube-apiserver]` and the API server port. Other CNIs have their
+own equivalent; use the one your CNI documents for the API server.
+
 ## Building
 
 The directories name files in their siblings, such as the generated roles and
@@ -67,6 +79,40 @@ result to `kubectl apply -f -` or `kubectl delete -f -`. A plain
 `kubectl apply -k` refuses these directories. The provider template and the
 example overlay hold `${PROVIDER_NAME}`; set it with a Flux Kustomization's
 `postBuild.substitute`, or run `envsubst` on the build output.
+
+## Certificate lifetimes
+
+cert-manager signs every certificate from the CA in `comet-system`.
+
+| Certificate | Lasts | Renews |
+|---|---|---|
+| CA (`comet-ca`) | 10 years | 2 years before the end, with the same key |
+| Webhook serving, agent client, each provider's serving | 90 days | 30 days before the end |
+
+Each component picks up renewed files without a restart. The controller's
+webhook server watches its certificate files. The agent reads its client
+certificate and the provider CA again on every connection. A provider checks
+its three files every `--reload-interval` (1 minute by default) and, when they
+change and load together, serves the new certificate and trusts the new CA on
+its next connection. If the files do not load together, as in the middle of a
+renewal, it keeps serving the current ones and tries again.
+
+A CA renewal keeps the key, so leaves signed earlier still verify.
+
+**Replacing the CA key.** Do this before the key is lost or exposed, not on a
+schedule:
+
+1. Set `spec.privateKey.rotationPolicy: Always` on the `comet-ca` Certificate
+   and renew it (`cmctl renew -n comet-system comet-ca`).
+2. Renew every leaf at once: `cmctl renew --all -n comet-system`, and
+   the provider certificates the same way.
+3. Wait one `--reload-interval`, then check that each `Platform` is `Ready`.
+
+Between steps 1 and 2, certificates from the old key fail verification, so
+the agent cannot reach providers. That stalls staging and activation only:
+committed element config is unaffected. Do it in a quiet window and keep it
+short. The API server's trust of the webhook follows the CA automatically,
+because cert-manager injects it.
 
 ## Install
 
@@ -106,6 +152,18 @@ change to it. To repair one:
 
 No writer rule applies while the configuration is absent, so keep that window
 short.
+
+## Verifying the bundle
+
+Each release signs the bundle with cosign (keyless, by digest, for each tag it
+is pushed under) and attaches build provenance to the release tag's digest, as
+the images have. For example:
+
+```sh
+cosign verify ghcr.io/datum-cloud/comet-kustomize:<version> \
+  --certificate-identity-regexp 'https://github.com/datum-cloud/comet/.github/workflows/release.yaml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## While no controller replica runs
 

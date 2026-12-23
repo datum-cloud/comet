@@ -1,6 +1,6 @@
 # An example installation: one site, one management prefix and one provider.
 # The documentation prefixes 192.0.2.0/24 (management) and 198.51.100.10/32
-# (API server) stand for the installer's own.
+# (API server) and the namespace "monitoring" stand for the installer's own.
 #
 # The provider's name is not set here. The Flux Kustomization that applies
 # this directory sets PROVIDER_NAME in postBuild.substitute (the tests use
@@ -44,3 +44,17 @@ patches:
         ports:
         - protocol: TCP
           port: 6443
+- target:
+    kind: NetworkPolicy
+    name: comet-metrics-ingress
+  patch: |-
+    - op: add
+      path: /spec/ingress
+      value:
+      - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+        ports:
+        - protocol: TCP
+          port: 8080

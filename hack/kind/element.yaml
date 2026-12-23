@@ -25,8 +25,16 @@ spec:
   provider: reference
   providerPlatform: reference-os
   semanticsVersion: 1.0.0
+  # Everything the reference provider can own. A subset is refused at staging,
+  # because the provider renders the shared subtrees as well.
   ownedPaths:
   - /interfaces/interface[name=*]
+  - /lacp/interfaces
+  - /network-instances/network-instance[name=default]/protocols/protocol[identifier=BGP][name=BGP]
+  - /network-instances/network-instance[name=default]/protocols/protocol[identifier=STATIC][name=STATIC]
+  - /network-instances/network-instance[name=default]/vlans
+  - /routing-policy/defined-sets/prefix-sets
+  - /routing-policy/policy-definitions
   neverOwnedPaths:
   - /interfaces/interface[name=mgmt0]
   - /network-instances/network-instance[name=mgmt]

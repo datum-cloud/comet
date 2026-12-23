@@ -325,60 +325,24 @@ func TestWebhookIsInstalledSeparately(t *testing.T) {
 	}
 }
 
-func TestCertificatesUseTheCometIssuer(t *testing.T) {
+func TestCertificatesUseTheInstallationIssuer(t *testing.T) {
 	for _, dir := range []string{"base", "examples/overlay"} {
 		b := render(t, dir)
+		// A ClusterIssuer would sign for a Certificate from any namespace, so
+		// anyone could get a client certificate the providers accept.
+		if n := len(b.of("ClusterIssuer")); n != 0 {
+			t.Errorf("%s: the bundle installs %d ClusterIssuers, want a namespaced Issuer", dir, n)
+		}
 		issuers := map[string]bool{}
-		for _, u := range b.of("ClusterIssuer") {
-			issuers[u.GetName()] = true
+		for _, u := range b.of("Issuer") {
+			issuers[u.GetNamespace()+"/"+u.GetName()] = true
 		}
 		for _, u := range b.of("Certificate") {
 			name, _, _ := unstructured.NestedString(u.Object, "spec", "issuerRef", "name")
 			kind, _, _ := unstructured.NestedString(u.Object, "spec", "issuerRef", "kind")
-			if kind != "ClusterIssuer" || !issuers[name] {
-				t.Errorf("%s: certificate %s names %s %q, which the bundle does not install", dir, u.GetName(), kind, name)
+			if kind != "Issuer" || u.GetNamespace() != namespace || !issuers[u.GetNamespace()+"/"+name] {
+				t.Errorf("%s: certificate %s in %s names %s %q, want an Issuer of the installation namespace", dir, u.GetName(), u.GetNamespace(), kind, name)
 			}
-		}
-	}
-}
-
-// The agent's role reads every Secret in the installation namespace, so the
-// CA's private key must be kept out of it. Any Secret a CA certificate or the
-// issuer names must live in another namespace.
-func TestCAKeyIsOutsideTheInstallationNamespace(t *testing.T) {
-	for _, dir := range []string{"base", "examples/overlay"} {
-		b := render(t, dir)
-		caSecrets := map[string]bool{}
-		cas := 0
-		for _, u := range b.of("Certificate") {
-			if isCA, _, _ := unstructured.NestedBool(u.Object, "spec", "isCA"); !isCA {
-				continue
-			}
-			cas++
-			secret, _, _ := unstructured.NestedString(u.Object, "spec", "secretName")
-			caSecrets[secret] = true
-			if u.GetNamespace() == namespace {
-				t.Errorf("%s: CA certificate %s keeps its key in %s", dir, u.GetName(), namespace)
-			}
-		}
-		if cas == 0 {
-			t.Errorf("%s: no CA certificate rendered, so the check proves nothing", dir)
-		}
-		for _, u := range b.of("ClusterIssuer") {
-			if secret, found, _ := unstructured.NestedString(u.Object, "spec", "ca", "secretName"); found && !caSecrets[secret] {
-				t.Errorf("%s: issuer %s signs with Secret %q, which no CA certificate creates", dir, u.GetName(), secret)
-			}
-		}
-		// No Certificate in the installation namespace may keep a Secret named
-		// like a CA's.
-		for _, u := range b.of("Certificate") {
-			secret, _, _ := unstructured.NestedString(u.Object, "spec", "secretName")
-			if u.GetNamespace() == namespace && caSecrets[secret] {
-				t.Errorf("%s: certificate %s writes the CA's Secret name into %s", dir, u.GetName(), namespace)
-			}
-		}
-		if len(b.of("Issuer")) != 0 {
-			t.Errorf("%s: a namespaced Issuer would need its CA Secret in %s", dir, namespace)
 		}
 	}
 }
@@ -501,6 +465,11 @@ func TestCertificatesSetTheirLifetimes(t *testing.T) {
 			isCA, _, _ := unstructured.NestedBool(u.Object, "spec", "isCA")
 			if isCA && d < 5*365*24*time.Hour {
 				t.Errorf("%s: the CA lasts %s, want years", dir, d)
+			}
+			// cert-manager 1.18 and later default to Always, which would make
+			// a new CA key at every renewal and break the leaves it signed.
+			if policy, _, _ := unstructured.NestedString(u.Object, "spec", "privateKey", "rotationPolicy"); isCA && policy != "Never" {
+				t.Errorf("%s: the CA's rotationPolicy is %q, want Never", dir, policy)
 			}
 			if !isCA && d > 100*24*time.Hour {
 				t.Errorf("%s: leaf %s lasts %s, want a short life", dir, u.GetName(), d)

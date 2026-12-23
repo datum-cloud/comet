@@ -15,4 +15,4 @@ spec:
   - key encipherment
   issuerRef:
     name: comet-ca
-    kind: ClusterIssuer
+    kind: Issuer

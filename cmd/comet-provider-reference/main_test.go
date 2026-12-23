@@ -194,6 +194,15 @@ func TestServeRenewedFiles(t *testing.T) {
 		t.Fatalf("Describe before the renewal: %v", err)
 	}
 
+	// A connection that never starts its handshake. A graceful stop waits for
+	// it for gRPC's 120 second connection timeout, so without a bound the
+	// swap below would leave the provider unable to answer for two minutes.
+	stalled, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stalled.Close() })
+
 	// A half-written renewal (the new certificate with the old key) must not
 	// stop the provider serving.
 	ca2, server2, client2, serverKey2, clientKey2 := issue()
@@ -204,7 +213,7 @@ func TestServeRenewedFiles(t *testing.T) {
 	}
 
 	install(ca2, server2, serverKey2)
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		err := dialWith(ca2, client2, clientKey2, addr)
 		if err == nil {

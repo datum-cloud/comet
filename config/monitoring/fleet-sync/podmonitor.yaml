@@ -1,0 +1,26 @@
+# Selects the pods of the comet-inventory-fleet Deployment by the labels
+# config/fleet-sync gives them and scrapes the port it names "metrics". Only the
+# leading replica serves the sync's series; a standby serves none, which the
+# rule in rules.yaml allows for.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+  labels:
+    app.kubernetes.io/name: comet
+    app.kubernetes.io/component: inventory-fleet
+    app.kubernetes.io/part-of: comet
+spec:
+  namespaceSelector:
+    matchNames:
+    - comet-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: comet
+      app.kubernetes.io/component: inventory-fleet
+      app.kubernetes.io/part-of: comet
+  podMetricsEndpoints:
+  - port: metrics
+    path: /metrics
+    scheme: http

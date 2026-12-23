@@ -1,0 +1,22 @@
+# The optional Fleet sync, central part: one Deployment for the whole
+# installation, applied to the central cluster only, which is where Fleet is
+# reachable. It is a plain kustomization, not a component: it patches nothing in
+# ../base and shares nothing with it except the namespace, which must exist.
+# Each site cluster gets its own site part from ../fleet-sync-site.
+#
+# The sync's credentials are files the installer supplies, in the Secret
+# comet-inventory-fleet-credentials (see docs/install.md). The bundle issues
+# and delivers none. The settings are in the ConfigMap comet-inventory-fleet,
+# whose placeholder values the installer replaces.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- serviceaccount.yaml
+- role.yaml
+- configmap.yaml
+- deployment.yaml
+- networkpolicy.yaml
+images:
+- name: ghcr.io/datum-cloud/comet-inventory-fleet
+  newName: ghcr.io/datum-cloud/comet-inventory-fleet
+  newTag: latest

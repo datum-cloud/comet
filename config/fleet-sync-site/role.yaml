@@ -1,0 +1,34 @@
+# What the Fleet sync does in a site cluster (internal/inventoryfleet/sync.go):
+# it reads network elements through a cache limited to the installation
+# namespace (list and watch), reads one live before it writes (get), creates
+# the elements of new devices, updates their spec, and updates their status.
+# It deletes nothing and never touches Secrets or any other kind.
+#
+# This role is written by hand: the sync's code carries no RBAC markers, so
+# `task generate` produces no role for it. Change it together with the sync.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+rules:
+- apiGroups: [comet.datumapis.com]
+  resources: [networkelements]
+  verbs: [get, list, watch, create, update]
+- apiGroups: [comet.datumapis.com]
+  resources: [networkelements/status]
+  verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: comet-inventory-fleet
+subjects:
+- kind: ServiceAccount
+  name: comet-inventory-fleet
+  namespace: comet-system

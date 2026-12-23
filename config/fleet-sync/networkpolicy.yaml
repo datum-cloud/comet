@@ -1,0 +1,29 @@
+# One policy for the sync's pods, so that it holds whether or not the central
+# namespace denies by default. Egress and ingress are closed except for name
+# resolution. The sync's other egress is to the API servers of the central
+# cluster (leader election), of Fleet and of every site cluster; their
+# addresses are the installer's to set, as ipBlocks with the port, so the policy
+# allows none until then. Metrics ingress likewise admits nobody until the
+# installer adds the namespace the collector runs in. Compare the policies of
+# ../base and ../examples/overlay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: comet-inventory-fleet
+  namespace: comet-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: comet
+      app.kubernetes.io/component: inventory-fleet
+      app.kubernetes.io/part-of: comet
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}

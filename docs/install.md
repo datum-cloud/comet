@@ -30,6 +30,10 @@ and the monitoring component, which `config/monitoring` holds.
 | `config/base` | The namespace, the CRDs, the controller and agent (2 replicas each, leader elected), a disruption budget for the controller, one service account per component bound to its generated role, the certificate issuer, and the network policies |
 | `config/webhook-install` | The `ValidatingWebhookConfiguration` alone, with the serving certificate's CA injected |
 | `config/monitoring` | Optional. The alert rules and the scrape configuration for the controller and the agent, as a `PrometheusRule` and two `PodMonitor`s. Apply it only on a cluster that runs the Prometheus operator; the core includes none of its kinds |
+| `config/galactic` | Optional component, for a site cluster. The Galactic module: a Deployment of 2 replicas (leader elected), its service account bound to its generated role, and its writer identity on the controller. See "Optional components" |
+| `config/fleet-sync` | Optional, for the central cluster only. The Fleet sync's Deployment of 2 replicas (leader elected), its settings and credential mounts, and its network policy |
+| `config/fleet-sync-site` | Optional component, for each site cluster the Fleet sync writes to. The sync's service account and its access to network elements, and its writer identity and the site on the controller |
+| `config/monitoring/galactic`, `config/monitoring/fleet-sync` | Optional. A `PodMonitor` for each of the two workloads, and for the sync the stale-inventory alert |
 | `config/provider` | The template for one provider: a Deployment of 2 replicas, a Service, a serving certificate and a network policy |
 | `config/examples/overlay` | An example overlay with a site, one management prefix and one provider |
 
@@ -197,11 +201,115 @@ Also change the alert's summary, which names the threshold. The alert cannot see
 stopped agent: an agent that stops exports no heartbeat series. Watch the agent
 Deployment's availability for that.
 
-The alert for a stale `InventorySynced` belongs to the Fleet sync's optional
-component, which is not part of this directory.
+The alert for stale inventory belongs to the Fleet sync's monitoring, in
+`config/monitoring/fleet-sync`; see "Optional components".
 
 To test a change to the rules, run `task test-rules`. It downloads the pinned
 `promtool`, checks its checksum and runs `hack/rules/rules_test.yaml`.
+
+## Optional components
+
+The components below change nothing in the core. With none of them selected, the
+bundle holds no workload for either, and the controller has no `comet-galactic`
+or `fleet-sync` writer identity, so admission refuses those labels.
+`config/galactic` and `config/fleet-sync-site` are Kustomize components: list
+them under `components:` of the overlay that includes `config/base`, as
+`config/examples/overlay` does for the core. `config/fleet-sync` and the two
+monitoring directories are plain kustomizations that you apply as resources.
+
+### The Galactic module
+
+Needs Galactic's CRDs in the site cluster. List `../../galactic` under
+`components:`. It adds:
+
+- the `comet-galactic` Deployment, 2 replicas with `--leader-elect`, with
+  probes and a `metrics` port (8080) like the controller;
+- a service account bound to the role `config/rbac/galactic_role.yaml`
+  generates, by a `ClusterRoleBinding` and a `RoleBinding` in
+  `comet-system`. It has no access to Secrets;
+- `--writer-identity=comet-galactic=system:serviceaccount:comet-system:comet-galactic`
+  on the controller;
+- the module's pods in the existing `comet-dns-egress`,
+  `comet-apiserver-egress` and `comet-metrics-ingress` policies, so the API
+  server address and the monitoring namespace you set for the core cover it.
+
+Its image is `ghcr.io/datum-cloud/comet-galactic`; the release pins its tag.
+
+### The Fleet sync
+
+The sync runs once, in the central cluster, and writes to each site cluster
+with a credential that site cluster issues. It has two parts.
+
+**The central part**, `config/fleet-sync`, applied to the central cluster only.
+The `comet-system` namespace must exist there. It holds the Deployment
+`comet-inventory-fleet` (2 replicas, `--leader-elect`, probes), a service
+account and a Role that allow only its leader election lease and events, the
+ConfigMap `comet-inventory-fleet`, and a network policy. You supply:
+
+| Value | Where | Notes |
+|---|---|---|
+| Fleet namespace | ConfigMap key `fleet-namespace` | The Fleet namespace that holds the inventory. Empty in the bundle, and the sync refuses to start while it is |
+| Site clusters | ConfigMap key `clusters.yaml` | One entry per site cluster: `site`, `fleetSite` and `kubeconfig`, the path of that cluster's credential file. The sync refuses to start on an empty list, a repeated site and a missing file |
+| Platform table | ConfigMap key `platforms.yaml` | Fleet `DeviceType` name to comet `Platform` name, under `platforms:` |
+| Credentials | Secret `comet-inventory-fleet-credentials`, which you create | Mounted at `/etc/comet-inventory-fleet/credentials`. It holds `fleet.kubeconfig` for Fleet's API server and one kubeconfig for each site cluster, named by `clusters.yaml`, for example `/etc/comet-inventory-fleet/credentials/site-a.kubeconfig`. The bundle issues and delivers none; the pods wait until the Secret exists |
+| Egress | `comet-inventory-fleet` NetworkPolicy | Only name resolution is open. Add one `ipBlock` rule with the port for the central cluster's API server, for Fleet's and for each site cluster's |
+| Metrics | same policy | Add an ingress rule with a `namespaceSelector` for the monitoring namespace, on port 8080 |
+
+Replace the ConfigMap's keys with a patch in your overlay. Run the sync once, in the central
+cluster, because only that cluster reaches Fleet, and give it a read-only Fleet
+credential: the sync only reads Fleet. A cluster that is both the central cluster
+and a site can hold both parts, which are named apart.
+
+**The site part**, `config/fleet-sync-site`, a component for each site cluster.
+It adds the service account `comet-inventory-fleet`, and a Role and RoleBinding
+in `comet-system` that allow:
+
+| Resource | Verbs |
+|---|---|
+| `networkelements` | `get`, `list`, `watch`, `create`, `update` |
+| `networkelements/status` | `update` |
+
+and nothing else: no Secrets, no deletes, no other kind. The sync has no
+generated role, because its code carries no RBAC markers; this one is written by
+hand from what `internal/inventoryfleet/sync.go` does, so change it together
+with the sync. The component also sets, on the controller,
+`--writer-identity=fleet-sync=system:serviceaccount:comet-system:comet-inventory-fleet`
+and `--site=$(COMET_SITE)`, read from the same `comet-install` key `site` the
+agent uses. With them, admission accepts the sync's writes only as that
+identity and only for elements of this site.
+
+To issue the credential, create a token for the service account in each site
+cluster (`kubectl -n comet-system create token comet-inventory-fleet
+--duration=...`, or a token Secret you manage), put it in a kubeconfig for that
+cluster, and add the file to the credentials Secret. Renew it before it
+expires; the sync reads its files at start, so restart it afterwards.
+
+### Monitoring the optional components
+
+Apply `config/monitoring/galactic` where the module runs and
+`config/monitoring/fleet-sync` where the sync runs, in addition to or instead
+of `config/monitoring`. Each holds a `PodMonitor` that selects its Deployment's
+pods by label and scrapes the port named `metrics`. The collector must be
+admitted by the policy of each workload, as for the core.
+
+`config/monitoring/fleet-sync` also holds the `PrometheusRule`
+`comet-inventory-fleet`:
+
+| Alert | Fires when |
+|---|---|
+| `CometInventoryStale` | `comet_inventory_fleet_seconds_since_last_sync` has been over 300 seconds for 1 minute |
+
+**The threshold.** The sync resets that series after each pass that wrote
+everything it needed to, and after each probe of Fleet (every 10 seconds by
+default, `--fleet-probe-interval`) that finds Fleet answering while the last
+pass succeeded. A healthy sync therefore reads under 15 seconds, and a scrape
+adds at most 30. While Fleet does not answer, or a site cluster refuses a
+write, nothing resets it and it grows. 300 seconds is 5 minutes of that, and
+leaves a failed pass its first retries. The alert waits one more minute (`for: 1m`), because a standby that becomes leader reads old until its first pass or probe, which takes seconds; the count starts when a replica starts, not when it takes the lease.
+To change it, replace the `300` in the alert's expression with a patch in your
+overlay, and the summary, which names the 5 minutes. Only the leading replica
+exports the series, and a missing series fires nothing, as for the core's
+alerts. Test the rules with `task test-rules`.
 
 ## Install
 

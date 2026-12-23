@@ -1,0 +1,8 @@
+# Optional scrape configuration for the Galactic module: one PodMonitor. Apply it
+# beside ../ on a cluster that runs the Prometheus operator and the module
+# (../../galactic). It has no alert rules: the module exports no series that an
+# alert reads.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- podmonitor.yaml

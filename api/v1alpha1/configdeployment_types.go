@@ -477,7 +477,8 @@ type Revocation struct {
 	Epoch int64 `json:"epoch"`
 }
 
-// ConfigDeploymentStatus is what the agent observed.
+// ConfigDeploymentStatus is what the agent observed, and in driftRestore what
+// the controller recorded.
 type ConfigDeploymentStatus struct {
 	// ObservedGeneration is the spec generation that staged was computed for.
 	// The agent writes both in one update. While it cannot stage, such as
@@ -511,6 +512,12 @@ type ConfigDeploymentStatus struct {
 	// Drift reports a change on an owned path the agent did not make.
 	// +optional
 	Drift *DriftReport `json:"drift,omitempty"`
+
+	// DriftRestore is comet-controller's record of the drift restores it
+	// promoted at the deployment in a row. It is the one status field that
+	// the controller writes, and the agent leaves it as it is.
+	// +optional
+	DriftRestore *DriftRestoreRecord `json:"driftRestore,omitempty"`
 
 	// AppliedEpoch is the last epoch the agent committed. The applied fields
 	// come only from a commit recorded under the deployment UID the journal
@@ -672,6 +679,26 @@ type DriftReport struct {
 	// DiffTruncated is true when Diff was cut short.
 	// +optional
 	DiffTruncated bool `json:"diffTruncated,omitempty"`
+}
+
+// DriftRestoreRecord counts the drift restores that comet-controller promoted
+// at a deployment in a row. Each further restore waits longer after the last
+// one, as docs/design.md#drift says.
+type DriftRestoreRecord struct {
+	// Count is the number of restores promoted in a row. It returns to 0
+	// when a release commits at the deployment, or when the deployment has
+	// stayed free of drift for the reset window.
+	// +kubebuilder:validation:Minimum=0
+	Count int32 `json:"count"`
+
+	// Epoch is the activation epoch of the last restore counted, so that no
+	// restore is counted twice.
+	// +kubebuilder:validation:Minimum=1
+	Epoch int64 `json:"epoch"`
+
+	// LastPromotedAt is when the controller recorded that restore, on its own
+	// clock. The wait before the next restore counts from it.
+	LastPromotedAt metav1.Time `json:"lastPromotedAt"`
 }
 
 // ConfigDeploymentList is a list of ConfigDeployment resources.

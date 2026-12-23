@@ -51,6 +51,9 @@ func Setup(mgr ctrl.Manager, cfg *Config) error {
 		client: mgr.GetClient(), live: mgr.GetAPIReader(), clock: clock.RealClock{},
 		events: mgr.GetEventRecorder("comet-controller"), stuckAfter: cfg.StuckTargetAfter,
 	}
+	if cfg.clock != nil {
+		releases.clock = cfg.clock
+	}
 	if err := releases.setup(mgr); err != nil {
 		return fmt.Errorf("release reconciler: %w", err)
 	}

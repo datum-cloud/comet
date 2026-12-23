@@ -61,6 +61,12 @@ rules:
 - apiGroups:
   - comet.datumapis.com
   resources:
+  - configdeployments/status
+  verbs:
+  - patch
+- apiGroups:
+  - comet.datumapis.com
+  resources:
   - configrevisions
   verbs:
   - create

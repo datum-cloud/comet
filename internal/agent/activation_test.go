@@ -1040,3 +1040,79 @@ func TestAcceptedByAnotherAgent(t *testing.T) {
 		t.Errorf("the agent applied epochs %v, want none", calls)
 	}
 }
+
+// readingApplier is a recordingApplier that reads the deployment of each
+// activation on a goroutine of its own until it is stopped, as the agent's
+// apply worker reads it while the reconciler goes on.
+type readingApplier struct {
+	*recordingApplier
+	once    sync.Once
+	stopped chan struct{}
+	readers sync.WaitGroup
+	handed  []*cometv1alpha1.ConfigDeployment
+}
+
+func newReadingApplier() *readingApplier {
+	return &readingApplier{recordingApplier: newRecordingApplier(), stopped: make(chan struct{})}
+}
+
+func (a *readingApplier) Apply(ctx context.Context, activation *Activation) error {
+	if err := a.recordingApplier.Apply(ctx, activation); err != nil {
+		return err
+	}
+	d := activation.Deployment
+	a.mu.Lock()
+	a.handed = append(a.handed, d)
+	a.mu.Unlock()
+	a.readers.Go(func() {
+		for {
+			// The copy reads every field.
+			_ = d.DeepCopy()
+			select {
+			case <-a.stopped:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	})
+
+	return nil
+}
+
+// stop ends the readers and returns the deployments Apply was handed.
+func (a *readingApplier) stop() []*cometv1alpha1.ConfigDeployment {
+	a.once.Do(func() { close(a.stopped) })
+	a.readers.Wait()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.handed
+}
+
+// TestApplierOwnsDeployment accepts an epoch with an Applier that reads the
+// deployment it was handed while the agent reports the acceptance. The agent
+// writes that report into its own deployment, never into the Applier's: under
+// the race detector a shared one fails the test.
+func TestApplierOwnsDeployment(t *testing.T) {
+	applier := newReadingApplier()
+	t.Cleanup(func() { applier.stop() })
+	env := newAgentsEnv(t, activationConfig{applier: applier})
+	f := activationElement(t, env, "handed")
+	t.Cleanup(func() { wantNoSets(t, env, f) })
+	revision := f.activationRevision(t, 1500)
+	rendered := f.managed(t, revision)
+	f.waitJournal(t)
+	f.promote(t, revision, rendered, identity(f.release(t, "handed", f.releaseTarget(t, revision))), "")
+	// The report of the acceptance is in, so the agent has written it.
+	f.waitAccepted(t, cometv1alpha1.DeploymentReasonAccepted)
+
+	handed := applier.stop()
+	if len(handed) != 1 {
+		t.Fatalf("the Applier was handed %d deployments, want 1", len(handed))
+	}
+	// The deployment is as it was when the epoch was accepted, before the
+	// report.
+	if c := acceptedCondition(handed[0]); c.Reason == cometv1alpha1.DeploymentReasonAccepted && c.ObservedGeneration == handed[0].Generation {
+		t.Errorf("the Applier's deployment holds the report of its own acceptance, %+v: the agent wrote to it after Apply", c)
+	}
+}

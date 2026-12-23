@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/utils/clock"
+
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
 
@@ -41,7 +43,9 @@ var authored = kindWriters{object: []string{deploymentRepo}, status: []string{co
 
 // writersByKind is the writer columns of the kind table in docs/design.md#api,
 // which is the source of truth; TestWriterTableMatchesDesign fails if they
-// differ. A kind without a status subresource has no status writers.
+// differ. A kind without a status subresource has no status writers. The two
+// status writers of a ConfigDeployment each have their own fields, which
+// checkDeploymentStatus keeps apart.
 var writersByKind = map[string]kindWriters{
 	"NetworkElement": {
 		object:    []string{fleetSync, deploymentRepo},
@@ -65,7 +69,7 @@ var writersByKind = map[string]kindWriters{
 	"BGPNetwork":           authored,
 	"StaticRoute":          authored,
 	"ConfigRevision":       {object: []string{cometController}},
-	"ConfigDeployment":     {object: []string{cometController}, status: []string{cometAgent}},
+	"ConfigDeployment":     {object: []string{cometController}, status: []string{cometAgent, cometController}},
 	"ActivationJournal":    {object: []string{cometAgent}},
 	"RolloutPolicy":        {object: []string{deploymentRepo}},
 	"ReleaseAuthorization": authored,
@@ -105,6 +109,9 @@ type Config struct {
 	// to accept its epoch, for a reason that can pass, before its release
 	// reports it as stuck.
 	StuckTargetAfter time.Duration
+
+	// clock replaces the release reconciler's clock in tests.
+	clock clock.PassiveClock
 }
 
 // BindFlags adds the flags that set c, with their defaults.

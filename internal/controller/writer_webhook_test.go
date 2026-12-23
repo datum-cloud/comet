@@ -28,6 +28,8 @@ const (
 	rebindSpec  = `"spec":{"rebind":{"fromDeploymentUID":"uid-4","approvedBy":"operator","approvedAt":"2026-01-01T00:00:00Z"}}`
 	rebindPatch = `{` + rebindSpec + `}`
 	statusPatch = `{"status":{"conditions":[{"type":"Test","status":"True","reason":"Test","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`
+	// The one status field of a deployment that the controller writes.
+	recordPatch = `{"status":{"driftRestore":{"count":1,"epoch":1,"lastPromotedAt":"2026-01-01T00:00:00Z"}}}`
 )
 
 func mergePatch(patch string) client.Patch {
@@ -261,6 +263,12 @@ func testWriters(t *testing.T, env *controllerEnv) {
 
 							continue
 						}
+						if kind == "ConfigDeployment" && name == cometController {
+							// testSpecAndStatus has what each of the two writers may change.
+							wantAllowed(t, "status by "+name, env.clients[name].Status().Patch(t.Context(), live.DeepCopy(), mergePatch(recordPatch)))
+
+							continue
+						}
 						wantAllowed(t, "status by "+name, env.clients[name].Status().Patch(t.Context(), live.DeepCopy(), mergePatch(statusPatch)))
 					}
 				}
@@ -303,6 +311,22 @@ func testSpecAndStatus(t *testing.T, env *controllerEnv) {
 			wantRefused(t, "status by the spec writer", env.clients[writer.spec], func(c client.Client) error {
 				return c.Status().Patch(t.Context(), obj.DeepCopy(), mergePatch(statusPatch))
 			}, "")
+			if kind == "ConfigDeployment" {
+				// The controller writes its record of drift restores, and
+				// nothing else in the status. The agent writes the rest.
+				wantRefused(t, "the drift restore record by the agent", env.clients[writer.status], func(c client.Client) error {
+					return c.Status().Patch(t.Context(), obj.DeepCopy(), mergePatch(recordPatch))
+				}, "only the comet-controller writer may change status.driftRestore")
+				both := strings.TrimSuffix(recordPatch, "}}") + `,"appliedEpoch":1}}`
+				wantRefused(t, "the record and another field by the controller", env.clients[writer.spec], func(c client.Client) error {
+					return c.Status().Patch(t.Context(), obj.DeepCopy(), mergePatch(both))
+				}, "may change only status.driftRestore")
+				stored := obj.DeepCopy()
+				wantAllowed(t, "the drift restore record by the controller", env.clients[writer.spec].Status().Patch(t.Context(), stored, mergePatch(recordPatch)))
+				if count, _, _ := unstructured.NestedInt64(stored.Object, "status", "driftRestore", "count"); count != 1 {
+					t.Errorf("the controller's record is not stored: %v", stored.Object["status"])
+				}
+			}
 			// A status write that also names the spec and the label leaves both.
 			both := `{"metadata":{"labels":null},` + rebindSpec + `,` + strings.TrimPrefix(statusPatch, "{")
 			got := obj.DeepCopy()

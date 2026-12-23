@@ -38,6 +38,9 @@ deployment section has the ConfigDeployment's source, its candidate, active,
 recovery and applied revisions, the applied epoch, the staged revision and
 its change class, the drift the agent reported and the deployment's
 conditions. An element with no ConfigDeployment is shown as not enrolled.
+The Galactic sessions section lists each BGP neighbor of the element that
+comet-galactic reports on, with the node, the peer state and the fabric
+revision at the other end. It is left out when no neighbor has that status.
 
 Only the cluster is read: no provider is started and the element is not
 contacted. A value that is not set is shown as "-".`,
@@ -63,13 +66,23 @@ contacted. A value that is not set is shown as "-".`,
 				return fmt.Errorf("read the ConfigDeployment of element %s/%s: %w", namespace, args[0], err)
 			}
 
+			neighbors := &cometv1alpha1.BGPNeighborList{}
+			if err := reader.List(cmd.Context(), neighbors, client.InNamespace(namespace)); err != nil {
+				return fmt.Errorf("list the BGPNeighbors of element %s/%s: %w", namespace, args[0], err)
+			}
+			sessions := galacticSessions(neighbors.Items, args[0])
+
 			// Each section is written whole and stands alone, so that
 			// another can follow the last.
-			var out bytes.Buffer
-			for i, section := range []func(io.Writer){
+			sections := []func(io.Writer){
 				func(w io.Writer) { showElement(w, element) },
 				func(w io.Writer) { showDeployment(w, deployment) },
-			} {
+			}
+			if len(sessions) > 0 {
+				sections = append(sections, func(w io.Writer) { showGalacticSessions(w, sessions) })
+			}
+			var out bytes.Buffer
+			for i, section := range sections {
 				if i > 0 {
 					out.WriteString("\n")
 				}
@@ -143,6 +156,34 @@ func showDeployment(w io.Writer, d *cometv1alpha1.ConfigDeployment) {
 		}
 	}
 	showConditions(w, d.Status.Conditions)
+}
+
+// galacticSessions returns the element's neighbors that carry a Galactic
+// status, by name. The status marks a neighbor comet-galactic manages, so a
+// neighbor whose fields are all empty is still listed.
+func galacticSessions(neighbors []cometv1alpha1.BGPNeighbor, element string) []cometv1alpha1.BGPNeighbor {
+	var sessions []cometv1alpha1.BGPNeighbor
+	for _, n := range neighbors {
+		if n.Spec.NetworkElementRef.Name == element && n.Status.Galactic != nil {
+			sessions = append(sessions, n)
+		}
+	}
+	slices.SortFunc(sessions, func(a, b cometv1alpha1.BGPNeighbor) int { return cmp.Compare(a.Name, b.Name) })
+
+	return sessions
+}
+
+// showGalacticSessions writes the Galactic sessions section, one line per
+// neighbor in sessions, which all carry a Galactic status.
+func showGalacticSessions(w io.Writer, sessions []cometv1alpha1.BGPNeighbor) {
+	_, _ = fmt.Fprintln(w, "Galactic sessions")
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "  NEIGHBOR\tNODE\tPEER STATE\tFABRIC REVISION")
+	for _, n := range sessions {
+		g := n.Status.Galactic
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", orNone(n.Name), orNone(g.Node), orNone(g.PeerState), orNone(g.FabricRevision))
+	}
+	_ = tw.Flush()
 }
 
 func refName(ref *cometv1alpha1.RolloutObjectReference) string {

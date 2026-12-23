@@ -1,0 +1,371 @@
+// Copyright 2026 Datum Cloud, Inc.
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package galactic
+
+import (
+	"fmt"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	galacticv1alpha1 "go.datum.net/galactic/api/network/v1alpha1"
+
+	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
+)
+
+// peer creates the node-side BGPPeer of a session: on the member router,
+// toward the element's address.
+func (h *harness) peer(name, router, address string, labels map[string]string) *galacticv1alpha1.BGPPeer {
+	h.t.Helper()
+	p := &galacticv1alpha1.BGPPeer{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fabricNS, Labels: labels},
+		Spec: galacticv1alpha1.BGPPeerSpec{
+			RouterTarget: galacticv1alpha1.RouterTarget{RouterRef: &galacticv1alpha1.RouterRef{Name: router}},
+			PeerASN:      elementASN,
+			Address:      address,
+			AddressFamilies: []galacticv1alpha1.AddressFamily{
+				{AFI: galacticv1alpha1.AFIIPv4, SAFI: galacticv1alpha1.SAFIUnicast},
+			},
+		},
+	}
+	h.create(p)
+
+	return p
+}
+
+// generatedLabels are the labels Galactic gives the peers it generates.
+var generatedLabels = map[string]string{
+	"app.kubernetes.io/managed-by":           "fabric-topology",
+	"galactic.datumapis.com/fabric-topology": "topology",
+}
+
+// externalOnly is a relationship that yields no element session, so that a
+// topology that has it in place of its mesh ends every pairing.
+func externalOnly() []galacticv1alpha1.FabricExternalRelationship {
+	return []galacticv1alpha1.FabricExternalRelationship{{
+		Name:      "upstream",
+		Transport: ptr.To(transport),
+		Routers:   galacticv1alpha1.FabricTopologyMembers{Routers: []galacticv1alpha1.LocalObjectRef{{Name: "m1"}}},
+		Peers:     []galacticv1alpha1.FabricExternalPeer{{Address: "203.0.113.1", ASN: 65001}},
+	}}
+}
+
+// setRelationships replaces the topology's mesh and external relationships.
+func (h *harness) setRelationships(mesh []galacticv1alpha1.FabricMeshRelationship, external []galacticv1alpha1.FabricExternalRelationship) {
+	h.t.Helper()
+	eventually(h.t, func() error {
+		var t galacticv1alpha1.FabricTopology
+		if err := h.c.Get(h.t.Context(), client.ObjectKey{Namespace: fabricNS, Name: "topology"}, &t); err != nil {
+			return err
+		}
+		t.Spec.Mesh, t.Spec.External = mesh, external
+
+		return h.c.Update(h.t.Context(), &t)
+	})
+}
+
+// meshOf is the mesh relationship that meshTopology creates.
+func meshOf(settings galacticv1alpha1.FabricSessionSettings) []galacticv1alpha1.FabricMeshRelationship {
+	return []galacticv1alpha1.FabricMeshRelationship{{
+		Name: "mesh", Transports: []string{transport}, Families: ipv4Only(),
+		EndpointSelector: fabricSelector(), Settings: settings,
+	}}
+}
+
+// endMesh ends the pairings.
+func (h *harness) endMesh() {
+	h.t.Helper()
+	h.setRelationships(nil, externalOnly())
+}
+
+func (h *harness) restoreMesh(settings galacticv1alpha1.FabricSessionSettings) {
+	h.t.Helper()
+	h.setRelationships(meshOf(settings), nil)
+}
+
+// waitingOn waits until the neighbor toward the address says it waits for the
+// node side, and returns it.
+func (h *harness) waitingOn(address string) *cometv1alpha1.BGPNeighbor {
+	h.t.Helper()
+	var out *cometv1alpha1.BGPNeighbor
+	eventually(h.t, func() error {
+		got, err := h.neighbors()
+		if err != nil {
+			return err
+		}
+		n := got[address]
+		if n == nil {
+			return fmt.Errorf("no neighbor toward %s, have %v", address, keys(got))
+		}
+		c := condition(n, ConditionAwaitingNodeSide)
+		if c == nil || c.Status != metav1.ConditionTrue || c.Reason != ReasonNodeSidePeerExists {
+			return fmt.Errorf("neighbor toward %s has condition %+v, want %s true", address, c, ConditionAwaitingNodeSide)
+		}
+		out = n
+
+		return nil
+	})
+
+	return out
+}
+
+func (h *harness) deletePeer(p *galacticv1alpha1.BGPPeer) {
+	h.t.Helper()
+	if err := h.c.Delete(h.t.Context(), p); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// removalFabric creates the fabric, a mesh topology and a node-side peer on m1
+// only, and waits for both neighbors.
+func removalFabric(h *harness, peerLabels map[string]string) (*galacticv1alpha1.BGPPeer, map[string]*cometv1alpha1.BGPNeighbor) {
+	h.t.Helper()
+	meshFabric(h)
+	h.topology(func(s *galacticv1alpha1.FabricTopologySpec) {
+		s.Mesh = meshOf(galacticv1alpha1.FabricSessionSettings{})
+	})
+	peer := h.peer("m1-to-tor", "m1", tor, peerLabels)
+
+	return peer, h.waitNeighbors(member1, member2)
+}
+
+// Acceptance, ordered removal: ending the pairing keeps the neighbor while the
+// node-side peer exists, spec unchanged and with a condition that says it
+// waits; deleting the peer then removes it without a resync. A session with no
+// peer goes at once.
+func TestRemovalWaitsForNodeSide(t *testing.T) {
+	h := start(t)
+	peer, before := removalFabric(h, generatedLabels)
+
+	h.endMesh()
+
+	// m2 has no peer: its neighbor goes at once, and m1's stays.
+	waiting := h.waitingOn(member1)
+	h.waitNeighbors(member1)
+	if !equality.Semantic.DeepEqual(waiting.Spec, before[member1].Spec) {
+		t.Errorf("the retained neighbor's spec is %+v, want %+v", waiting.Spec, before[member1].Spec)
+	}
+	consistently(t, func() error {
+		got, err := h.neighbors()
+		if err == nil && got[member1] == nil {
+			err = fmt.Errorf("the neighbor is gone while its peer exists")
+		}
+
+		return err
+	})
+
+	h.deletePeer(peer)
+	h.waitNeighbors()
+}
+
+// Acceptance, labels: a node-side peer without Galactic's generated labels
+// still holds the neighbor, because Galactic identifies a session by router and
+// address.
+func TestRemovalIgnoresGeneratedLabels(t *testing.T) {
+	h := start(t)
+	peer, _ := removalFabric(h, nil)
+
+	h.endMesh()
+	h.waitingOn(member1)
+	h.waitNeighbors(member1)
+
+	h.deletePeer(peer)
+	h.waitNeighbors()
+}
+
+// Acceptance, annotation: removing the annotation from the endpoint record
+// ends the pairing as removing the relationship does.
+func TestRemovalOnAnnotationRemoved(t *testing.T) {
+	h := start(t)
+	peer, _ := removalFabric(h, generatedLabels)
+
+	eventually(t, func() error {
+		var ep galacticv1alpha1.FabricEndpoint
+		if err := h.c.Get(t.Context(), client.ObjectKey{Namespace: fabricNS, Name: elementName + "-ep"}, &ep); err != nil {
+			return err
+		}
+		delete(ep.Annotations, ElementAnnotation)
+
+		return h.c.Update(t.Context(), &ep)
+	})
+	h.waitingOn(member1)
+	h.waitNeighbors(member1)
+
+	h.deletePeer(peer)
+	h.waitNeighbors()
+}
+
+// Acceptance, no peer: with no node-side peer, ending the pairing removes the
+// neighbor at once, and a peer that is on another router or toward another
+// address holds nothing.
+func TestRemovalWithoutPeer(t *testing.T) {
+	h := start(t)
+	meshFabric(h)
+	h.peer("m2-elsewhere", "m2", "198.51.100.77", generatedLabels)
+	h.peer("m3-to-tor", "m3", tor, generatedLabels)
+	h.topology(func(s *galacticv1alpha1.FabricTopologySpec) {
+		s.Mesh = meshOf(galacticv1alpha1.FabricSessionSettings{})
+	})
+	h.waitNeighbors(member1, member2)
+
+	h.endMesh()
+	h.waitNeighbors()
+}
+
+// Acceptance, restore: restoring the relationship before the peer is gone
+// keeps the neighbor and clears the waiting condition.
+func TestRemovalRestored(t *testing.T) {
+	h := start(t)
+	peer, before := removalFabric(h, generatedLabels)
+
+	h.endMesh()
+	h.waitingOn(member1)
+	h.waitNeighbors(member1)
+
+	h.restoreMesh(galacticv1alpha1.FabricSessionSettings{})
+	h.waitNeighbors(member1, member2)
+	eventually(t, func() error {
+		n := h.mustNeighbor(member1)
+		if c := condition(n, ConditionAwaitingNodeSide); c != nil {
+			return fmt.Errorf("condition %+v remains", c)
+		}
+		if n.UID != before[member1].UID || !equality.Semantic.DeepEqual(n.Spec, before[member1].Spec) {
+			return fmt.Errorf("the neighbor was replaced or changed")
+		}
+
+		return nil
+	})
+
+	// The peer going now removes nothing, because the pairing is back.
+	h.deletePeer(peer)
+	consistently(t, func() error {
+		got, err := h.neighbors()
+		if err == nil && len(got) != 2 {
+			err = fmt.Errorf("neighbors toward %v, want both", keys(got))
+		}
+
+		return err
+	})
+}
+
+func (h *harness) mustNeighbor(address string) *cometv1alpha1.BGPNeighbor {
+	h.t.Helper()
+	got, err := h.neighbors()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if got[address] == nil {
+		h.t.Fatalf("no neighbor toward %s", address)
+	}
+
+	return got[address]
+}
+
+func (h *harness) groups() ([]cometv1alpha1.BGPPeerGroup, error) {
+	var list cometv1alpha1.BGPPeerGroupList
+	err := h.c.List(h.t.Context(), &list, client.InNamespace(installNS))
+
+	return list.Items, err
+}
+
+// Acceptance, peer groups: the module deletes a peer group it wrote once no
+// neighbor names it, and keeps it while one does.
+func TestRemovalPeerGroup(t *testing.T) {
+	h := start(t)
+	meshFabric(h)
+	h.create(&galacticv1alpha1.BGPPeerProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "fabric", Namespace: fabricNS},
+		Spec:       galacticv1alpha1.BGPPeerProfileSpec{PeerASN: ptr.To[int64](memberASN)},
+	})
+	settings := galacticv1alpha1.FabricSessionSettings{PeerProfileRef: &galacticv1alpha1.LocalObjectRef{Name: "fabric"}}
+	h.topology(func(s *galacticv1alpha1.FabricTopologySpec) { s.Mesh = meshOf(settings) })
+	peer := h.peer("m1-to-tor", "m1", tor, generatedLabels)
+	h.waitNeighbors(member1, member2)
+	eventually(t, func() error {
+		if groups, err := h.groups(); err != nil || len(groups) != 1 {
+			return fmt.Errorf("peer groups %v (error %v), want one", groups, err)
+		}
+
+		return nil
+	})
+
+	h.endMesh()
+	h.waitingOn(member1)
+	h.waitNeighbors(member1)
+	// The neighbor toward m1 still names the group.
+	consistently(t, func() error {
+		if groups, err := h.groups(); err != nil || len(groups) != 1 {
+			return fmt.Errorf("peer groups %v (error %v), want the one a neighbor names", groups, err)
+		}
+
+		return nil
+	})
+
+	h.deletePeer(peer)
+	h.waitNeighbors()
+	eventually(t, func() error {
+		if groups, err := h.groups(); err != nil || len(groups) != 0 {
+			return fmt.Errorf("peer groups %v (error %v), want none", groups, err)
+		}
+
+		return nil
+	})
+}
+
+// Acceptance, ownership: the module deletes no neighbor or peer group that
+// another writer labeled, nor one with no label, whatever the plan says.
+func TestRemovalLeavesOtherWriters(t *testing.T) {
+	h := start(t)
+	meshFabric(h)
+	spec := cometv1alpha1.BGPNeighborSpec{
+		NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "tor-9"},
+		PeerASN:           65500,
+		AddressFamilies:   []cometv1alpha1.AddressFamily{{AFI: cometv1alpha1.AFIIPv4, SAFI: cometv1alpha1.SAFIUnicast}},
+	}
+	var others []client.Object
+	var addresses []string
+	for name, labels := range map[string]map[string]string{
+		"repo":      {cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByDeploymentRepo},
+		"fleet":     {cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByFleetSync},
+		"unlabeled": nil,
+	} {
+		spec := spec
+		spec.Address = "198.51.100." + fmt.Sprint(90+len(addresses))
+		addresses = append(addresses, spec.Address)
+		neighbor := &cometv1alpha1.BGPNeighbor{
+			ObjectMeta: metav1.ObjectMeta{Name: "other-" + name, Namespace: installNS, Labels: labels}, Spec: spec,
+		}
+		group := &cometv1alpha1.BGPPeerGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "other-" + name, Namespace: installNS, Labels: labels},
+			Spec: cometv1alpha1.BGPPeerGroupSpec{
+				NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "tor-9"},
+				PeerASN:           ptr.To[int64](65500),
+			},
+		}
+		h.create(neighbor)
+		h.create(group)
+		others = append(others, neighbor, group)
+	}
+	h.topology(func(s *galacticv1alpha1.FabricTopologySpec) {
+		s.Mesh = meshOf(galacticv1alpha1.FabricSessionSettings{})
+	})
+	h.waitNeighbors(append([]string{member1, member2}, addresses...)...)
+	h.endMesh()
+	// Ending the pairings removes the module's own, which shows it has run.
+	h.waitNeighbors(addresses...)
+	for _, o := range others {
+		key := client.ObjectKeyFromObject(o)
+		fresh := o.DeepCopyObject().(client.Object)
+		if err := h.c.Get(t.Context(), key, fresh); apierrors.IsNotFound(err) {
+			t.Errorf("%T %s was deleted", o, key.Name)
+		} else if err != nil {
+			t.Error(err)
+		}
+	}
+}

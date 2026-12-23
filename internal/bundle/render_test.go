@@ -47,16 +47,25 @@ func renderWith(t *testing.T, components ...string) rendered {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	// Kustomize refuses an absolute path as a root, so name each directory
+	// relative to the temporary one.
+	rel := func(name string) string {
+		r, err := filepath.Rel(dir, filepath.Join(abs, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
 	var b strings.Builder
 	b.WriteString("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- " +
-		filepath.Join(abs, "examples/overlay") + "\n")
+		rel("examples/overlay") + "\n")
 	if len(components) > 0 {
 		b.WriteString("components:\n")
 	}
 	for _, c := range components {
-		b.WriteString("- " + filepath.Join(abs, c) + "\n")
+		b.WriteString("- " + rel(c) + "\n")
 	}
-	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}

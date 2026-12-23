@@ -157,17 +157,17 @@ metadata:
   # Only the nodes that reach the management network run the agent.
   kubectl label node --all comet.datumapis.com/management-reach=true --overwrite
   # The agent and the controller reach the API server at its node address, and
-  # the agent reaches elements in the pod network (see docs/install.md).
-  export API_SERVER_IP POD_CIDR
+  # the agent reaches the element's management address (see docs/install.md).
+  export API_SERVER_IP ELEMENT_CIDR
   API_SERVER_IP="$(kubectl get endpointslices -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[0].endpoints[0].addresses[0]}')"
-  POD_CIDR="$(kubectl get nodes -o jsonpath='{.items[0].spec.podCIDR}')"
-  echo "API server ${API_SERVER_IP}:6443, pod network ${POD_CIDR}"
+  ELEMENT_CIDR="$(cat "$work/element-ip")/32"
+  echo "API server ${API_SERVER_IP}:6443, element ${ELEMENT_CIDR}"
   # The element's credentials are not part of the bundle.
   kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
   kubectl -n "$ns" create secret generic fake-element \
     --from-file=ca.crt="$work/ca.crt" --from-file=tls.crt="$work/client.crt" --from-file=tls.key="$work/client.key"
   kustomize build --load-restrictor LoadRestrictionsNone "$root/hack/kind/overlay" \
-    | envsubst '${PROVIDER_NAME} ${API_SERVER_IP} ${POD_CIDR}' | kubectl apply -f -
+    | envsubst '${PROVIDER_NAME} ${API_SERVER_IP} ${ELEMENT_CIDR}' | kubectl apply -f -
   endlog
 
   log "Install the webhook configuration once a controller replica is ready"

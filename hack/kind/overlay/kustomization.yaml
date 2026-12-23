@@ -1,6 +1,6 @@
 # The overlay the kind install job applies: config/examples/overlay with the
 # kind cluster's addresses and the CI images. hack/kind-install.sh fills in
-# ${API_SERVER_IP}, ${POD_CIDR} and ${PROVIDER_NAME} with envsubst after the
+# ${API_SERVER_IP}, ${ELEMENT_CIDR} and ${PROVIDER_NAME} with envsubst after the
 # build.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -28,7 +28,7 @@ patches:
       value:
       - to:
         - ipBlock:
-            cidr: "${POD_CIDR}"
+            cidr: "${ELEMENT_CIDR}"
         ports:
         - protocol: TCP
           port: 9339

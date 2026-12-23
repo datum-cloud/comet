@@ -1,0 +1,10 @@
+# The optional monitoring component: alert rules and scrape configuration for
+# the controller and the agent. Its kinds, PrometheusRule and PodMonitor, come
+# from the Prometheus operator, so no other directory includes it. Apply it only
+# on a cluster that runs the operator, and give its PodMonitors the labels the
+# operator's Prometheus selects on (see docs/install.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- podmonitors.yaml
+- rules.yaml

@@ -158,7 +158,7 @@ func TestReleaseSilence(t *testing.T) {
 		w.want(t, release, started, promote)
 	})
 
-	// Until agents write a heartbeat, the release's start counts as one.
+	// Until an agent writes a heartbeat, the promotion of its epoch counts as one.
 	t.Run("no heartbeat at all", func(t *testing.T) {
 		w, release := setup()
 		w.begin(t, release)
@@ -173,12 +173,45 @@ func TestReleaseSilence(t *testing.T) {
 		w.want(t, release, started, promote)
 		w.epoch(t, "element-2", 1)
 
-		// element-2 was promoted when the timeout had already passed.
-		w.step(t, release)
-		w.want(t, release, unknown, silent)
+		// element-2 was promoted a minute after the release started, and has
+		// the whole timeout from then.
+		if after := w.step(t, release); after != time.Minute {
+			t.Errorf("looks again after %s, want 1m", after)
+		}
+		w.want(t, release, started, promote)
 		w.change(t, "element-2", applied)
 		w.step(t, release)
 		w.want(t, release, cometv1alpha1.ReleasePhaseCompleted, cometv1alpha1.ReleaseReasonCompleted)
+	})
+
+	t.Run("a long release does not silence a target before its first heartbeat", func(t *testing.T) {
+		w, release := setup()
+		w.begin(t, release)
+		w.change(t, "element-1", applied)
+		w.clk.Step(30 * time.Minute)
+		w.step(t, release)
+		w.epoch(t, "element-2", 1)
+		w.clk.Step(20 * time.Second)
+		if after := w.step(t, release); after != 40*time.Second {
+			t.Errorf("looks again after %s, want 40s", after)
+		}
+		w.want(t, release, started, promote)
+		w.clk.Step(40 * time.Second)
+		w.step(t, release)
+		w.want(t, release, unknown, silent)
+	})
+
+	t.Run("a restarted controller counts from when it sees the epoch", func(t *testing.T) {
+		w, release := setup()
+		w.begin(t, release)
+		w.change(t, "element-1", applied)
+		w.clk.Step(30 * time.Minute)
+		w.step(t, release)
+		w.epoch(t, "element-2", 1)
+		w.r.promoted = nil
+		w.clk.Step(10 * time.Minute)
+		w.step(t, release)
+		w.want(t, release, started, promote)
 	})
 
 	t.Run("a failure ends a silence", func(t *testing.T) {

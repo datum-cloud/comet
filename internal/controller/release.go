@@ -61,6 +61,18 @@ type releaseReconciler struct {
 	restoring       map[types.UID]restoreSeen
 	restoreRefusals map[types.UID]string
 	restoreDelays   map[types.UID]int64
+
+	// promoted holds when this controller promoted, or first saw activating,
+	// the latest epoch of each deployment that had no heartbeat then, by
+	// deployment UID. It dates the silence of an agent that has not written
+	// one. The one worker alone reads and writes it.
+	promoted map[types.UID]promotedEpoch
+}
+
+// promotedEpoch is when an epoch started to activate.
+type promotedEpoch struct {
+	epoch int64
+	at    time.Time
 }
 
 func (r *releaseReconciler) setup(mgr ctrl.Manager) error {
@@ -542,15 +554,15 @@ func (r *releaseReconciler) watchAgent(ctx context.Context, release *cometv1alph
 		return reconcile.Result{}, err
 	}
 	// An agent that writes no heartbeat is taken to have reported last when
-	// the release started. Its epochs still move the release on.
-	last := release.Status.StartedAt
+	// its epoch was promoted. Its epochs still move the release on.
+	var last time.Time
 	if d.Status.HeartbeatTime != nil {
-		last = d.Status.HeartbeatTime
+		last = d.Status.HeartbeatTime.Time
+		delete(r.promoted, d.UID)
+	} else {
+		last = r.activatingSince(d)
 	}
-	var left time.Duration
-	if last != nil {
-		left = timeout - r.clock.Since(last.Time)
-	}
+	left := timeout - r.clock.Since(last)
 	if left <= 0 {
 		silent(release, d)
 
@@ -559,6 +571,26 @@ func (r *releaseReconciler) watchAgent(ctx context.Context, release *cometv1alph
 	promoting(release, fmt.Sprintf("%s; %s is activating", progress, d.Name))
 
 	return reconcile.Result{RequeueAfter: left}, nil
+}
+
+// activatingSince returns when the deployment's active epoch was promoted, as
+// this controller recorded it. A controller that did not promote the epoch,
+// such as one that restarted, counts from when it first sees it activate.
+func (r *releaseReconciler) activatingSince(d *cometv1alpha1.ConfigDeployment) time.Time {
+	if seen, ok := r.promoted[d.UID]; ok && seen.epoch == d.Spec.ActivationEpoch {
+		return seen.at
+	}
+	r.notePromoted(d, d.Spec.ActivationEpoch)
+
+	return r.promoted[d.UID].at
+}
+
+// notePromoted records that the deployment's epoch started to activate now.
+func (r *releaseReconciler) notePromoted(d *cometv1alpha1.ConfigDeployment, epoch int64) {
+	if r.promoted == nil {
+		r.promoted = map[types.UID]promotedEpoch{}
+	}
+	r.promoted[d.UID] = promotedEpoch{epoch: epoch, at: r.clock.Now()}
 }
 
 // waiter returns a function that records what a running release waits for.
@@ -660,6 +692,7 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 		if err := r.promote(ctx, release, target, objects, settings); err != nil {
 			return false, 0, err
 		}
+		r.notePromoted(d, d.Spec.ActivationEpoch+1)
 		r.reportPromotion(release, target, d)
 		// The write triggers another run, which sets the heartbeat timer.
 		waitFor(cometv1alpha1.ReleaseReasonPromoting, d.Name+" is activating")

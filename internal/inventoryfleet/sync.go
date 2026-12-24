@@ -57,6 +57,11 @@ const (
 	// ReasonDeviceNotFound means Fleet has no device with the element's UID.
 	ReasonDeviceNotFound = "DeviceNotFound"
 
+	// ReasonDeviceReplaced means Fleet has a device of the element's name with
+	// another UID: the device was deleted and created again. The sync does not
+	// adopt the element for the new device.
+	ReasonDeviceReplaced = "DeviceReplaced"
+
 	// ReasonNotNetworkDevice means the device's effective function is no
 	// longer network.
 	ReasonNotNetworkDevice = "NotNetworkDevice"
@@ -631,7 +636,7 @@ func (r *reconciler) whyGone(e *cometv1alpha1.NetworkElement, snap *snapshot) (r
 	case device == nil:
 		return ReasonDeviceNotFound, fmt.Sprintf("Fleet has no device %s.", name)
 	case device.Metadata.UID != e.Spec.FleetDeviceRef.UID:
-		return "", ""
+		return ReasonDeviceReplaced, replacedMessage(name)
 	case !Selected(device, snap.catalog.DeviceTypes):
 		return ReasonNotNetworkDevice, fmt.Sprintf("Fleet device %s no longer has the function network.", name)
 	}
@@ -660,6 +665,9 @@ func (r *reconciler) ensure(ctx context.Context, s *site, res *Result, current m
 		return err
 	}
 	if !mirrors(stored, want) {
+		if replaced(stored, want) {
+			r.markReplaced(ctx, s, stored)
+		}
 		r.conflict(ctx, s, stored, want)
 		r.failure(current, want.Spec.FleetDeviceRef.Name, ReasonElementConflict)
 
@@ -690,6 +698,35 @@ func (r *reconciler) ensure(ctx context.Context, s *site, res *Result, current m
 	}
 
 	return nil
+}
+
+// replaced reports whether stored is the sync's element of a device that has
+// the name of want's device and another UID.
+func replaced(stored, want *cometv1alpha1.NetworkElement) bool {
+	ref, wantRef := stored.Spec.FleetDeviceRef, want.Spec.FleetDeviceRef
+	return stored.Labels[cometv1alpha1.ManagedByLabel] == cometv1alpha1.ManagedByFleetSync &&
+		ref != nil && wantRef != nil && ref.Name == wantRef.Name && ref.UID != wantRef.UID
+}
+
+func replacedMessage(name string) string {
+	return fmt.Sprintf("Fleet device %s was deleted and created again with another UID. "+
+		"Delete this element to let the sync create one for the new device.", name)
+}
+
+// markReplaced sets InventorySynced false on the element of a replaced device.
+func (r *reconciler) markReplaced(ctx context.Context, s *site, stored *cometv1alpha1.NetworkElement) {
+	reason, message := ReasonDeviceReplaced, replacedMessage(stored.Spec.FleetDeviceRef.Name)
+	if !setNotSynced(stored.DeepCopy(), reason, message) {
+		return
+	}
+	wrote, err := r.update(ctx, s, stored, true, func(live *cometv1alpha1.NetworkElement) bool {
+		return setNotSynced(live, reason, message)
+	})
+	if err != nil {
+		log.FromContext(ctx).Error(err, "mark the element of a replaced device not synced", "site", s.entry.Site, "element", stored.Name)
+	} else if wrote {
+		r.metrics.Written(s.entry.Site)
+	}
 }
 
 func (r *reconciler) create(ctx context.Context, s *site, res *Result) error {

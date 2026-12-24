@@ -675,6 +675,10 @@ func TestSync(t *testing.T) {
 		if !apiequality.Semantic.DeepEqual(stored.Spec, other.Spec) || stored.Spec.FleetDeviceRef.UID != old.GetUID() {
 			t.Errorf("sw-d changed: spec %+v, want %+v", stored.Spec, other.Spec)
 		}
+		// The element says its device was replaced.
+		if c := syncedCondition(stored); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonDeviceReplaced {
+			t.Errorf("sw-d condition = %v, want InventorySynced=False, %s", c, ReasonDeviceReplaced)
+		}
 		// The other devices of the site are still served.
 		if e, err := h.element("site-b", "sw-b"); err != nil || syncedCondition(e).Status != metav1.ConditionTrue {
 			t.Errorf("sw-b = %v, %v", e, err)

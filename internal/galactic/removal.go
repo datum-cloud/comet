@@ -97,7 +97,11 @@ func (s nodeSide) find(peers []galacticv1alpha1.BGPPeer) *galacticv1alpha1.BGPPe
 // gives: a neighbor only once Galactic has removed the node side, and a peer
 // group once no neighbor names it. It touches only objects with the module's
 // label.
-func (r *reconciler) remove(ctx context.Context, wantNeighbors, wantGroups map[string]bool) error {
+//
+// incomplete holds the namespaces whose plan could not generate everything its
+// topologies want. A neighbor whose node side is in one of them is kept, as is
+// a neighbor that names no namespace, since it may belong to any.
+func (r *reconciler) remove(ctx context.Context, wantNeighbors, wantGroups, incomplete map[string]bool) error {
 	var neighbors cometv1alpha1.BGPNeighborList
 	if err := r.live.List(ctx, &neighbors, client.InNamespace(r.namespace),
 		client.MatchingLabels{cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByCometGalactic}); err != nil {
@@ -105,9 +109,11 @@ func (r *reconciler) remove(ctx context.Context, wantNeighbors, wantGroups map[s
 	}
 	var stale []*cometv1alpha1.BGPNeighbor
 	for i := range neighbors.Items {
-		if n := &neighbors.Items[i]; !wantNeighbors[n.Name] && n.DeletionTimestamp.IsZero() {
-			stale = append(stale, n)
+		n := &neighbors.Items[i]
+		if wantNeighbors[n.Name] || !n.DeletionTimestamp.IsZero() || keptForIncomplete(n, incomplete) {
+			continue
 		}
+		stale = append(stale, n)
 	}
 	var errs []error
 	if len(stale) > 0 {
@@ -121,6 +127,20 @@ func (r *reconciler) remove(ctx context.Context, wantNeighbors, wantGroups map[s
 	}
 
 	return errors.Join(append(errs, r.removeGroups(ctx, wantGroups))...)
+}
+
+// keptForIncomplete reports whether a stale neighbor may belong to a namespace
+// whose plan is incomplete. Peer groups need no such check: removeGroups keeps
+// every group a remaining neighbor names.
+func keptForIncomplete(n *cometv1alpha1.BGPNeighbor, incomplete map[string]bool) bool {
+	if len(incomplete) == 0 {
+		return false
+	}
+	if side, ok := nodeSideOf(n); ok && !side.anyRouter {
+		return incomplete[side.namespace]
+	}
+
+	return true
 }
 
 func (r *reconciler) removeNeighbor(ctx context.Context, n *cometv1alpha1.BGPNeighbor, peers []galacticv1alpha1.BGPPeer) error {

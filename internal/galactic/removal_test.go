@@ -371,3 +371,57 @@ func TestRemovalLeavesOtherWriters(t *testing.T) {
 		}
 	}
 }
+
+// Acceptance, legacy neighbor: a neighbor that records no node side (no
+// annotation, and a session with no source address) is kept when no pairing
+// wants it, because the module cannot tell whether Galactic still configures
+// its session; restoring the pairing records the node side and clears the
+// condition.
+func TestRemovalKeepsNeighborWithoutNodeSide(t *testing.T) {
+	h := start(t)
+	peer, _ := removalFabric(h, generatedLabels)
+
+	h.endMesh()
+	h.waitingOnMember1()
+
+	// Make the retained neighbor look like one written before the annotation
+	// existed, for a topology whose updateSource is none.
+	eventually(t, func() error {
+		n := h.mustNeighbor(member1)
+		delete(n.Annotations, AnnotationNodeSide)
+		n.Spec.Transport.LocalAddress = nil
+
+		return h.c.Update(t.Context(), n)
+	})
+	eventually(t, func() error {
+		c := condition(h.mustNeighbor(member1), ConditionAwaitingNodeSide)
+		if c == nil || c.Status != metav1.ConditionTrue || c.Reason != ReasonNodeSideUnknown {
+			return fmt.Errorf("condition is %+v, want %s true with reason %s", c, ConditionAwaitingNodeSide, ReasonNodeSideUnknown)
+		}
+
+		return nil
+	})
+	consistently(t, func() error {
+		got, err := h.neighbors()
+		if err == nil && got[member1] == nil {
+			err = fmt.Errorf("the neighbor without a node side was deleted")
+		}
+
+		return err
+	})
+
+	h.restoreMesh(galacticv1alpha1.FabricSessionSettings{})
+	h.waitNeighbors(member1, member2)
+	eventually(t, func() error {
+		n := h.mustNeighbor(member1)
+		if n.Annotations[AnnotationNodeSide] == "" {
+			return fmt.Errorf("the node side was not recorded")
+		}
+		if c := condition(n, ConditionAwaitingNodeSide); c != nil {
+			return fmt.Errorf("condition %+v remains", c)
+		}
+
+		return nil
+	})
+	h.deletePeer(peer)
+}

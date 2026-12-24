@@ -672,13 +672,15 @@ func (r *releaseReconciler) promoteNext(ctx context.Context, release *cometv1alp
 
 // inFlight names the deployments with an epoch in flight, in order. An epoch
 // whose authorization is over is not in flight: it ended, or the agent refused
-// it, and no longer says so once the deployment has a new generation.
+// it, and no longer says so once the deployment has a new generation. An epoch
+// whose authorization is gone, as when an operator deletes a standing
+// DriftRestore, is in flight until it settles: nothing says it is over.
 func inFlight(deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) []string {
 	var names []string
 	for name, d := range deployments {
-		if d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight() && slices.ContainsFunc(authorizations, func(release cometv1alpha1.ReleaseAuthorization) bool {
+		if d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight() && (orphaned(d, authorizations) || slices.ContainsFunc(authorizations, func(release cometv1alpha1.ReleaseAuthorization) bool {
 			return promotedUnder(d, &release) && (release.Outstanding() || release.Spec.Type == cometv1alpha1.ReleaseTypeDriftRestore)
-		}) {
+		})) {
 			names = append(names, name)
 		}
 	}

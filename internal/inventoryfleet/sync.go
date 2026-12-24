@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -423,8 +424,9 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 	}
 
-	for _, s := range r.sites {
-		errs = append(errs, r.syncSite(ctx, s, desired[s.entry.Site], snapshot, current))
+	lists := r.listSites(ctx)
+	for i, s := range r.sites {
+		errs = append(errs, r.syncSite(ctx, s, lists[i], desired[s.entry.Site], snapshot, current))
 	}
 	if err := errors.Join(errs...); err != nil {
 		r.passOK.Store(false)
@@ -539,20 +541,53 @@ func (r *reconciler) read(ctx context.Context) (*snapshot, error) {
 	return s, nil
 }
 
+// siteList is the result of reading one site's elements through its cache.
+type siteList struct {
+	list *cometv1alpha1.NetworkElementList
+	err  error
+}
+
+// listSites reads every site's elements through its cache, all sites at once.
+// The read blocks until a site's cache has synced, and the cache does not look
+// at the context while it finds the API's resource mappings, so each read runs
+// in its own goroutine and is given up on after cacheWait. A site that does
+// not answer then costs one wait for the whole pass, and holds back only its
+// own sync. An abandoned read ends when the site answers or fails.
+func (r *reconciler) listSites(ctx context.Context) []siteList {
+	out := make([]siteList, len(r.sites))
+	waitCtx, cancel := context.WithTimeout(ctx, r.cacheWait)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i, s := range r.sites {
+		done := make(chan siteList, 1)
+		go func() {
+			list := &cometv1alpha1.NetworkElementList{}
+			err := s.cluster.GetClient().List(waitCtx, list, client.InNamespace(r.namespace))
+			done <- siteList{list: list, err: err}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case out[i] = <-done:
+			case <-waitCtx.Done():
+				out[i] = siteList{err: fmt.Errorf("its cache has not synced within %s: %w", r.cacheWait, waitCtx.Err())}
+			}
+		}()
+	}
+	wg.Wait()
+
+	return out
+}
+
 // syncSite writes one site's elements and marks the ones that lost their
 // device. It returns every error, so that one element does not hold back the
 // rest.
-func (r *reconciler) syncSite(ctx context.Context, s *site, want map[string]*Result, snap *snapshot, current map[string]bool) error {
-	// The first read goes through the site's cache, and blocks until the cache
-	// has synced. A site that does not answer must hold back its own pass
-	// only, so the wait is bounded and the error names the site.
-	list := &cometv1alpha1.NetworkElementList{}
-	waitCtx, cancel := context.WithTimeout(ctx, r.cacheWait)
-	err := s.cluster.GetClient().List(waitCtx, list, client.InNamespace(r.namespace))
-	cancel()
-	if err != nil {
-		return fmt.Errorf("site %s: list elements: %w", s.entry.Site, err)
+func (r *reconciler) syncSite(ctx context.Context, s *site, in siteList, want map[string]*Result, snap *snapshot, current map[string]bool) error {
+	if in.err != nil {
+		return fmt.Errorf("site %s: list elements: %w", s.entry.Site, in.err)
 	}
+	list := in.list
 
 	var errs []error
 	names := slices.Sorted(maps.Keys(want))

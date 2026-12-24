@@ -300,13 +300,6 @@ admitted by the policy of each workload, as for the core.
 | `CometInventoryStale` | `comet_inventory_fleet_seconds_since_last_sync` has been over 300 seconds for 1 minute |
 | `CometInventorySyncRestarting` | the sync's container restarted 3 times in 15 minutes |
 
-A site cluster that does not answer does not stop the sync of the other sites.
-Each pass skips that site after a short wait and names it in the error, so
-`CometInventoryStale` fires. The restart alert covers a sync that keeps
-exiting, which resets the series each time and keeps the first alert from
-firing. It reads `kube_pod_container_status_restarts_total` from
-kube-state-metrics.
-
 **The threshold.** The sync resets that series after each pass that wrote
 everything it needed to, and after each probe of Fleet (every 10 seconds by
 default, `--fleet-probe-interval`) that finds Fleet answering while the last
@@ -318,6 +311,19 @@ To change it, replace the `300` in the alert's expression with a patch in your
 overlay, and the summary, which names the 5 minutes. Only the leading replica
 exports the series, and a missing series fires nothing, as for the core's
 alerts. Test the rules with `task test-rules`.
+
+**A site that does not answer.** It does not stop the sync of the other sites.
+Each pass waits up to 10 seconds for a site's cache to sync (`SiteCacheWait`),
+then skips that site and names it in the error, so the series above keeps
+growing and `CometInventoryStale` fires. The first pass after a start may name a
+site whose cache is not ready yet; the next one runs once the cache has synced.
+
+**Restarts.** A sync that keeps exiting resets that series each time, so
+`CometInventoryStale` cannot fire for it. `CometInventorySyncRestarting` counts
+the restarts of the `inventory-fleet` container instead. It reads
+`kube_pod_container_status_restarts_total`, so it needs kube-state-metrics
+scraped by the same Prometheus. Without it the alert never fires, because a
+missing series fires nothing.
 
 ## Install
 

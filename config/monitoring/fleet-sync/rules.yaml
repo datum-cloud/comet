@@ -1,6 +1,9 @@
 # The stale-inventory alert (docs/design.md, Operations). Like ../rules.yaml it
 # reads a series only the leading replica exports, aggregates with max, and
-# fires on nothing while no replica reports. Test it with `task test-rules`
+# fires on nothing while no replica reports. CometInventorySyncRestarting is the
+# exception: it reads kube-state-metrics' restart count of the sync's container
+# and sums both replicas, because a sync that keeps exiting never exports a
+# series old enough for the first alert. Test them with `task test-rules`
 # (hack/rules/rules_test.yaml).
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule

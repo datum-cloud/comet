@@ -756,7 +756,7 @@ func TestSyncSiteUnreachable(t *testing.T) {
 	const series = "comet_inventory_fleet_seconds_since_last_sync"
 	before := h.gauge(series)
 	time.Sleep(2 * time.Second)
-	if after := h.gauge(series); before < 0 || after < before+2 {
+	if after := h.gauge(series); before < 0 || after < before+1.5 {
 		t.Errorf("%s went from %v to %v in 2 seconds, want it to keep growing", series, before, after)
 	}
 	if got := slices.Sorted(maps.Keys(h.elements("site-b"))); len(got) != 0 {

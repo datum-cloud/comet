@@ -1022,6 +1022,7 @@ func (a *applier) window(ctx context.Context, key types.NamespacedName, session 
 // drift compares the element's owned config with the applied request. It
 // returns what changed, or "" while they match; judged is false when it could
 // not compare them, because the read failed or the provider did not answer.
+// A request that no longer covers the element's owned config is a change.
 // Only a real difference is a change: the caller compares again later. A
 // change to operational state does not count.
 func (a *applier) drift(ctx context.Context, session *gnmi.Session, act *Activation) (changed string, judged bool) {
@@ -1044,6 +1045,13 @@ func (a *applier) drift(ctx context.Context, session *gnmi.Session, act *Activat
 	in := act.input
 	in.Interfaces = config.Interfaces
 	difference, err := render.Diff(ctx, clocked{ProviderClient: provider, a: a}, in, act.Rendered, config.Updates)
+	if refused, ok := errors.AsType[*render.RefusedError](err); ok {
+		// The request leaves some owned config in place that it did not
+		// leave when the agent applied it: the config changed. Reasons hold
+		// no value read from the element.
+		return fmt.Sprintf("the owned config of element %s changed after the agent applied epoch %d, and the applied request no longer covers it: %s",
+			act.Deployment.Name, act.Deployment.Spec.ActivationEpoch, firstReasons(refused.Reasons)), true
+	}
 	if err != nil {
 		log.FromContext(ctx).Info("could not compare the owned config", "error", err)
 
@@ -1078,6 +1086,16 @@ func (c clocked) Normalize(ctx context.Context, req *providerv1alpha1.NormalizeR
 }
 
 // changedPaths names the first paths of a difference.
+// firstReasons joins the first few reasons of a refusal and counts the rest.
+func firstReasons(reasons []string) string {
+	const shown = 3
+	if len(reasons) <= shown {
+		return strings.Join(reasons, "; ")
+	}
+
+	return fmt.Sprintf("%s; and %d more", strings.Join(reasons[:shown], "; "), len(reasons)-shown)
+}
+
 func changedPaths(d *render.Difference) string {
 	const shown = 3
 	var names []string

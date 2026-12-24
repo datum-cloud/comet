@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -546,6 +547,7 @@ func TestApply(t *testing.T) {
 		{"peer-drops", testApplyPeerDrops},
 		{"peer-state-deleted", testApplyPeerStateDeleted},
 		{"owned-config-changes", testApplyOwnedChange},
+		{"owned-config-uncovered", testApplyOwnedUncovered},
 		{"operational-state-changes", testApplyOperationalChange},
 		{"set-refused", testApplyRefused},
 		{"set-times-out", testApplyTimesOut},
@@ -662,6 +664,30 @@ func testApplyOwnedChange(t *testing.T, env *applyEnv, f *stagingFixture) {
 	env.waitWindow(t, f, epoch)
 	f.setLeaf(t, "/interfaces/interface[name=eth1]/config/description", "changed by hand")
 	f.waitHealthCheckFailed(t, epoch, "the owned config of element owned-config-changes changed")
+	wantSets(t, f, 1)
+}
+
+// testApplyOwnedUncovered adds owned config that the applied request neither
+// replaces nor deletes. The comparison refuses it, which is a change: the
+// window fails at once, without waiting out the bound, and names the reason.
+func testApplyOwnedUncovered(t *testing.T, env *applyEnv, f *stagingFixture) {
+	// A request that touches only eth1, so the LACP subtree is left alone.
+	env.provider.onCompile(func(context.Context, *providerv1alpha1.CompileRequest) (*providerv1alpha1.CompileResponse, error) {
+		return &providerv1alpha1.CompileResponse{Payload: &providerv1alpha1.Payload{
+			Transport: providerv1alpha1.TransportGNMI,
+			Body: &providerv1alpha1.Payload_Gnmi{Gnmi: &providerv1alpha1.GNMIPayload{SetRequest: &gpb.SetRequest{
+				Replace: outOfBand("/interfaces/interface[name=eth1]", eth1Config).GetUpdate(),
+			}}},
+		}}, nil
+	})
+	t.Cleanup(func() { env.provider.onCompile(nil) })
+	revision, rendered := managedWith(t, f, 1500)
+	epoch := f.releaseWith(t, "owned-config-uncovered", revision, rendered, healthSettings)
+	env.waitWindow(t, f, epoch)
+	f.setLeaf(t, "/lacp/interfaces/interface[name=lag1]/config/name", "lag1")
+	// The clock does not move: only an immediate verdict passes.
+	f.waitHealthCheckFailed(t, epoch, "the owned config of element owned-config-uncovered changed after the agent applied epoch")
+	f.waitHealthCheckFailed(t, epoch, "the applied request no longer covers it: /lacp/interfaces")
 	wantSets(t, f, 1)
 }
 

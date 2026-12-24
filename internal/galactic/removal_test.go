@@ -357,11 +357,6 @@ func TestRemovalSkipsOnlyIncompleteNamespace(t *testing.T) {
 			},
 		}
 	}
-	held := stale("stale-held", fabricNS, "198.51.100.50")
-	gone := stale("stale-complete", other, "198.51.100.51")
-	h.create(held)
-	h.create(gone)
-
 	// The fabric namespace's topology names a policy it lacks, so Galactic
 	// holds it and its plan is incomplete.
 	setting := galacticv1alpha1.BGPPeerFamilySettings{
@@ -372,6 +367,13 @@ func TestRemovalSkipsOnlyIncompleteNamespace(t *testing.T) {
 		FamilySettings: []galacticv1alpha1.BGPPeerFamilySettings{setting},
 	}, "")
 	h.waitEvent(ReasonPolicyNotFound, "FabricTopology", "topology", `"fabric-policy"`)
+
+	// Only now do the stale neighbors exist, so that the plan of the fabric
+	// namespace is known to be incomplete when the module first sees them.
+	held := stale("stale-held", fabricNS, "198.51.100.50")
+	gone := stale("stale-complete", other, "198.51.100.51")
+	h.create(held)
+	h.create(gone)
 
 	eventually(t, func() error {
 		err := h.c.Get(t.Context(), client.ObjectKeyFromObject(gone), &cometv1alpha1.BGPNeighbor{})

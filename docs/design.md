@@ -174,7 +174,7 @@ So an authored object and one written by the Fleet sync or by `comet-galactic` n
 - For `platformRef` the order is `spec.reach.platformRef`, then a binding, then `spec.platformRef`, which the Fleet sync derives. A field that came from `spec.platformRef` has the source `Inventory` in `status.resolved.sources`.
 - For `failureDomain` a binding wins over `spec.failureDomain`, which holds the rack on an element from Fleet.
 - Each field inside `gnmi` is resolved on its own, so one binding can supply the port and another the addresses.
-- Two bindings that supply the same field for one element are a conflict, even with equal values: `Ready=False`, reason `BindingConflict`, and the field stays unset. A field that `spec.reach` sets cannot conflict.
+- Two bindings that supply the same field for one element are a conflict, even with equal values: `Ready=False`, reason `BindingConflict`, and the field stays unset. The one exception is `failureDomain`: while two bindings conflict over it, the element keeps the failure domain it had resolved before, so an epoch in flight at the element still holds its domain. A field that `spec.reach` sets cannot conflict.
 - `gnmi.port` defaults to 9339, and `gnmi.tlsServerName` is optional. Every other field is required, the failure domain included.
 - An element with a required field unresolved is `Ready=False`, reason `FieldUnresolved`, with every missing field named. `status.resolved` still shows the fields that did resolve, but no revision is created or staged for the element.
 

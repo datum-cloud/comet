@@ -32,6 +32,9 @@ type reachField struct {
 
 const gnmiPortField = "gnmi.port"
 
+// failureDomainField names the failure domain in sources and conflicts.
+const failureDomainField = "failureDomain"
+
 // reachFields are the resolved values, in the order status and messages list
 // them.
 var reachFields = []reachField{
@@ -70,7 +73,7 @@ var reachFields = []reachField{
 		copy:  func(dst, src *cometv1alpha1.ResolvedReach) { dst.CredentialsRef = src.CredentialsRef.DeepCopy() },
 	},
 	{
-		name: "failureDomain",
+		name: failureDomainField,
 		// The Fleet sync writes the rack to the element's spec, and a binding
 		// overrides it where the rack is not the right set.
 		bindingWins: true,
@@ -161,6 +164,30 @@ func resolveReach(element *cometv1alpha1.NetworkElement, bindings []cometv1alpha
 	out.Bindings = slices.Compact(out.Bindings)
 
 	return res
+}
+
+// keepFailureDomain carries the failure domain from the previously resolved
+// reach, with its source, into the resolution while two bindings conflict over
+// it. A failure domain that dropped out of status.resolved would take the
+// element out of its domain, so a member's epoch in flight would stop holding
+// the domain busy and a restore at another member could start beside it.
+func (r *resolution) keepFailureDomain(previous *cometv1alpha1.ResolvedReach) {
+	if previous == nil || previous.FailureDomain == "" || r.resolved.FailureDomain != "" ||
+		!slices.ContainsFunc(r.conflicts, func(c fieldConflict) bool { return c.field == failureDomainField }) {
+		return
+	}
+	r.resolved.FailureDomain = previous.FailureDomain
+	for _, s := range previous.Sources {
+		if s.Field != failureDomainField {
+			continue
+		}
+		r.resolved.Sources = append(r.resolved.Sources, s)
+		if s.Source == cometv1alpha1.ResolvedSourceBinding && s.Binding != "" {
+			r.resolved.Bindings = append(r.resolved.Bindings, s.Binding)
+			slices.Sort(r.resolved.Bindings)
+			r.resolved.Bindings = slices.Compact(r.resolved.Bindings)
+		}
+	}
 }
 
 // readyCondition is the element's Ready condition for r. A conflict gives the

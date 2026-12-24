@@ -334,3 +334,90 @@ func TestSelects(t *testing.T) {
 		})
 	}
 }
+
+// A conflict over the failure domain keeps the domain the element was in, so
+// that its epoch in flight still holds the domain and a restore at another
+// member of it stays blocked.
+func TestKeepFailureDomain(t *testing.T) {
+	setsDomain := func(s *cometv1alpha1.NetworkElementBindingSpec) { s.FailureDomain = "rack-2" }
+	element := &cometv1alpha1.NetworkElement{
+		Spec: cometv1alpha1.NetworkElementSpec{Site: "site-a", FailureDomain: "rack-1"},
+	}
+	bindings := []cometv1alpha1.NetworkElementBinding{testBinding("a", setsDomain), testBinding("b", setsDomain)}
+	previous := &cometv1alpha1.ResolvedReach{
+		FailureDomain: "rack-9",
+		Sources:       []cometv1alpha1.ResolvedFieldSource{{Field: "failureDomain", Source: fromBinding, Binding: "c"}},
+	}
+
+	res := resolveReach(element, bindings)
+	if res.resolved.FailureDomain != "" {
+		t.Fatalf("resolved failure domain = %q, want none before it is kept", res.resolved.FailureDomain)
+	}
+	res.keepFailureDomain(previous)
+	if got := res.resolved.FailureDomain; got != "rack-9" {
+		t.Errorf("failure domain = %q, want rack-9", got)
+	}
+	if !slices.Contains(res.resolved.Bindings, "c") {
+		t.Errorf("bindings = %v, want the previous source c", res.resolved.Bindings)
+	}
+	if len(res.conflicts) != 1 || res.conflicts[0].field != "failureDomain" {
+		t.Errorf("conflicts = %v, want the failure domain conflict still reported", res.conflicts)
+	}
+	if got := res.readyCondition(1); got.Reason != cometv1alpha1.ReasonBindingConflict || got.Status != metav1.ConditionFalse {
+		t.Errorf("Ready = %s/%s, want False/BindingConflict", got.Status, got.Reason)
+	}
+	// Keeping the domain does not make the element a member of anything else.
+	domain := failureDomain(&cometv1alpha1.NetworkElement{
+		Spec:   element.Spec,
+		Status: cometv1alpha1.NetworkElementStatus{Resolved: res.resolved},
+	})
+	if want := (domainKey{"rack-9", "site-a"}); domain != want {
+		t.Errorf("failureDomain() = %v, want %v", domain, want)
+	}
+
+	t.Run("no conflict over the domain", func(t *testing.T) {
+		res := resolveReach(element, []cometv1alpha1.NetworkElementBinding{testBinding("a", setsDomain)})
+		res.keepFailureDomain(previous)
+		if got := res.resolved.FailureDomain; got != "rack-2" {
+			t.Errorf("failure domain = %q, want rack-2 from the binding", got)
+		}
+	})
+	t.Run("nothing to keep", func(t *testing.T) {
+		res := resolveReach(element, bindings)
+		res.keepFailureDomain(nil)
+		res.keepFailureDomain(&cometv1alpha1.ResolvedReach{})
+		if got := res.resolved.FailureDomain; got != "" {
+			t.Errorf("failure domain = %q, want none", got)
+		}
+	})
+}
+
+// A restore at one member of a pair is blocked while the other's epoch is in
+// flight, also after the other's two bindings conflict over its failure
+// domain.
+func TestRestoreBlockedAfterDomainConflict(t *testing.T) {
+	rack := domainKey{"rack-1", "site-a"}
+	partner := member("element-2")
+	partner.element.Spec.Site = "site-a"
+	partner.element.Status.Resolved.FailureDomain = "rack-1"
+	partner.commit(partner.revision)
+	partner.deployment.Spec.ActivationEpoch = 5
+	reportStage(partner.deployment, cometv1alpha1.ActivationStageApplied)
+
+	conflict := resolveReach(partner.element, []cometv1alpha1.NetworkElementBinding{
+		testBinding("a", func(s *cometv1alpha1.NetworkElementBindingSpec) { s.FailureDomain = "rack-2" }),
+		testBinding("b", func(s *cometv1alpha1.NetworkElementBindingSpec) { s.FailureDomain = "rack-3" }),
+	})
+	conflict.keepFailureDomain(partner.element.Status.Resolved)
+	partner.element.Status.Resolved = conflict.resolved
+
+	if got := failureDomain(partner.element); got != rack {
+		t.Fatalf("failureDomain() = %v, want %v", got, rack)
+	}
+	why := restoreBlocked("element-1", rack, testPolicy(), map[domainKey]bool{}, []cometv1alpha1.NetworkElement{*partner.element},
+		map[string]*cometv1alpha1.ConfigDeployment{"element-2": partner.deployment},
+		map[string]*cometv1alpha1.Enrollment{"element-2": partner.enrollment})
+	if !strings.Contains(why, "element-2") {
+		t.Errorf("blocked = %q, want the partner named as holding the domain", why)
+	}
+}

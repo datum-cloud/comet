@@ -435,11 +435,11 @@ func (r *reconciler) reportElement(ctx context.Context, n *cometv1alpha1.BGPNeig
 	}
 	meta.SetStatusCondition(&conditions, condition)
 	galactic := nodes.statusOf(n)
-	if was != nil && equality.Semantic.DeepEqual(*was, conditions[0]) && n.Status.ObservedGeneration == n.Generation &&
+	if was != nil && equality.Semantic.DeepEqual(*was, conditions[0]) &&
 		equality.Semantic.DeepEqual(n.Status.Galactic, galactic) {
 		return nil
 	}
-	if err := r.applyStatus(ctx, n, conditions, n.Generation, galactic); err != nil {
+	if err := r.applyStatus(ctx, n, conditions, galactic); err != nil {
 		return client.IgnoreNotFound(wrap("apply status of neighbor "+n.Name, err))
 	}
 	if condition.Status == metav1.ConditionFalse &&
@@ -466,16 +466,14 @@ func (r *reconciler) clearWaiting(ctx context.Context, n *cometv1alpha1.BGPNeigh
 }
 
 // applyStatus applies the fields of a neighbor's status that the module owns:
-// the given conditions, the observed generation (when not zero) and the node
-// side. It is a server-side apply under the module's own field manager, so the
+// the given conditions and the node side. It never writes the top-level
+// observedGeneration, which comet-controller's coverage reconciler owns; the
+// module's own conditions carry their generation. It is a server-side apply under the module's own field manager, so the
 // conditions that comet-controller writes in the same list stay as they are,
 // and a field the module stops reporting is removed. A caller that must keep a
 // field passes it again.
-func (r *reconciler) applyStatus(ctx context.Context, n *cometv1alpha1.BGPNeighbor, conditions []metav1.Condition, observedGeneration int64, galactic *cometv1alpha1.BGPNeighborGalacticStatus) error {
+func (r *reconciler) applyStatus(ctx context.Context, n *cometv1alpha1.BGPNeighbor, conditions []metav1.Condition, galactic *cometv1alpha1.BGPNeighborGalacticStatus) error {
 	status := map[string]any{}
-	if observedGeneration != 0 {
-		status["observedGeneration"] = observedGeneration
-	}
 	if len(conditions) > 0 {
 		list := make([]any, 0, len(conditions))
 		for i := range conditions {

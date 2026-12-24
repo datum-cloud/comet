@@ -149,6 +149,9 @@ func TestNodeSide(t *testing.T) {
 	h.waitGalactic(member1, cometv1alpha1.BGPNeighborGalacticStatus{})
 }
 
+// controllerObservedGeneration is the observedGeneration the test's controller writes.
+const controllerObservedGeneration = 41
+
 // Acceptance, two writers: comet-controller's conditions and comet-galactic's
 // fields live together in one status, and neither writer removes the other's.
 func TestNeighborStatusWriters(t *testing.T) {
@@ -180,7 +183,8 @@ func TestNeighborStatusWriters(t *testing.T) {
 		meta.SetStatusCondition(&n.Status.Conditions, metav1.Condition{
 			Type: cometv1alpha1.IntentCovered, Status: metav1.ConditionTrue, Reason: "Covered", Message: "covered",
 		})
-		n.Status.ObservedGeneration = n.Generation
+		// A value no neighbor's generation takes, so a write by the module shows.
+		n.Status.ObservedGeneration = controllerObservedGeneration
 
 		return h.c.Status().Patch(t.Context(), &n, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}),
 			client.FieldOwner("comet-controller"))
@@ -194,6 +198,9 @@ func TestNeighborStatusWriters(t *testing.T) {
 		var n cometv1alpha1.BGPNeighbor
 		if err := h.c.Get(t.Context(), name, &n); err != nil {
 			return err
+		}
+		if n.Status.ObservedGeneration != controllerObservedGeneration {
+			return fmt.Errorf("status.observedGeneration is %d, want the controller's %d: the module must not write it", n.Status.ObservedGeneration, controllerObservedGeneration)
 		}
 		if !meta.IsStatusConditionTrue(n.Status.Conditions, cometv1alpha1.IntentCovered) {
 			return fmt.Errorf("the module removed the controller's %s condition: %+v", cometv1alpha1.IntentCovered, n.Status.Conditions)

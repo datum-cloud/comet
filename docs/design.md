@@ -253,6 +253,7 @@ If Fleet or the proposed `NetworkDevice` comes to hold them, bindings shrink to 
 - A new Fleet record creates a `NetworkElement` with no `ConfigDeployment`. Nothing is pushed until the element is enrolled.
 - `Decommissioning` or `Retired` stops new activations. comet never removes config from an element because its record changed.
 - A record that disappears marks the element `InventorySynced=False`. The object and its revisions stay until an operator removes them.
+- A device deleted and created again under the same name has a new UID. The sync does not adopt the old element for it: the element gets `InventorySynced=False` with reason `DeviceReplaced`, and the new device is counted as an `ElementConflict` mapping failure. To resolve it, an operator deletes the old element once nothing needs it; the next pass creates an element for the new device. The old element's enrollment, config deployment and revisions are not carried over.
 - If Fleet is unreachable, the last projection stands and activations continue. `InventorySynced` goes stale and alerts after a threshold.
 
 ### Intent

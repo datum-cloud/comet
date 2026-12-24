@@ -331,12 +331,14 @@ func TestRemovalSkipsOnlyIncompleteNamespace(t *testing.T) {
 	h.create(&unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": other},
 	}})
-	// A topology that wants no session: its plan is complete.
+	// A topology that wants no element session (external relationships yield
+	// none): its plan is complete.
 	h.create(&galacticv1alpha1.FabricTopology{
 		ObjectMeta: metav1.ObjectMeta{Name: "topology", Namespace: other},
 		Spec: galacticv1alpha1.FabricTopologySpec{
 			RoutingDomain: routingDomain, Cell: cell,
-			Members: galacticv1alpha1.FabricTopologyMembers{Routers: []galacticv1alpha1.LocalObjectRef{{Name: "m1"}}},
+			Members:  galacticv1alpha1.FabricTopologyMembers{Routers: []galacticv1alpha1.LocalObjectRef{{Name: "m1"}}},
+			External: externalOnly(),
 		},
 	})
 

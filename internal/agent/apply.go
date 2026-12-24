@@ -15,6 +15,7 @@ import (
 	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmi/proto/gnmi_ext"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -390,7 +391,7 @@ func (a *applier) run(ctx context.Context, key types.NamespacedName, w *applyWor
 		why = tooMany
 	}
 	if why == "" && commit != nil {
-		why = a.confirm(deadline, key, w, session, commit, seconds(settings.ApplyTimeoutSeconds))
+		why = a.confirm(deadline, key, w, act, session, commit, seconds(settings.ApplyTimeoutSeconds))
 	}
 	if ctx.Err() != nil {
 		return
@@ -533,36 +534,69 @@ func (a *applier) set(ctx context.Context, session *gnmi.Session, req *gpb.SetRe
 	return failure
 }
 
+// sendResult is how one Set went.
+type sendResult struct {
+	// failure is "" on success, or how the Set failed, without the element's
+	// text.
+	failure string
+	// lost is set if the connection broke before the element answered.
+	lost bool
+	// timedOut is set if the call ran out of time on the agent's clock.
+	timedOut bool
+	// code is the gRPC code of an element's refusal, and Unknown otherwise.
+	code codes.Code
+}
+
+// unanswered reports whether the element may or may not have taken the Set:
+// it did not answer.
+func (r sendResult) unanswered() bool { return r.lost || r.timedOut }
+
 // send is set, and also reports whether the connection was lost before the
 // element answered.
 func (a *applier) send(ctx context.Context, session *gnmi.Session, req *gpb.SetRequest, timeout time.Duration) (failure string, lost bool) {
+	r := a.sendResult(ctx, session, req, timeout)
+
+	return r.failure, r.lost
+}
+
+// sendResult is send, with the whole result.
+func (a *applier) sendResult(ctx context.Context, session *gnmi.Session, req *gpb.SetRequest, timeout time.Duration) sendResult {
 	call, cancel := a.withTimeout(ctx, timeout)
 	defer cancel()
 	err := session.Set(call, req)
 	switch {
 	case err == nil:
-		return "", false
+		return sendResult{}
 	case errors.Is(context.Cause(call), errTimedOut):
-		return fmt.Sprintf("got no answer within the apply timeout of %s", timeout), false
+		return sendResult{failure: fmt.Sprintf("got no answer within the apply timeout of %s", timeout), timedOut: true}
 	case errors.Is(err, gnmi.ErrNoAnswer):
-		return "lost its connection before the element answered", true
+		return sendResult{failure: "lost its connection before the element answered", lost: true}
 	default:
 		log.FromContext(ctx).Info("the element refused a Set", "error", err)
 
-		return setRefused, false
+		return sendResult{failure: setRefused, code: gnmi.Code(err)}
 	}
 }
 
 // confirm confirms a commit-confirmed commit and returns "", or why the
 // element did not take the confirmation. Without it the element rolls back
 // when the rollback duration ends. ctx ends at the element's rollback
-// deadline. Until then a confirmation that lost its connection is sent again
-// on the element's next session: the commit ID derives from the deployment
-// and the epoch, so any session can name it.
-func (a *applier) confirm(ctx context.Context, key types.NamespacedName, w *applyWorker, session *gnmi.Session, commit *gnmi_ext.Commit, timeout time.Duration) string {
+// deadline.
+//
+// A confirmation that got no answer, because the connection broke or the call
+// timed out, may have been taken. It is sent again after a backoff, on the
+// same session if that is still up and on the element's next one if not,
+// until ctx ends: the commit ID derives from the deployment and the epoch, so
+// any session can name it. Each Set has ended before the next goes out. If
+// the element then answers that it holds no such commit, the earlier attempt
+// may have confirmed it, so the owned config decides: the element holds the
+// applied request, or the commit was rolled back.
+func (a *applier) confirm(ctx context.Context, key types.NamespacedName, w *applyWorker, act *Activation, session *gnmi.Session, commit *gnmi_ext.Commit, timeout time.Duration) string {
 	req := &gpb.SetRequest{Extension: []*gnmi_ext.Extension{{Ext: &gnmi_ext.Extension_Commit{Commit: &gnmi_ext.Commit{
 		Id: commit.GetId(), Action: &gnmi_ext.Commit_Confirm{Confirm: &gnmi_ext.CommitConfirm{}},
 	}}}}}
+	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
+	unanswered := false
 	for {
 		if ctx.Err() != nil {
 			// Never confirm late: the element may have rolled back already.
@@ -573,20 +607,38 @@ func (a *applier) confirm(ctx context.Context, key types.NamespacedName, w *appl
 				return rolledBack(commit)
 			}
 		}
-		failure, lost := a.send(ctx, session, req, timeout)
+		r := a.sendResult(ctx, session, req, timeout)
 		switch {
-		case failure == "":
+		case r.failure == "":
 			return ""
 		case ctx.Err() != nil:
 			return rolledBack(commit)
-		case lost:
-			log.FromContext(ctx).Info("the confirmation lost its connection, and goes out again on the next session")
-			session = nil
+		case r.unanswered():
+			log.FromContext(ctx).Info("the confirmation got no answer, and goes out again after a backoff", "failure", r.failure)
+			unanswered = true
+			a.sleepOn(ctx, session, backoff.Step())
 
 			continue
+		case unanswered && (r.code == codes.NotFound || r.code == codes.FailedPrecondition):
+			// The element holds no such commit: an earlier attempt took the
+			// confirmation, or the element rolled the commit back.
+			changed, judged := a.drift(ctx, session, act)
+			if ctx.Err() != nil {
+				return rolledBack(commit)
+			}
+			if !judged {
+				a.sleepOn(ctx, session, backoff.Step())
+
+				continue
+			}
+			if changed == "" {
+				log.FromContext(ctx).Info("the element holds no pending commit, and holds the applied config: an earlier confirmation took")
+
+				return ""
+			}
 		}
 
-		return fmt.Sprintf("the confirmation of commit %s %s, so the element rolls the change back once the rollback duration ends", commit.GetId(), failure)
+		return fmt.Sprintf("the confirmation of commit %s %s, so the element rolls the change back once the rollback duration ends", commit.GetId(), r.failure)
 	}
 }
 

@@ -987,6 +987,26 @@ func TestApplyCommitConfirmed(t *testing.T) {
 				d.Status.AppliedEpoch, d.Status.AppliedRevision, d.Status.AppliedRenderedDigest)
 		}
 	})
+	t.Run("lost-answer-to-a-taken-confirmation-is-confirmed", func(t *testing.T) {
+		f, _, _ := committedThenSent(t, "lostack")
+		after := f.target.TreeJSON()
+		// The element takes the confirmation and the connection ends before
+		// it answers. The retry finds no pending commit, and the element
+		// holds epoch 2's config, so the epoch stays committed.
+		f.target.DropAfterSet()
+		env.clock.Step(stabilization * time.Second)
+		f.waitStage(t, 2, cometv1alpha1.ActivationStageCommitted)
+		if n := confirms(f); n != 2 {
+			t.Errorf("the target received %d confirmations, want 2: the one whose answer was lost and its retry", n)
+		}
+		if f.target.CommitPending() {
+			t.Error("the commit is still pending after the confirmation")
+		}
+		if got := f.target.TreeJSON(); string(got) != string(after) {
+			t.Errorf("the element's config changed after the lost answer:\n%s\nwant\n%s", got, after)
+		}
+		f.waitDeployment(t, cometv1alpha1.DeploymentConditionReady, metav1.ConditionTrue, cometv1alpha1.DeploymentReasonCommitted)
+	})
 }
 
 // TestReturnRevoked checks a return to the previous revision under the

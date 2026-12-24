@@ -413,6 +413,9 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	current := map[string]bool{}
 	defer func() { r.failing = current }()
 	desired := map[string]map[string]*Result{}
+	for _, key := range snapshot.undecodable {
+		r.failure(current, key, ReasonUndecodable)
+	}
 	for _, name := range slices.Sorted(maps.Keys(snapshot.devices)) {
 		device := snapshot.devices[name]
 		result := MapDevice(device, snapshot.catalog, r.config)
@@ -470,7 +473,10 @@ type snapshot struct {
 	devices map[string]*Device
 	// present are the names of the Devices that could not be decoded too.
 	present map[string]bool
-	results map[string]*Result
+	// undecodable are the records that could not be decoded, as
+	// "<kind>/<name>" in order.
+	undecodable []string
+	results     map[string]*Result
 }
 
 func (r *reconciler) read(ctx context.Context) (*snapshot, error) {
@@ -478,6 +484,7 @@ func (r *reconciler) read(ctx context.Context) (*snapshot, error) {
 		catalog: Catalog{
 			DeviceTypes: map[string]*DeviceType{}, Claims: map[string]*DeviceClaim{},
 			Racks: map[string]*Rack{}, Sites: map[string]*Site{},
+			Undecodable: map[string]bool{},
 		},
 		devices: map[string]*Device{}, present: map[string]bool{}, results: map[string]*Result{},
 	}
@@ -489,7 +496,9 @@ func (r *reconciler) read(ctx context.Context) (*snapshot, error) {
 		}
 		for i := range list.Items {
 			if err := add(list.Items[i].GetName(), list.Items[i].Object); err != nil {
-				r.metrics.Failed(ReasonUndecodable)
+				key := undecodableKey(kind, list.Items[i].GetName())
+				s.catalog.Undecodable[key] = true
+				s.undecodable = append(s.undecodable, key)
 				log.FromContext(ctx).Info("cannot read a Fleet record", "kind", kind, "name", list.Items[i].GetName(), "error", err.Error())
 			}
 		}
@@ -505,27 +514,39 @@ func (r *reconciler) read(ctx context.Context) (*snapshot, error) {
 	}{
 		{kindDeviceType, func(name string, o map[string]any) error {
 			v := &DeviceType{}
+			if err := decode(o, v); err != nil {
+				return err
+			}
 			s.catalog.DeviceTypes[name] = v
 
-			return decode(o, v)
+			return nil
 		}},
 		{kindDeviceClaim, func(name string, o map[string]any) error {
 			v := &DeviceClaim{}
+			if err := decode(o, v); err != nil {
+				return err
+			}
 			s.catalog.Claims[name] = v
 
-			return decode(o, v)
+			return nil
 		}},
 		{kindRack, func(name string, o map[string]any) error {
 			v := &Rack{}
+			if err := decode(o, v); err != nil {
+				return err
+			}
 			s.catalog.Racks[name] = v
 
-			return decode(o, v)
+			return nil
 		}},
 		{kindSite, func(name string, o map[string]any) error {
 			v := &Site{}
+			if err := decode(o, v); err != nil {
+				return err
+			}
 			s.catalog.Sites[name] = v
 
-			return decode(o, v)
+			return nil
 		}},
 		{kindDevice, func(name string, o map[string]any) error {
 			s.present[name] = true
@@ -633,6 +654,8 @@ func (r *reconciler) whyGone(e *cometv1alpha1.NetworkElement, snap *snapshot) (r
 	switch {
 	case snap.present[name] && device == nil:
 		return "", ""
+	case device != nil && unmappable(snap.results[name]):
+		return "", ""
 	case device == nil:
 		return ReasonDeviceNotFound, fmt.Sprintf("Fleet has no device %s.", name)
 	case device.Metadata.UID != e.Spec.FleetDeviceRef.UID:
@@ -649,6 +672,12 @@ func (r *reconciler) whyGone(e *cometv1alpha1.NetworkElement, snap *snapshot) (r
 	default:
 		return ReasonNotInSite, fmt.Sprintf("Fleet device %s is now in site %s.", name, result.Element.Spec.Site)
 	}
+}
+
+// unmappable reports whether the device's result is an undecodable record's
+// failure with no element: what the device is cannot be told.
+func unmappable(result *Result) bool {
+	return result != nil && result.Element == nil && slices.ContainsFunc(result.Failures, func(f MappingFailure) bool { return f.Reason == ReasonUndecodable })
 }
 
 // ensure creates the element for a device or brings the one that is there up

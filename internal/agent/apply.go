@@ -1099,7 +1099,10 @@ func changedPaths(d *render.Difference) string {
 // record writes the journal as change makes it from the journal read from the
 // API server, retrying while another writer wins the lock. It reports whether
 // the write landed. It gives up when the journal no longer holds the epoch as
-// change expects, or is bound elsewhere, and so does the worker.
+// change expects, or is bound elsewhere, and so does the worker. An update that
+// fails with an error other than a conflict may still have been stored, with
+// only its response lost, so a retry that finds the journal holding exactly
+// what that update wrote counts it as landed.
 func (a *applier) record(ctx context.Context, act *Activation, change func(*cometv1alpha1.ActivationJournal, metav1.Time) (*cometv1alpha1.ActivationJournal, error)) bool {
 	return a.write(ctx, client.ObjectKeyFromObject(act.Deployment), string(act.Deployment.UID), change)
 }
@@ -1108,9 +1111,15 @@ func (a *applier) record(ctx context.Context, act *Activation, change func(*come
 // uid.
 func (a *applier) write(ctx context.Context, key types.NamespacedName, uid string, change func(*cometv1alpha1.ActivationJournal, metav1.Time) (*cometv1alpha1.ActivationJournal, error)) bool {
 	backoff := wait.Backoff{Duration: resubscribeMin, Factor: 2, Cap: resubscribeMax, Steps: 1 << 30}
+	var sent, before *cometv1alpha1.ActivationJournal
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		var j cometv1alpha1.ActivationJournal
 		err := a.live.Get(ctx, key, &j)
+		if err == nil && sent != nil && j.Spec.DeploymentUID == uid && equality.Semantic.DeepEqual(j.Spec, sent.Spec) {
+			a.reporter.written(key, before, &j, "")
+
+			return true
+		}
 		if err == nil && j.Spec.DeploymentUID != uid {
 			err = errStage
 		}
@@ -1120,6 +1129,9 @@ func (a *applier) write(ctx context.Context, key types.NamespacedName, uid strin
 		}
 		if err == nil {
 			err = a.client.Update(ctx, next)
+			if err != nil && !apierrors.IsConflict(err) {
+				sent, before = next, j.DeepCopy()
+			}
 		}
 		switch {
 		case err == nil:

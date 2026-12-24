@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,9 +24,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -38,7 +42,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -77,6 +80,14 @@ const (
 // to a record that many devices share does not write every element. Passes
 // run on events, so a quiet system keeps the time of its last pass.
 const statusRefreshAfter = time.Minute
+
+// defaultSiteCacheWait is how long a pass waits for one site's cache before it
+// gives up on that site for the pass and goes on to the next.
+const defaultSiteCacheWait = 10 * time.Second
+
+// informerRetryInterval is how often a site's element watch tries again to
+// start while the site's API server does not answer.
+const informerRetryInterval = 5 * time.Second
 
 // fleetGroupVersion is the Fleet API the sync reads.
 var fleetGroupVersion = schema.GroupVersion{Group: "fleet.datumapis.com", Version: "v1alpha1"}
@@ -125,6 +136,10 @@ type Runtime struct {
 
 	// ProbeInterval is how often the sync checks that Fleet answers.
 	ProbeInterval time.Duration
+
+	// SiteCacheWait is how long a pass waits for a site's cache to sync
+	// before it skips the site for that pass. Zero is 10 seconds.
+	SiteCacheWait time.Duration
 
 	// Metrics are the sync's metrics. Setup registers them with the
 	// controller-runtime registry while the sync is the leader.
@@ -196,6 +211,9 @@ func Register(mgr ctrl.Manager, rt Runtime) error {
 	if rt.Metrics == nil {
 		rt.Metrics = NewMetrics(rt.Clock)
 	}
+	if rt.SiteCacheWait == 0 {
+		rt.SiteCacheWait = defaultSiteCacheWait
+	}
 	scheme := mgr.GetScheme()
 
 	fleet, err := cluster.New(rt.Fleet, func(o *cluster.Options) {
@@ -212,6 +230,7 @@ func Register(mgr ctrl.Manager, rt Runtime) error {
 	r := &reconciler{
 		fleet: fleet, fleetNamespace: rt.FleetNamespace, namespace: rt.InstallationNamespace,
 		config: Config{Platforms: rt.Platforms}, metrics: rt.Metrics, clock: rt.Clock,
+		cacheWait: rt.SiteCacheWait,
 	}
 	for _, target := range rt.Targets {
 		c, err := cluster.New(target.Config, func(o *cluster.Options) {
@@ -248,18 +267,11 @@ func Register(mgr ctrl.Manager, rt Runtime) error {
 	}
 	// A site cluster's elements are watched too, so that an edit or a delete
 	// there is put right. The sync's own status writes change neither the
-	// generation nor the labels, so they do not wake it.
-	elementChanged := predicate.TypedFuncs[*cometv1alpha1.NetworkElement]{
-		UpdateFunc: func(e event.TypedUpdateEvent[*cometv1alpha1.NetworkElement]) bool {
-			return e.ObjectOld.Generation != e.ObjectNew.Generation || !maps.Equal(e.ObjectOld.Labels, e.ObjectNew.Labels)
-		},
-	}
+	// generation nor the labels, so they do not wake it. The watch does not
+	// wait for the site's cache: a site that does not answer must not stop the
+	// controller, and with it the sync of every other site, from starting.
 	for _, s := range r.sites {
-		src := source.Kind(s.cluster.GetCache(), &cometv1alpha1.NetworkElement{},
-			handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, *cometv1alpha1.NetworkElement) []reconcile.Request {
-				return []reconcile.Request{passRequest}
-			}), elementChanged)
-		if err := c.Watch(src); err != nil {
+		if err := c.Watch(watchElements(s.entry.Site, s.cluster.GetCache(), log.Log.WithName(controllerName))); err != nil {
 			return fmt.Errorf("watch the elements of site %s: %w", s.entry.Site, err)
 		}
 	}
@@ -291,6 +303,50 @@ func Register(mgr ctrl.Manager, rt Runtime) error {
 	return nil
 }
 
+// watchElements returns a source that wakes the sync when an element of the
+// site changes in a way the sync must put right. Unlike a Kind source it
+// starts at once and does not wait for the site's cache to sync, so a site
+// whose API server does not answer cannot keep the controller from starting.
+// It keeps trying to start the site's informer until the API server answers.
+func watchElements(siteName string, ca cache.Cache, logger logr.Logger) source.Source {
+	return source.Func(func(ctx context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+		wake := func() { q.Add(passRequest) }
+		handler := toolscache.ResourceEventHandlerFuncs{
+			AddFunc:    func(any) { wake() },
+			DeleteFunc: func(any) { wake() },
+			UpdateFunc: func(oldObj, newObj any) {
+				oldE, okOld := oldObj.(*cometv1alpha1.NetworkElement)
+				newE, okNew := newObj.(*cometv1alpha1.NetworkElement)
+				if !okOld || !okNew || oldE.Generation != newE.Generation || !maps.Equal(oldE.Labels, newE.Labels) {
+					wake()
+				}
+			},
+		}
+		go func() {
+			var informer cache.Informer
+			err := wait.PollUntilContextCancel(ctx, informerRetryInterval, true, func(ctx context.Context) (bool, error) {
+				var err error
+				informer, err = ca.GetInformer(ctx, &cometv1alpha1.NetworkElement{}, cache.BlockUntilSynced(false))
+				if err != nil {
+					logger.Info("cannot start the watch of a site's elements yet; trying again", "site", siteName, "error", err.Error())
+
+					return false, nil
+				}
+
+				return true, nil
+			})
+			if err != nil {
+				return
+			}
+			if _, err := informer.AddEventHandler(handler); err != nil {
+				logger.Error(err, "cannot add the handler to the watch of a site's elements", "site", siteName)
+			}
+		}()
+
+		return nil
+	})
+}
+
 // passRequest is the one request the sync handles: a pass over the whole
 // inventory.
 var passRequest = reconcile.Request{NamespacedName: types.NamespacedName{Name: "inventory"}}
@@ -304,6 +360,9 @@ type reconciler struct {
 	sites          []*site
 	metrics        *Metrics
 	clock          clock.PassiveClock
+
+	// cacheWait is how long syncSite waits for a site's cache.
+	cacheWait time.Duration
 
 	// reachable is whether Fleet answered the last probe.
 	reachable *atomic.Bool
@@ -365,8 +424,9 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 	}
 
-	for _, s := range r.sites {
-		errs = append(errs, r.syncSite(ctx, s, desired[s.entry.Site], snapshot, current))
+	lists := r.listSites(ctx)
+	for i, s := range r.sites {
+		errs = append(errs, r.syncSite(ctx, s, lists[i], desired[s.entry.Site], snapshot, current))
 	}
 	if err := errors.Join(errs...); err != nil {
 		r.passOK.Store(false)
@@ -481,21 +541,60 @@ func (r *reconciler) read(ctx context.Context) (*snapshot, error) {
 	return s, nil
 }
 
+// siteList is the result of reading one site's elements through its cache.
+type siteList struct {
+	list *cometv1alpha1.NetworkElementList
+	err  error
+}
+
+// listSites reads every site's elements through its cache, all sites at once.
+// The read blocks until a site's cache has synced, and the cache does not look
+// at the context while it finds the API's resource mappings, so each read runs
+// in its own goroutine and is given up on after cacheWait. A site that does
+// not answer then costs one wait for the whole pass, and holds back only its
+// own sync. An abandoned read ends when the site answers or fails.
+func (r *reconciler) listSites(ctx context.Context) []siteList {
+	out := make([]siteList, len(r.sites))
+	waitCtx, cancel := context.WithTimeout(ctx, r.cacheWait)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i, s := range r.sites {
+		done := make(chan siteList, 1)
+		go func() {
+			list := &cometv1alpha1.NetworkElementList{}
+			err := s.cluster.GetClient().List(waitCtx, list, client.InNamespace(r.namespace))
+			done <- siteList{list: list, err: err}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case out[i] = <-done:
+			case <-waitCtx.Done():
+				out[i] = siteList{err: fmt.Errorf("its cache has not synced within %s: %w", r.cacheWait, waitCtx.Err())}
+			}
+		}()
+	}
+	wg.Wait()
+
+	return out
+}
+
 // syncSite writes one site's elements and marks the ones that lost their
 // device. It returns every error, so that one element does not hold back the
 // rest.
-func (r *reconciler) syncSite(ctx context.Context, s *site, want map[string]*Result, snap *snapshot, current map[string]bool) error {
+func (r *reconciler) syncSite(ctx context.Context, s *site, in siteList, want map[string]*Result, snap *snapshot, current map[string]bool) error {
+	if in.err != nil {
+		return fmt.Errorf("site %s: list elements: %w", s.entry.Site, in.err)
+	}
+	list := in.list
+
 	var errs []error
 	names := slices.Sorted(maps.Keys(want))
 	for _, name := range names {
 		if err := r.ensure(ctx, s, want[name], current); err != nil {
 			errs = append(errs, fmt.Errorf("site %s: element %s: %w", s.entry.Site, name, err))
 		}
-	}
-
-	list := &cometv1alpha1.NetworkElementList{}
-	if err := s.cluster.GetClient().List(ctx, list, client.InNamespace(r.namespace)); err != nil {
-		return errors.Join(append(errs, fmt.Errorf("site %s: list elements: %w", s.entry.Site, err))...)
 	}
 	for i := range list.Items {
 		e := &list.Items[i]

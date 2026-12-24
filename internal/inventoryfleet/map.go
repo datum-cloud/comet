@@ -85,7 +85,15 @@ type Catalog struct {
 	Claims      map[string]*DeviceClaim
 	Racks       map[string]*Rack
 	Sites       map[string]*Site
+
+	// Undecodable names the records that exist in Fleet but could not be
+	// decoded, as "<kind>/<name>". They are in none of the maps above, so a
+	// lookup that finds nothing can tell a missing record from a broken one.
+	Undecodable map[string]bool
 }
+
+// undecodableKey is the key of a record in Catalog.Undecodable.
+func undecodableKey(kind, name string) string { return kind + "/" + name }
 
 // Result is what one Device maps to.
 type Result struct {
@@ -128,6 +136,13 @@ func Selected(device *Device, deviceTypes map[string]*DeviceType) bool {
 // MapDevice maps one Fleet Device to a network element. The sync's only
 // inputs are the arguments, so the result is the same on every call.
 func MapDevice(device *Device, catalog Catalog, config Config) Result {
+	// A device with no function of its own takes it from its DeviceType. When
+	// that record cannot be decoded, the function is unknown, not absent.
+	if device.Spec.Function == "" && device.Spec.DeviceTypeRef != nil {
+		if key := undecodableKey(kindDeviceType, device.Spec.DeviceTypeRef.Name); catalog.Undecodable[key] {
+			return Result{Failures: []MappingFailure{{Device: device.Metadata.Name, Reason: ReasonUndecodable, Message: fmt.Sprintf("%s cannot be decoded, so the device's function is unknown", key)}}}
+		}
+	}
 	if !Selected(device, catalog.DeviceTypes) {
 		return Result{}
 	}
@@ -146,6 +161,15 @@ func MapDevice(device *Device, catalog Catalog, config Config) Result {
 	}
 
 	site, ambiguous := siteOf(facility, catalog, config)
+	if site == "" && len(ambiguous) == 0 {
+		// No decodable site lists the facility. A site that cannot be decoded
+		// might.
+		for _, mapping := range config.Sites {
+			if key := undecodableKey(kindSite, mapping.FleetSite); catalog.Undecodable[key] {
+				return Result{Failures: []MappingFailure{fail(ReasonUndecodable, "%s cannot be decoded, so it is unknown whether it lists facility %s", key, facility)}}
+			}
+		}
+	}
 	switch {
 	case len(ambiguous) > 1:
 		return Result{Failures: []MappingFailure{fail(ReasonAmbiguousSite, "facility %s is listed by %d configured sites: %s", facility, len(ambiguous), strings.Join(ambiguous, ", "))}}
@@ -196,7 +220,16 @@ func placementOf(device *Device, catalog Catalog) (rack, facility string, failur
 		return "", "", &MappingFailure{Device: device.Metadata.Name, Reason: ReasonPlacementUnresolved, Message: fmt.Sprintf(format, args...)}
 	}
 
+	undecodable := func(kind, name string) (string, string, *MappingFailure) {
+		key := undecodableKey(kind, name)
+
+		return "", "", &MappingFailure{Device: device.Metadata.Name, Reason: ReasonUndecodable, Message: key + " cannot be decoded"}
+	}
+
 	claim := catalog.Claims[device.Spec.ClaimRef.Name]
+	if claim == nil && catalog.Undecodable[undecodableKey(kindDeviceClaim, device.Spec.ClaimRef.Name)] {
+		return undecodable(kindDeviceClaim, device.Spec.ClaimRef.Name)
+	}
 	if claim == nil {
 		return unresolved("claim %q is not found", device.Spec.ClaimRef.Name)
 	}
@@ -213,6 +246,9 @@ func placementOf(device *Device, catalog Catalog) (rack, facility string, failur
 		return unresolved("claim %q has scope %q and no rack", claim.Metadata.Name, placement.Scope)
 	}
 	r := catalog.Racks[placement.RackRef.Name]
+	if r == nil && catalog.Undecodable[undecodableKey(kindRack, placement.RackRef.Name)] {
+		return undecodable(kindRack, placement.RackRef.Name)
+	}
 	if r == nil {
 		return unresolved("rack %q is not found", placement.RackRef.Name)
 	}

@@ -8,9 +8,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	cometv1alpha1 "go.datum.net/comet/api/v1alpha1"
 )
@@ -313,5 +317,95 @@ func TestMapDeviceNetworkPorts(t *testing.T) {
 				t.Errorf("ports = %#v, want unset", got.Element.Status.NetworkPorts)
 			}
 		})
+	}
+}
+
+func TestMapDeviceUndecodable(t *testing.T) {
+	catalog, config := fixture()
+	catalog.Undecodable = map[string]bool{
+		"DeviceType/broken-type":   true,
+		"DeviceClaim/broken-claim": true,
+		"Rack/broken-rack":         true,
+	}
+	catalog.Claims["claim-broken-rack"] = rackClaim("claim-broken-rack", "broken-rack")
+
+	failed := func(t *testing.T, got Result, want string) {
+		t.Helper()
+		if got.Element != nil || len(got.Failures) != 1 || got.Failures[0].Reason != ReasonUndecodable {
+			t.Fatalf("result = %+v", got)
+		}
+		if !strings.Contains(got.Failures[0].Message, want) {
+			t.Errorf("message %q does not name %s", got.Failures[0].Message, want)
+		}
+	}
+
+	t.Run("an undecodable DeviceType is a failure, not a non-network device", func(t *testing.T) {
+		got := MapDevice(device("tor-1", "broken-type", "claim-facility", nil), catalog, config)
+		failed(t, got, "DeviceType/broken-type")
+	})
+
+	t.Run("a device with its own function does not need its DeviceType", func(t *testing.T) {
+		d := device("tor-1", "broken-type", "claim-facility", func(s *DeviceSpec) { s.Function = FunctionNetwork })
+		if got := MapDevice(d, catalog, config); got.Element == nil {
+			t.Errorf("result = %+v", got)
+		}
+	})
+
+	t.Run("an undecodable claim or rack is a failure", func(t *testing.T) {
+		failed(t, MapDevice(device("tor-1", "switch-a", "broken-claim", nil), catalog, config), "DeviceClaim/broken-claim")
+		failed(t, MapDevice(device("tor-1", "switch-a", "claim-broken-rack", nil), catalog, config), "Rack/broken-rack")
+	})
+
+	t.Run("an undecodable Site is a failure unless another site lists the facility", func(t *testing.T) {
+		cat := catalog
+		cat.Sites = map[string]*Site{"fleet-west": fleetSite("fleet-west", "fac-shared")}
+		cat.Undecodable = map[string]bool{"Site/fleet-east": true}
+		failed(t, MapDevice(device("tor-1", "switch-a", "claim-facility", nil), cat, config), "Site/fleet-east")
+
+		// fac-elsewhere is listed by no decodable site, and one site is
+		// broken, so it is still unknown.
+		failed(t, MapDevice(device("tor-1", "switch-a", "claim-orphan", nil), cat, config), "Site/fleet-east")
+
+		d := facilityClaim("claim-west", "fac-shared")
+		cat.Claims = map[string]*DeviceClaim{"claim-west": d}
+		cat.Undecodable["Site/fleet-east"] = true
+		got := MapDevice(device("tor-1", "switch-a", "claim-west", nil), cat, config)
+		if got.Element == nil || got.Element.Spec.Site != "west" {
+			t.Errorf("result = %+v", got)
+		}
+	})
+}
+
+func TestUndecodableRecordsDoNotFlipElements(t *testing.T) {
+	catalog, config := fixture()
+	catalog.Undecodable = map[string]bool{"DeviceType/broken-type": true}
+	d := device("tor-1", "broken-type", "claim-facility", nil)
+	result := MapDevice(d, catalog, config)
+	snap := &snapshot{catalog: catalog, devices: map[string]*Device{"tor-1": d}, results: map[string]*Result{"tor-1": &result}}
+	e := &cometv1alpha1.NetworkElement{Spec: cometv1alpha1.NetworkElementSpec{
+		FleetDeviceRef: &cometv1alpha1.FleetDeviceReference{Name: "tor-1", UID: d.Metadata.UID},
+	}}
+
+	r := &reconciler{}
+	if reason, message := r.whyGone(e, snap); reason != "" {
+		t.Errorf("whyGone = %q, %q; want the element left alone", reason, message)
+	}
+}
+
+func TestFailureCountsOnceWhileItPersists(t *testing.T) {
+	m := NewMetrics(clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	registry := prometheus.NewRegistry()
+	if err := m.Register(registry); err != nil {
+		t.Fatal(err)
+	}
+	r := &reconciler{metrics: m, failing: map[string]bool{}}
+	for range 3 {
+		current := map[string]bool{}
+		r.failure(current, "DeviceType/broken-type", ReasonUndecodable)
+		r.failing = current
+	}
+	got := gather(t, registry)["comet_inventory_fleet_mapping_failures_total{reason=Undecodable}"]
+	if got != 1 {
+		t.Errorf("Undecodable counted %v times over three passes, want 1", got)
 	}
 }

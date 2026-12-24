@@ -104,7 +104,7 @@ func (r *reconciler) reportUnpaired(ctx context.Context, paired map[string]bool,
 		if c := meta.FindStatusCondition(n.Status.Conditions, ConditionElementFound); c != nil {
 			conditions = append(conditions, *c)
 		}
-		if err := r.applyStatus(ctx, n, conditions, n.Status.ObservedGeneration, galactic); err != nil {
+		if err := r.applyStatus(ctx, n, conditions, galactic); err != nil {
 			errs = append(errs, client.IgnoreNotFound(wrap("apply status of neighbor "+n.Name, err)))
 		}
 	}

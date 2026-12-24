@@ -529,9 +529,7 @@ func (a *applier) withTimeout(ctx context.Context, d time.Duration) (context.Con
 // set sends one Set and returns "" on success, or how it failed, without the
 // element's text: it was refused, timed out or lost its connection.
 func (a *applier) set(ctx context.Context, session *gnmi.Session, req *gpb.SetRequest, timeout time.Duration) string {
-	failure, _ := a.send(ctx, session, req, timeout)
-
-	return failure
+	return a.sendResult(ctx, session, req, timeout).failure
 }
 
 // sendResult is how one Set went.
@@ -551,15 +549,7 @@ type sendResult struct {
 // it did not answer.
 func (r sendResult) unanswered() bool { return r.lost || r.timedOut }
 
-// send is set, and also reports whether the connection was lost before the
-// element answered.
-func (a *applier) send(ctx context.Context, session *gnmi.Session, req *gpb.SetRequest, timeout time.Duration) (failure string, lost bool) {
-	r := a.sendResult(ctx, session, req, timeout)
-
-	return r.failure, r.lost
-}
-
-// sendResult is send, with the whole result.
+// sendResult sends one Set and reports how it went.
 func (a *applier) sendResult(ctx context.Context, session *gnmi.Session, req *gpb.SetRequest, timeout time.Duration) sendResult {
 	call, cancel := a.withTimeout(ctx, timeout)
 	defer cancel()

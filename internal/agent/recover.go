@@ -275,7 +275,7 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 	}
 	r.sent, r.target = true, target
 	req := proto.Clone(rendered.Request).(*gpb.SetRequest)
-	if failure, _ := a.send(ctx, st.session, req, timeout); failure != "" {
+	if failure := a.set(ctx, st.session, req, timeout); failure != "" {
 		logger.Info("the Set of the recovery target failed", "failure", failure)
 	}
 

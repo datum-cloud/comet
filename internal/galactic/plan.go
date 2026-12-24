@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
@@ -314,7 +315,7 @@ func (g *generator) pair(
 				active = append(active, galacticv1alpha1.AddressFamily{AFI: f.AFI, SAFI: f.SAFI})
 			}
 		}
-		group := peerGroup(name, profile)
+		group := peerGroup(name, g.topology.Namespace, profile)
 		spec.PeerGroupRef = &cometv1alpha1.LocalObjectRef{Name: group.Name}
 		out = &session{group: group}
 	} else {
@@ -345,10 +346,13 @@ func (g *generator) pair(
 	g.out.sessions = append(g.out.sessions, out)
 }
 
-// peerGroup is the element's peer group for a peer profile.
-func peerGroup(element string, profile *galacticv1alpha1.BGPPeerProfile) *cometv1alpha1.BGPPeerGroup {
+// peerGroup is the element's peer group for a peer profile of a Galactic
+// namespace. The name holds the namespace, because every group is written to
+// the installation namespace and two Galactic namespaces can hold profiles of
+// one name with different content.
+func peerGroup(element, namespace string, profile *galacticv1alpha1.BGPPeerProfile) *cometv1alpha1.BGPPeerGroup {
 	group := &cometv1alpha1.BGPPeerGroup{}
-	group.Name = objectName(element, profile.Name)
+	group.Name = objectName(element, namespace, profile.Name)
 	spec := &group.Spec
 	spec.NetworkElementRef = cometv1alpha1.NetworkElementRef{Name: element}
 	spec.PeerASN = copyPtr(profile.Spec.PeerASN)
@@ -357,6 +361,45 @@ func peerGroup(element string, profile *galacticv1alpha1.BGPPeerProfile) *cometv
 	spec.AddressFamilies = mapFamilySettings(profile.Spec.AddressFamilies)
 
 	return group
+}
+
+// dedupe picks the sessions to write: the first session of each peer group
+// name and of each neighbor name, in order. A later session that generates
+// the same object with other content loses it and gets an event for its
+// topology; one that generates identical content is the same session again
+// and gets none.
+func dedupe(sessions []*session) (groups, neighbors []*session, events []planEvent) {
+	groupSeen, neighborSeen := map[string]*session{}, map[string]*session{}
+	lost := func(s, first *session, kind, name string) {
+		events = append(events, planEvent{
+			topology: s.topology, reason: ReasonDuplicateObject,
+			note: fmt.Sprintf("The topology generates %s %s with other content than topology %s/%s does, which keeps it, so comet-galactic did not write this one",
+				kind, name, first.topology.Namespace, first.topology.Name),
+		})
+	}
+	for _, s := range sessions {
+		if s.group == nil {
+			continue
+		}
+		first := groupSeen[s.group.Name]
+		if first == nil {
+			groupSeen[s.group.Name] = s
+			groups = append(groups, s)
+		} else if !equality.Semantic.DeepEqual(first.group.Spec, s.group.Spec) {
+			lost(s, first, "BGPPeerGroup", s.group.Name)
+		}
+	}
+	for _, s := range sessions {
+		first := neighborSeen[s.neighbor.Name]
+		if first == nil {
+			neighborSeen[s.neighbor.Name] = s
+			neighbors = append(neighbors, s)
+		} else if !equality.Semantic.DeepEqual(first.neighbor.Spec, s.neighbor.Spec) {
+			lost(s, first, "BGPNeighbor", s.neighbor.Name)
+		}
+	}
+
+	return groups, neighbors, events
 }
 
 // familySetting returns the entry for af in list, adding it if missing.

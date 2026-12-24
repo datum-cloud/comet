@@ -74,6 +74,11 @@ const (
 	// write, and another writer owns.
 	ReasonNotOwned = "NotOwned"
 
+	// ReasonDuplicateObject is the event reason for a topology whose neighbor
+	// or peer group has the name of one that another topology generates with
+	// other content. The first topology keeps the name.
+	ReasonDuplicateObject = "DuplicateObject"
+
 	// ReasonInvalidTopology is the event reason for a topology with a selector
 	// that does not parse.
 	ReasonInvalidTopology = "InvalidTopology"
@@ -220,18 +225,17 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 
 	// Two topologies can generate the same object. The first keeps it.
 	var errs []error
+	// A duplicate with other content is reported to the topology that lost.
+	keptGroups, keptNeighbors, duplicates := dedupe(sessions)
+	r.report(&plan{events: duplicates})
 	groups, neighbors := map[string]bool{}, map[string]bool{}
-	for _, s := range sessions {
-		if s.group != nil && !groups[s.group.Name] {
-			groups[s.group.Name] = true
-			errs = append(errs, r.writeGroup(ctx, s.group))
-		}
+	for _, s := range keptGroups {
+		groups[s.group.Name] = true
+		errs = append(errs, r.writeGroup(ctx, s.group))
 	}
-	for _, s := range sessions {
-		if !neighbors[s.neighbor.Name] {
-			neighbors[s.neighbor.Name] = true
-			errs = append(errs, r.writeNeighbor(ctx, s, nodes))
-		}
+	for _, s := range keptNeighbors {
+		neighbors[s.neighbor.Name] = true
+		errs = append(errs, r.writeNeighbor(ctx, s, nodes))
 	}
 
 	// A held or invalid topology yields no sessions though its pairings go on,

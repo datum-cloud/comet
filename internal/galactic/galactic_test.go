@@ -273,7 +273,7 @@ func TestPeerProfile(t *testing.T) {
 		return nil
 	})
 	group := groups.Items[0]
-	if group.Name != objectName("tor-1", "fabric") || group.Labels[cometv1alpha1.ManagedByLabel] != cometv1alpha1.ManagedByCometGalactic {
+	if group.Name != objectName("tor-1", fabricNS, "fabric") || group.Labels[cometv1alpha1.ManagedByLabel] != cometv1alpha1.ManagedByCometGalactic {
 		t.Errorf("peer group %s has labels %v", group.Name, group.Labels)
 	}
 	wantGroup := cometv1alpha1.BGPPeerGroupSpec{

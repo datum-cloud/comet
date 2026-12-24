@@ -126,6 +126,15 @@ type recovery struct {
 	target *cometv1alpha1.ConfigRevision
 	// ineligible is why the target sent is no longer eligible, or "".
 	ineligible string
+	// refused is set when the element refused the target's Set. It applied
+	// nothing, so reading again would find the same element, and the outcome
+	// says the Set was refused.
+	refused bool
+	// verifyUntil is when a read that still differs stops being retried.
+	// The Set got no answer, so the element may still be applying it: the
+	// worker reads again with backoff until then. It is the zero time for a
+	// Set that succeeded or was refused, which a single read decides.
+	verifyUntil time.Time
 	// waiting is set while the element is not known to be managed out of
 	// band, so the agent reports it once and not at every attempt.
 	waiting bool
@@ -268,15 +277,30 @@ func (a *applier) recoverStep(ctx context.Context, r *recovery) (done, again boo
 		}
 
 		return a.settle(ctx, r, cometv1alpha1.ActivationStageRecovered, detail), false
+	case r.sent && !r.refused && a.config.clock.Now().Before(r.verifyUntil):
+		// The Set got no answer, so the element may still be applying it.
+		logger.Info("the element still differs from the recovery target after a Set that got no answer, so the agent reads again", "revision", target.Name)
+
+		return false, false
 	case r.sent:
+		note := ""
+		if r.refused {
+			note = fmt.Sprintf(". The Set of the target %s", setRefused)
+		}
+
 		return a.settle(ctx, r, cometv1alpha1.ActivationStageDegraded, degradedDetail(cometv1alpha1.DeploymentReasonRecoveryUnverified,
-			fmt.Sprintf("the agent sent ConfigRevision %s, the recovery target of epoch %d, and element %s still differs from it at %s%s",
-				target.Name, r.epoch, r.key.Name, changedPaths(difference), since))), false
+			fmt.Sprintf("the agent sent ConfigRevision %s, the recovery target of epoch %d, and element %s still differs from it at %s%s%s",
+				target.Name, r.epoch, r.key.Name, changedPaths(difference), since, note))), false
 	}
 	r.sent, r.target = true, target
 	req := proto.Clone(rendered.Request).(*gpb.SetRequest)
 	if failure := a.set(ctx, st.session, req, timeout); failure != "" {
 		logger.Info("the Set of the recovery target failed", "failure", failure)
+		if failure == setRefused {
+			r.refused = true
+		} else {
+			r.verifyUntil = a.config.clock.Now().Add(timeout)
+		}
 	}
 
 	// A read decides, whatever the Set's answer was.

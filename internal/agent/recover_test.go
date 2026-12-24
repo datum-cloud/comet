@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	gpb "github.com/openconfig/gnmi/proto/gnmi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
@@ -197,6 +198,8 @@ func TestRecover(t *testing.T) {
 	}{
 		{"restores-the-target", testRecoverRestores},
 		{"recovery-set-refused", testRecoverRefused},
+		{"recovery-set-slow", testRecoverSlowSet},
+		{"recovery-set-never-applied", testRecoverSetNeverApplied},
 		{"target-originates-a-revoked-prefix", testRecoverRevokedTarget},
 		{"return-without-a-target", testRecoverReturnWithoutTarget},
 		{"adopts-a-matching-element", testAdoptMatching},
@@ -386,6 +389,9 @@ func testRecoverRefused(t *testing.T, env *applyEnv, f *stagingFixture) {
 	if !strings.Contains(entry.Detail, "still differs from it") {
 		t.Errorf("detail = %q, want the element that still differs", entry.Detail)
 	}
+	if want := "The Set of the target " + setRefused; !strings.Contains(entry.Detail, want) {
+		t.Errorf("detail = %q, want it to say %q", entry.Detail, want)
+	}
 	d := f.waitDegraded(t, cometv1alpha1.DeploymentReasonRecoveryUnverified)
 	if c := meta.FindStatusCondition(d.Status.Conditions, cometv1alpha1.DeploymentConditionProgrammed); c == nil || c.Reason != cometv1alpha1.DeploymentReasonRecoveryUnverified {
 		t.Errorf("Programmed = %+v, want reason RecoveryUnverified", c)
@@ -402,6 +408,89 @@ func testRecoverRefused(t *testing.T, env *applyEnv, f *stagingFixture) {
 // prefix the promotion revokes. The reference provider renders no BGPNetwork,
 // so that target was never staged: eligibility reads its intent, before any
 // render.
+// slowRecoverySet fails epoch 2 by hand, then holds the recovery's Set until
+// the apply timeout ends, so the Set gets no answer and the element still
+// differs from the target. It returns once the Set has timed out.
+func slowRecoverySet(t *testing.T, env *applyEnv, f *stagingFixture) (epoch int64, recoverySet *gpb.SetRequest) {
+	t.Helper()
+	release := env.holdRecovery(f)
+	defer release()
+	revA, _ := commitFirst(t, env, f)
+	revB := f.applyRevision(t, 9000, bgpIntent()...)
+	epoch, _ = promoteNext(t, env, f, revB, recoveryTo(revA))
+	failHealth(t, f)
+	f.target.HoldNextSet()
+	release()
+	until(t, "the recovery's Set arrives", func() bool { return len(f.target.SetRequests()) == 3 })
+	recoverySet = f.target.SetRequests()[2]
+	env.clock.Step(30 * time.Second)
+
+	return epoch, recoverySet
+}
+
+// testRecoverSlowSet recovers an epoch whose recovery Set timed out while
+// the element went on applying it: the worker reads again and records
+// Recovered, not Degraded.
+func testRecoverSlowSet(t *testing.T, env *applyEnv, f *stagingFixture) {
+	backedOff := make(chan struct{}, 1)
+	env.mu.Lock()
+	env.onBackingOff[f.key] = func() {
+		select {
+		case backedOff <- struct{}{}:
+		default:
+		}
+	}
+	env.mu.Unlock()
+	defer func() {
+		env.mu.Lock()
+		delete(env.onBackingOff, f.key)
+		env.mu.Unlock()
+	}()
+	epoch, recoverySet := slowRecoverySet(t, env, f)
+	// The worker read the element, found it unchanged and waits to read again.
+	select {
+	case <-backedOff:
+	case <-time.After(waitTimeout):
+		t.Fatal("the worker did not wait to read again after the Set timed out")
+	}
+	// The element finishes applying the Set after the worker gave up on it.
+	if err := f.target.ChangeOutOfBand(recoverySet); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the epoch is Recovered", func() bool {
+		env.clock.Step(time.Second)
+		e := journalEpoch(f.journal(t), epoch)
+
+		return e != nil && e.Stage == cometv1alpha1.ActivationStageRecovered
+	})
+	wantSets(t, f, 3)
+	f.waitDeployment(t, cometv1alpha1.DeploymentConditionProgrammed, metav1.ConditionFalse, cometv1alpha1.DeploymentReasonRecovered)
+}
+
+// testRecoverSetNeverApplied is the same, for an element that never applies
+// the Set: the worker reads again for one apply timeout, then records
+// Degraded, and sends nothing more.
+func testRecoverSetNeverApplied(t *testing.T, env *applyEnv, f *stagingFixture) {
+	epoch, _ := slowRecoverySet(t, env, f)
+	// Still within the window: not settled yet.
+	time.Sleep(50 * time.Millisecond)
+	if e := journalEpoch(f.journal(t), epoch); e.Stage == cometv1alpha1.ActivationStageDegraded || e.Stage == cometv1alpha1.ActivationStageRecovered {
+		t.Fatalf("epoch %d is %s right after the Set timed out, want a read again first", epoch, e.Stage)
+	}
+	until(t, "the epoch is Degraded", func() bool {
+		env.clock.Step(5 * time.Second)
+		e := journalEpoch(f.journal(t), epoch)
+
+		return e != nil && e.Stage == cometv1alpha1.ActivationStageDegraded
+	})
+	entry := journalEpoch(f.journal(t), epoch)
+	if !strings.Contains(entry.Detail, "still differs from it") || strings.Contains(entry.Detail, setRefused) {
+		t.Errorf("detail = %q, want the element that still differs, and no refusal", entry.Detail)
+	}
+	f.waitDegraded(t, cometv1alpha1.DeploymentReasonRecoveryUnverified)
+	wantSets(t, f, 3)
+}
+
 func testRecoverRevokedTarget(t *testing.T, env *applyEnv, f *stagingFixture) {
 	commitFirst(t, env, f)
 	revA := f.applyRevision(t, 1500, append(bgpIntent(), bgpNetwork("198.51.100.0/24"))...)

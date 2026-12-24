@@ -298,6 +298,14 @@ admitted by the policy of each workload, as for the core.
 | Alert | Fires when |
 |---|---|
 | `CometInventoryStale` | `comet_inventory_fleet_seconds_since_last_sync` has been over 300 seconds for 1 minute |
+| `CometInventorySyncRestarting` | the sync's container restarted 3 times in 15 minutes |
+
+A site cluster that does not answer does not stop the sync of the other sites.
+Each pass skips that site after a short wait and names it in the error, so
+`CometInventoryStale` fires. The restart alert covers a sync that keeps
+exiting, which resets the series each time and keeps the first alert from
+firing. It reads `kube_pod_container_status_restarts_total` from
+kube-state-metrics.
 
 **The threshold.** The sync resets that series after each pass that wrote
 everything it needed to, and after each probe of Fleet (every 10 seconds by

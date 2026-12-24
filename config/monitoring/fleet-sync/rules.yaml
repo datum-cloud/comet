@@ -38,3 +38,20 @@ spec:
           {{ $value | humanizeDuration }} ago. Fleet may not answer, or a site
           cluster refused a write. The sites keep the copies they have, and the
           InventorySynced time of their elements goes stale.
+    # The staleness series above restarts from zero with the process. A sync
+    # that exits again and again never lets it pass 300 seconds, so this alert
+    # watches the restarts themselves. Three in 15 minutes is past a single
+    # rollout or node drain. It reads the container's restart count from
+    # kube-state-metrics, which any restart of either replica raises.
+    - alert: CometInventorySyncRestarting
+      expr: sum(increase(kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet"}[15m])) >= 3
+      keep_firing_for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: The Fleet sync keeps restarting.
+        description: >-
+          The Fleet sync restarted {{ $value | printf "%.0f" }} times in the last
+          15 minutes. Check its logs for the error that ends the manager. Its
+          staleness alert cannot fire while it restarts, because each restart
+          resets that series.

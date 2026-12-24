@@ -272,3 +272,30 @@ tests:
     values: "0+0x40"
   alert_rule_test:
   - {eval_time: 15m, alertname: CometInventoryStale, exp_alerts: []}
+
+# The restart alert counts restarts of the sync's container over 15 minutes,
+# summed over both replicas. The counter below grows by one a minute from the
+# fifth minute on, which makes the third restart at minute 8.
+- name: the sync restart alert fires on three restarts in 15 minutes
+  interval: 1m
+  input_series:
+  - series: kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet", pod="s1"}
+    values: "0x4 0+1x20"
+  alert_rule_test:
+  - {eval_time: 6m, alertname: CometInventorySyncRestarting, exp_alerts: []}
+  - eval_time: 9m
+    alertname: CometInventorySyncRestarting
+    exp_alerts:
+    - exp_labels: {severity: warning}
+      exp_annotations:
+        summary: The Fleet sync keeps restarting.
+        description: "The Fleet sync restarted 4 times in the last 15 minutes. Check its logs for the error that ends the manager. Its staleness alert cannot fire while it restarts, because each restart resets that series."
+
+# One restart, as in a rollout, raises nothing.
+- name: a single restart of the sync raises nothing
+  interval: 1m
+  input_series:
+  - series: kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet", pod="s1"}
+    values: "0x4 1x20"
+  alert_rule_test:
+  - {eval_time: 15m, alertname: CometInventorySyncRestarting, exp_alerts: []}

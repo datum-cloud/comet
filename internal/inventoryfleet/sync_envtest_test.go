@@ -279,6 +279,15 @@ type harness struct {
 
 func startHarness(t *testing.T) *harness {
 	t.Helper()
+
+	return startHarnessWith(t, nil)
+}
+
+// startHarnessWith is startHarness with the sync's credential for each site in
+// unreachable pointing at an address where nothing listens, as for a site
+// cluster that is down when the sync starts.
+func startHarnessWith(t *testing.T, unreachable map[string]bool) *harness {
+	t.Helper()
 	crd, err := filepath.Abs(filepath.Join("testdata", "fleet.datumapis.com.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -312,13 +321,18 @@ func startHarness(t *testing.T) *harness {
 		InstallationNamespace: testNamespace,
 		Platforms:             map[string]string{"switch-model": platformName},
 		ProbeInterval:         100 * time.Millisecond,
+		SiteCacheWait:         time.Second,
 		Metrics:               m,
 		SkipNameValidation:    true,
 	}
 	for name, fleetSite := range map[string]string{"site-a": "fleet-a", "site-b": "fleet-b"} {
+		cfg := h.sites[name].sync
+		if unreachable[name] {
+			cfg = &rest.Config{Host: "https://127.0.0.1:1", Timeout: time.Second, QPS: -1}
+		}
 		rt.Targets = append(rt.Targets, Target{
 			ClusterEntry: ClusterEntry{Site: name, FleetSite: fleetSite},
-			Config:       h.sites[name].sync,
+			Config:       cfg,
 		})
 	}
 	if err := Register(mgr, rt); err != nil {
@@ -374,6 +388,22 @@ func (h *harness) counter(name string, labels map[string]string) float64 {
 	}
 
 	return 0
+}
+
+// gauge returns the value of the unlabeled gauge, or -1 when it is absent.
+func (h *harness) gauge(name string) float64 {
+	h.t.Helper()
+	families, err := h.registry.Gather()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == name && len(family.GetMetric()) > 0 {
+			return family.GetMetric()[0].GetGauge().GetValue()
+		}
+	}
+
+	return -1
 }
 
 func syncedCondition(e *cometv1alpha1.NetworkElement) *metav1.Condition {
@@ -698,4 +728,38 @@ func TestSync(t *testing.T) {
 			return nil
 		})
 	})
+}
+
+// TestSyncSiteUnreachable starts the sync while one site's cluster does not
+// answer. The other site is brought up to date, the manager keeps running,
+// and the time since the last sync keeps growing, so the stale-inventory alert
+// can fire. Before the fix the manager exited after the default cache sync
+// timeout of 2 minutes, and no site was synced in the meantime.
+func TestSyncSiteUnreachable(t *testing.T) {
+	h := startHarnessWith(t, map[string]bool{"site-b": true})
+	h.fleet.device("sw-a", "switch-model", "facility-a", "rack-1")
+	h.fleet.device("sw-b", "switch-model", "facility-b", "")
+
+	eventually(t, "the reachable site's element is delivered and synced", func() error {
+		e, err := h.element("site-a", "sw-a")
+		if err != nil {
+			return err
+		}
+		if c := syncedCondition(e); c == nil || c.Status != metav1.ConditionTrue {
+			return fmt.Errorf("sw-a in site-a: condition %v", c)
+		}
+
+		return nil
+	})
+
+	// Every pass fails for the unreachable site, so nothing resets the series.
+	const series = "comet_inventory_fleet_seconds_since_last_sync"
+	before := h.gauge(series)
+	time.Sleep(2 * time.Second)
+	if after := h.gauge(series); before < 0 || after < before+2 {
+		t.Errorf("%s went from %v to %v in 2 seconds, want it to keep growing", series, before, after)
+	}
+	if got := slices.Sorted(maps.Keys(h.elements("site-b"))); len(got) != 0 {
+		t.Errorf("elements of site-b = %v, want none: the sync cannot reach it", got)
+	}
 }

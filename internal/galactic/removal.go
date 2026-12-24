@@ -36,6 +36,11 @@ const (
 
 	// ReasonNodeSidePeerExists is the reason of a true AwaitingNodeSide.
 	ReasonNodeSidePeerExists = "NodeSidePeerExists"
+
+	// ReasonNodeSideUnknown is the reason of a true AwaitingNodeSide on a
+	// neighbor that records no node side, so that the module cannot tell
+	// whether Galactic still configures its session.
+	ReasonNodeSideUnknown = "NodeSideUnknown"
 )
 
 // nodeSideValue is the value of AnnotationNodeSide.
@@ -144,16 +149,26 @@ func keptForIncomplete(n *cometv1alpha1.BGPNeighbor, incomplete map[string]bool)
 }
 
 func (r *reconciler) removeNeighbor(ctx context.Context, n *cometv1alpha1.BGPNeighbor, peers []galacticv1alpha1.BGPPeer) error {
-	if side, ok := nodeSideOf(n); ok {
-		if peer := side.find(peers); peer != nil {
-			return r.setWaiting(ctx, n, metav1.Condition{
-				Type: ConditionAwaitingNodeSide, Status: metav1.ConditionTrue, Reason: ReasonNodeSidePeerExists,
-				Message: fmt.Sprintf("No relationship pairs this neighbor any more, but BGPPeer %q in namespace %q still configures the node side of the session toward %s. "+
-					"comet-galactic keeps the neighbor unchanged and deletes it once Galactic removes the peer; restoring the relationship clears this",
-					peer.Name, peer.Namespace, side.address),
-				ObservedGeneration: n.Generation,
-			})
-		}
+	side, ok := nodeSideOf(n)
+	if !ok {
+		// A neighbor from before the annotation, whose session sets no source
+		// address: nothing says which router and address Galactic configures
+		// for it, so deleting it could drop a session that is still up.
+		return r.setWaiting(ctx, n, metav1.Condition{
+			Type: ConditionAwaitingNodeSide, Status: metav1.ConditionTrue, Reason: ReasonNodeSideUnknown,
+			Message: "No relationship pairs this neighbor any more, and it records no node side, so comet-galactic cannot tell whether Galactic still configures the session. " +
+				"It keeps the neighbor unchanged; restoring the relationship records the node side and clears this, and once you have checked that Galactic has no BGPPeer for the session, delete the neighbor",
+			ObservedGeneration: n.Generation,
+		})
+	}
+	if peer := side.find(peers); peer != nil {
+		return r.setWaiting(ctx, n, metav1.Condition{
+			Type: ConditionAwaitingNodeSide, Status: metav1.ConditionTrue, Reason: ReasonNodeSidePeerExists,
+			Message: fmt.Sprintf("No relationship pairs this neighbor any more, but BGPPeer %q in namespace %q still configures the node side of the session toward %s. "+
+				"comet-galactic keeps the neighbor unchanged and deletes it once Galactic removes the peer; restoring the relationship clears this",
+				peer.Name, peer.Namespace, side.address),
+			ObservedGeneration: n.Generation,
+		})
 	}
 	uid := n.UID
 

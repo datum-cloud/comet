@@ -320,6 +320,7 @@ type ReleaseAuthorization struct {
 // +kubebuilder:validation:XValidation:rule="(self.type == 'EmergencyWithdrawal') == (has(self.withdrawnPrefixes) && size(self.withdrawnPrefixes) > 0)",message="an emergency withdrawal names the prefixes it withdraws, and only it does"
 // +kubebuilder:validation:XValidation:rule="self.type == 'Release' || !has(self.restoredPrefixes)",message="only a Release restores prefixes"
 // +kubebuilder:validation:XValidation:rule="self.type == 'Release' || !has(self.deployments) || self.deployments.all(d, !has(d.reactivate) || !d.reactivate)",message="only a Release reactivates"
+// +kubebuilder:validation:XValidation:rule="self.type == 'Release' || !has(self.deployments) || self.deployments.all(d, !has(d.retire) || !d.retire)",message="only a Release retires"
 // +kubebuilder:validation:XValidation:rule="!has(self.repair) || !self.repair || (self.type == 'Release' && !has(self.restoredPrefixes) && (!has(self.deployments) || self.deployments.all(d, !has(d.retire) || !d.retire)))",message="only a Release repairs, and a repair restores no prefix and retires nothing"
 type ReleaseAuthorizationSpec struct {
 	// Type is Release, EmergencyWithdrawal or DriftRestore.
@@ -436,7 +437,10 @@ type ReleaseTarget struct {
 	// Retire decommissions the element with this promotion: its revision
 	// is the last it runs, nothing is restored over it and no later release
 	// promotes it. It promotes the revision even if it is already committed,
-	// and the element must still be Active.
+	// and the element must still be Active. Only a Release retires. A retired
+	// member of a failure domain leaves the domain without its return
+	// target, so the domain ends Split if another member fails after the
+	// retire commits.
 	// +optional
 	Retire bool `json:"retire,omitempty"`
 

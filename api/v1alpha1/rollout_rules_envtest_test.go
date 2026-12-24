@@ -950,6 +950,7 @@ func releaseRuleCases() []ruleCase {
 	const (
 		msgWithdrawal  = "an emergency withdrawal names the prefixes it withdraws, and only it does"
 		msgReactivate  = "only a Release reactivates"
+		msgRetire      = "only a Release retires"
 		msgRestore     = "only a Release restores prefixes"
 		msgRepair      = "only a Release repairs, and a repair restores no prefix and retires nothing"
 		msgStartEpochs = "start epochs are recorded when the release starts"
@@ -1065,6 +1066,19 @@ func releaseRuleCases() []ruleCase {
 			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
 			ra.Spec.WithdrawnPrefixes = []string{withdrawPrefix}
 			ra.Spec.Deployments[0].Reactivate = true
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "emergency withdrawal retires", want: msgRetire, run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeEmergencyWithdrawal)
+			ra.Spec.WithdrawnPrefixes = []string{withdrawPrefix}
+			ra.Spec.Deployments[0].Retire = true
+
+			return c.Create(ctx, ra)
+		}},
+		{name: "release retires", run: func(ctx context.Context, t *testing.T, c client.Client, n string) error {
+			ra := release(n, v1alpha1.ReleaseTypeRelease)
+			ra.Spec.Deployments[0].Retire = true
 
 			return c.Create(ctx, ra)
 		}},

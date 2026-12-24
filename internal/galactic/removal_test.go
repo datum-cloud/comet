@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -317,6 +318,69 @@ func TestRemovalPeerGroup(t *testing.T) {
 	h.waitNeighbors()
 	eventually(t, func() error {
 		return h.groupCount(0)
+	})
+}
+
+// Acceptance, incomplete namespace: a topology that Galactic holds keeps the
+// stale neighbors of its own namespace, and no more. Those of a namespace
+// whose plan is complete are removed.
+func TestRemovalSkipsOnlyIncompleteNamespace(t *testing.T) {
+	const other = "other"
+	h := start(t)
+	meshFabric(h)
+	h.create(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": other},
+	}})
+	// A topology that wants no session: its plan is complete.
+	h.create(&galacticv1alpha1.FabricTopology{
+		ObjectMeta: metav1.ObjectMeta{Name: "topology", Namespace: other},
+		Spec: galacticv1alpha1.FabricTopologySpec{
+			RoutingDomain: routingDomain, Cell: cell,
+			Members: galacticv1alpha1.FabricTopologyMembers{Routers: []galacticv1alpha1.LocalObjectRef{{Name: "m1"}}},
+		},
+	})
+
+	stale := func(name, namespace, address string) *cometv1alpha1.BGPNeighbor {
+		return &cometv1alpha1.BGPNeighbor{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: installNS,
+				Labels:      map[string]string{cometv1alpha1.ManagedByLabel: cometv1alpha1.ManagedByCometGalactic},
+				Annotations: map[string]string{AnnotationNodeSide: namespace + "/m1/" + address},
+			},
+			Spec: cometv1alpha1.BGPNeighborSpec{
+				NetworkElementRef: cometv1alpha1.NetworkElementRef{Name: "tor-9"},
+				Address:           address,
+				PeerASN:           65500,
+				AddressFamilies:   []cometv1alpha1.AddressFamily{{AFI: cometv1alpha1.AFIIPv4, SAFI: cometv1alpha1.SAFIUnicast}},
+			},
+		}
+	}
+	held := stale("stale-held", fabricNS, "198.51.100.50")
+	gone := stale("stale-complete", other, "198.51.100.51")
+	h.create(held)
+	h.create(gone)
+
+	// The fabric namespace's topology names a policy it lacks, so Galactic
+	// holds it and its plan is incomplete.
+	setting := galacticv1alpha1.BGPPeerFamilySettings{
+		AFI: galacticv1alpha1.AFIIPv4, SAFI: galacticv1alpha1.SAFIUnicast,
+		ImportPolicyRef: &galacticv1alpha1.LocalObjectRef{Name: "fabric-policy"},
+	}
+	meshTopology(h, galacticv1alpha1.FabricSessionSettings{
+		FamilySettings: []galacticv1alpha1.BGPPeerFamilySettings{setting},
+	}, "")
+	h.waitEvent(ReasonPolicyNotFound, "FabricTopology", "topology", `"fabric-policy"`)
+
+	eventually(t, func() error {
+		err := h.c.Get(t.Context(), client.ObjectKeyFromObject(gone), &cometv1alpha1.BGPNeighbor{})
+		if err == nil {
+			return fmt.Errorf("neighbor %s of the complete namespace is still there", gone.Name)
+		}
+
+		return client.IgnoreNotFound(err)
+	})
+	consistently(t, func() error {
+		return h.c.Get(t.Context(), client.ObjectKeyFromObject(held), &cometv1alpha1.BGPNeighbor{})
 	})
 }
 

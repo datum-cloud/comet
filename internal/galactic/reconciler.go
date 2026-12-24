@@ -215,11 +215,13 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	var sessions []*session
-	incomplete := false
+	incomplete := map[string]bool{}
 	for _, namespace := range slices.Sorted(maps.Keys(in)) {
 		p := planNamespace(in[namespace])
 		r.report(&p)
-		incomplete = incomplete || len(p.events) > 0
+		if len(p.events) > 0 {
+			incomplete[namespace] = true
+		}
 		sessions = append(sessions, p.sessions...)
 	}
 
@@ -239,10 +241,9 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	// A held or invalid topology yields no sessions though its pairings go on,
-	// so what the plans want is incomplete and nothing is removed.
-	if !incomplete {
-		errs = append(errs, r.remove(ctx, neighbors, groups))
-	}
+	// so what the plans of its namespace want is incomplete and remove keeps
+	// the neighbors of that namespace. The other namespaces are not affected.
+	errs = append(errs, r.remove(ctx, neighbors, groups, incomplete))
 	// A neighbor that no session wants any more, or that a held topology left
 	// as it was, still has a node side that Galactic keeps configuring.
 	errs = append(errs, r.reportUnpaired(ctx, neighbors, nodes))

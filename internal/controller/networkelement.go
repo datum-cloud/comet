@@ -68,6 +68,7 @@ func (r *networkElementReconciler) Reconcile(ctx context.Context, req reconcile.
 	}
 
 	res := resolveReach(&element, selecting)
+	res.keepFailureDomain(element.Status.Resolved)
 	before := element.DeepCopy()
 	element.Status.Resolved = res.resolved
 	element.Status.ObservedGeneration = element.Generation

@@ -173,6 +173,48 @@ func TestDomainsInProgress(t *testing.T) {
 	}
 }
 
+// TestInFlightOrphaned checks that an epoch whose authorization was deleted,
+// such as a standing DriftRestore, stays in flight until it settles.
+func TestInFlightOrphaned(t *testing.T) {
+	elements := map[string]*cometv1alpha1.NetworkElement{}
+	for _, name := range []string{"element-1", "element-2", "element-3", "element-4"} {
+		e := inFailureDomain(name, "rack-"+name)
+		e.Spec.Site = "site-a"
+		elements[name] = &e
+	}
+	deployments := map[string]*cometv1alpha1.ConfigDeployment{}
+	for name, stage := range map[string]cometv1alpha1.ActivationStage{
+		"element-1": cometv1alpha1.ActivationStageApplied,
+		"element-2": cometv1alpha1.ActivationStageApplyFailed,
+		"element-3": "",
+		"element-4": cometv1alpha1.ActivationStageDegraded,
+	} {
+		d := member(name).deployment
+		activate(d, oldRevision(d.Namespace, "b"), 4, "deleted-restore-uid")
+		if stage == "" {
+			applied(d)
+		} else {
+			reportStage(d, stage)
+		}
+		deployments[name] = d
+	}
+	release := testRelease("release-1", 2, member("element-9"))
+	release.Status.Phase = cometv1alpha1.ReleasePhaseStarted
+	// No authorization in the list has the UID the deployments name.
+	authorizations := []cometv1alpha1.ReleaseAuthorization{*release}
+	if got, want := inFlight(deployments, authorizations), []string{"element-1", "element-2"}; !slices.Equal(got, want) {
+		t.Errorf("in flight = %v, want %v", got, want)
+	}
+	if got := restoringMember([]string{"element-3", "element-2", "element-1"}, deployments, authorizations); got != "element-2" {
+		t.Errorf("restoring member = %q, want element-2", got)
+	}
+	busy := domainsInProgress(release, authorizations, deployments, elements)
+	want := map[domainKey]bool{{"rack-element-1", "site-a"}: true, {"rack-element-2", "site-a"}: true}
+	if fmt.Sprint(busy) != fmt.Sprint(want) {
+		t.Errorf("in progress = %v, want %v", busy, want)
+	}
+}
+
 func TestBusyFor(t *testing.T) {
 	release := testRelease("release-1", 1)
 	release.Status.Domains = []cometv1alpha1.DomainStatus{

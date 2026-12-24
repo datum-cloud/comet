@@ -149,10 +149,12 @@ func restoreHeld(d *cometv1alpha1.ConfigDeployment, authorizations []cometv1alph
 }
 
 // restoringMember names a member whose drift restore is in flight, or
-// returns "".
+// returns "". An epoch whose authorization is gone counts: it may be a restore
+// that an operator deleted.
 func restoringMember(members []string, deployments map[string]*cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) string {
 	for _, member := range members {
-		if restoreInFlight(deployments[member], authorizations) {
+		d := deployments[member]
+		if restoreInFlight(d, authorizations) || d != nil && d.Spec.ActivationEpoch > 0 && activeOutcome(d).inFlight() && orphaned(d, authorizations) {
 			return member
 		}
 	}

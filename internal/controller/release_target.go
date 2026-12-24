@@ -206,6 +206,14 @@ func promotedUnder(d *cometv1alpha1.ConfigDeployment, release *cometv1alpha1.Rel
 	return d.Spec.AuthorizationRef != nil && d.Spec.AuthorizationRef.UID == string(release.UID)
 }
 
+// orphaned reports whether the deployment's active epoch was promoted under an
+// authorization that is no longer in authorizations, such as a DriftRestore an
+// operator deleted. The deployment still names it by UID.
+func orphaned(d *cometv1alpha1.ConfigDeployment, authorizations []cometv1alpha1.ReleaseAuthorization) bool {
+	return d.Spec.AuthorizationRef != nil && d.Spec.AuthorizationRef.UID != "" &&
+		!slices.ContainsFunc(authorizations, func(a cometv1alpha1.ReleaseAuthorization) bool { return promotedUnder(d, &a) })
+}
+
 // supersededTarget reports whether the deployment is on the revision of an
 // emergency withdrawal that started after the release. If the withdrawal's
 // epoch did not commit, the release still has the target to deal with.

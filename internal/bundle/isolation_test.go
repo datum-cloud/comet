@@ -5,6 +5,8 @@
 package bundle
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -73,12 +75,15 @@ func matchesAccount(s rbacv1.Subject, a account) bool {
 	return false
 }
 
-func rulesFor(t *testing.T, b rendered, a account, target string) []rbacv1.PolicyRule {
+func rulesFor(t *testing.T, b rendered, a account, target string) (out []rbacv1.PolicyRule, aggregated []string) {
 	t.Helper()
-	var out []rbacv1.PolicyRule
 	add := func(ref rbacv1.RoleRef, roleNamespace string) {
 		if ref.Kind == "ClusterRole" {
-			out = append(out, get[rbacv1.ClusterRole](t, b, "ClusterRole", ref.Name).Rules...)
+			role := get[rbacv1.ClusterRole](t, b, "ClusterRole", ref.Name)
+			if role.AggregationRule != nil {
+				aggregated = append(aggregated, role.Name)
+			}
+			out = append(out, role.Rules...)
 			return
 		}
 		for _, r := range all[rbacv1.Role](t, b, "Role") {
@@ -102,7 +107,7 @@ func rulesFor(t *testing.T, b rendered, a account, target string) []rbacv1.Polic
 			add(rb.RoleRef, rb.Namespace)
 		}
 	}
-	return out
+	return out, aggregated
 }
 
 func exposes(r rbacv1.PolicyRule, secret string) string {
@@ -153,7 +158,11 @@ func agentAccess(t *testing.T, b rendered) []string {
 			if (account{holder.Namespace, holder.Spec.Template.Spec.ServiceAccountName}) == a {
 				found = append(found, "the agent and "+holder.Name+" share a service account")
 			}
-			for _, r := range rulesFor(t, b, a, holder.Namespace) {
+			rules, aggregated := rulesFor(t, b, a, holder.Namespace)
+			for _, name := range aggregated {
+				found = append(found, a.namespace+"/"+a.name+" is bound to the aggregated ClusterRole "+name+", whose rules the render does not show")
+			}
+			for _, r := range rules {
 				if how := exposes(r, centralCredentials); how != "" {
 					found = append(found, a.namespace+"/"+a.name+" in "+holder.Namespace+": "+how)
 				}
@@ -267,6 +276,22 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wide}
 subjects:
 - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serviceaccounts:` + namespace + `"}
 `,
+		"a binding to an aggregated ClusterRole": `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: aggregated}
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels: {example.com/aggregate: "true"}
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: aggregated}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: aggregated}
+subjects:
+- {kind: ServiceAccount, name: ` + agentName + `, namespace: ` + namespace + `}
+`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := append(renderWith(t, "fleet-sync-site"), render(t, "fleet-sync")...)
@@ -276,4 +301,40 @@ subjects:
 			}
 		})
 	}
+}
+
+func TestANamespaceOverrideJoinsTheCentralPartToTheAgent(t *testing.T) {
+	for _, tc := range []struct {
+		override string
+		joined   bool
+	}{{"", false}, {namespace, true}} {
+		t.Run("override "+tc.override, func(t *testing.T) {
+			central := renderOverlay(t, "fleet-sync", tc.override)
+			found := agentAccess(t, append(renderWith(t, "fleet-sync-site"), central...))
+			if joined := len(found) != 0; joined != tc.joined {
+				t.Errorf("findings = %v, want any = %t", found, tc.joined)
+			}
+		})
+	}
+}
+
+func renderOverlay(t *testing.T, resource, override string) rendered {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join(configDir, resource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	rel, err := filepath.Rel(dir, abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- " + rel + "\n"
+	if override != "" {
+		text += "namespace: " + override + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return build(t, resource+" in "+override, dir)
 }

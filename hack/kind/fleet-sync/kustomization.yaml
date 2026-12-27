@@ -1,0 +1,38 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../../config/fleet-sync
+images:
+- name: ghcr.io/datum-cloud/comet-inventory-fleet
+  newName: ghcr.io/datum-cloud/comet-inventory-fleet
+  newTag: ci
+patches:
+- target:
+    kind: ConfigMap
+    name: comet-inventory-fleet
+  patch: |-
+    - op: replace
+      path: /data
+      value:
+        fleet-namespace: fleet-inventory
+        clusters.yaml: |
+          clusters:
+          - site: example-site
+            fleetSite: fleet-site
+            kubeconfig: /etc/comet-inventory-fleet/credentials/example-site.kubeconfig
+        platforms.yaml: |
+          platforms:
+            switch-model: reference
+- target:
+    kind: NetworkPolicy
+    name: comet-inventory-fleet
+  patch: |-
+    - op: add
+      path: /spec/egress/-
+      value:
+        to:
+        - ipBlock:
+            cidr: "${API_SERVER_IP}/32"
+        ports:
+        - protocol: TCP
+          port: 6443

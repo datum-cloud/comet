@@ -316,7 +316,7 @@ jobs:
       - name: Save the amd64 images
         run: |
           images=()
-          for name in comet-controller comet-agent comet-provider-reference; do
+          for name in comet-controller comet-agent comet-inventory-fleet comet-provider-reference; do
             id="$(docker image ls --format '{{.Repository}}:{{.Tag}}' "ghcr.io/datum-cloud/${name}" | grep -- '-amd64$' | head -n1)"
             test -n "$id" || { echo "::error::no amd64 image built for ${name}"; exit 1; }
             images+=("$id")
@@ -336,7 +336,8 @@ jobs:
   # Installs the bundle in a kind cluster, as docs/install.md describes, with
   # the snapshot release's images, the reference provider and one fake network
   # element (cmd/comet-gnmitest, which no release includes). The element's
-  # deployment must stage in shadow mode with no change. Then the job
+  # deployment must stage in shadow mode with no change. The central Fleet sync
+  # must then take its lease and write a device's element. Then the job
   # uninstalls in the documented order and waits for the namespace to go. On
   # failure it prints pod statuses and the controller and agent logs.
   kind-install:
@@ -401,6 +402,9 @@ jobs:
 
       - name: Check that every pod is Ready and the element stages with no change
         run: hack/kind-install.sh verify
+
+      - name: Check the central Fleet sync in its own namespace
+        run: hack/kind-install.sh fleet-sync
 
       - name: Uninstall in the documented order
         run: hack/kind-install.sh uninstall

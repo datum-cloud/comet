@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fleet-reader
+  namespace: fleet-inventory
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fleet-reader
+  namespace: fleet-inventory
+rules:
+- apiGroups: [fleet.datumapis.com]
+  resources: ["*"]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fleet-reader
+  namespace: fleet-inventory
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fleet-reader
+subjects:
+- kind: ServiceAccount
+  name: fleet-reader
+  namespace: fleet-inventory
+---
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: Facility
+metadata:
+  name: facility
+  namespace: fleet-inventory
+spec:
+  displayName: facility
+  locationRef: {name: location}
+---
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: Site
+metadata:
+  name: fleet-site
+  namespace: fleet-inventory
+spec:
+  displayName: Site
+  code: S
+  facilityRefs:
+  - name: facility
+---
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: DeviceType
+metadata:
+  name: switch-model
+  namespace: fleet-inventory
+spec:
+  displayName: switch-model
+  manufacturerRef: {name: maker}
+  model: switch-model
+  class: network
+---
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: DeviceClaim
+metadata:
+  name: claim-fleet-switch
+  namespace: fleet-inventory
+spec:
+  lifecycle: Installation
+  deviceTypeRef: {name: switch-model}
+  placement:
+    scope: Facility
+    facilityRef: {name: facility}
+---
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: Device
+metadata:
+  name: fleet-switch
+  namespace: fleet-inventory
+spec:
+  claimRef: {name: claim-fleet-switch}
+  deviceTypeRef: {name: switch-model}
+  identity:
+    model: switch-model
+    serial: SN0002

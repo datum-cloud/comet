@@ -269,8 +269,14 @@ stay in separate namespaces, and each identity reads only its own:
 | `comet-system` | The controller, the agent, the providers, the element credentials and the sync's site part | The agent |
 | `comet-fleet-sync` | The central part and `comet-inventory-fleet-credentials` | No comet role. The sync's pods mount the one Secret |
 
-Do not set `namespace:` in an overlay that includes `config/fleet-sync`, and do
-not bind an agent's role in `comet-fleet-sync`: either one joins the two again.
+Three settings would join the two again, so use none of them:
+
+- `namespace:` in an overlay that includes `config/fleet-sync`;
+- `spec.targetNamespace` on the Flux Kustomization that applies it. It renames
+  the namespace and moves every central object, whatever the manifests say. The
+  same holds for the one that applies `config/monitoring/fleet-sync`;
+- a binding of an agent's role in `comet-fleet-sync`.
+
 `--installation-namespace` on the sync stays `comet-system`, because it names
 the namespace of the network elements in each site cluster.
 
@@ -299,7 +305,9 @@ the credentials Secret in the central cluster. Do not use a token Secret: it
 would have to be in the site's `comet-system`, where that site's agent can read
 it. Renew the token before it expires; the sync reads its files at start, so
 restart it afterwards. An API server may issue a shorter token than you ask for,
-so check the expiry it returns.
+so check the expiry it returns. The sync asks each site cluster for one element
+every `--fleet-probe-interval`, so an expired or revoked token raises
+`CometInventoryStale` even while Fleet is idle, and the log names the site.
 
 **Moving an installation from v0.2.0 or earlier.** Those releases put the central
 part in `comet-system`. Sites keep the copies they have while the sync is
@@ -307,8 +315,10 @@ stopped.
 
 1. In your overlay, change `comet-system` to `comet-fleet-sync` in every patch
    and generator for the central part, and in the scrape configuration and alerts
-   if you keep your own. Leave the site part and `--installation-namespace` as
-   they are.
+   if you keep your own. Remove `namespace:` from an overlay that includes the
+   central part, and `spec.targetNamespace` from each Flux Kustomization that
+   applies it or its monitoring. Leave the site part and
+   `--installation-namespace` as they are.
 2. Stop the old sync, so that two never run at once: suspend the Flux
    Kustomization that applies it, if there is one, then run
    `kubectl -n comet-system scale deployment/comet-inventory-fleet --replicas=0`.
@@ -318,12 +328,27 @@ stopped.
    credential and revoke the old one. In each site cluster, delete the service
    account `comet-inventory-fleet`, which ends every token issued for it, apply
    the site part again to recreate it, and create a new token.
-4. Apply the new version, and resume the Flux Kustomization. Wait for
-   `kubectl -n comet-fleet-sync rollout status deployment/comet-inventory-fleet`.
-5. Delete what is left in `comet-system` of the central cluster. Flux prunes the
-   objects it applied, but not the Secret:
+4. Check where the new version will go before you apply it. Build your overlay,
+   and look for a namespace that Flux would set. The first command must print only
+   `comet-fleet-sync`, and the second must print nothing for the central part:
 
    ```sh
+   kustomize build --load-restrictor LoadRestrictionsNone <central overlay> \
+     | awk '/^  namespace:/ {print $2}' | sort -u
+   kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A \
+     -o custom-columns=NAME:.metadata.name,TARGET:.spec.targetNamespace --no-headers \
+     | awk '$2 != "<none>"'
+   ```
+
+   Without Flux, skip the second.
+5. Apply the new version, and resume the Flux Kustomization.
+6. Delete what is left in `comet-system` of the central cluster. Flux prunes the
+   objects it applied, but not the Secret. The first command stops the rest unless
+   the new sync runs in `comet-fleet-sync`. If it fails, delete nothing and go back
+   to step 1:
+
+   ```sh
+   kubectl -n comet-fleet-sync rollout status deployment/comet-inventory-fleet --timeout=5m &&
    kubectl -n comet-system delete --ignore-not-found \
      deployment/comet-inventory-fleet configmap/comet-inventory-fleet \
      networkpolicy/comet-inventory-fleet secret/comet-inventory-fleet-credentials \
@@ -334,9 +359,10 @@ stopped.
 
    Keep the service account, Role and RoleBinding named `comet-inventory-fleet`:
    they are the site part.
-6. If you applied `config/monitoring/fleet-sync`, delete its old `PodMonitor` and
-   `PrometheusRule`, both named `comet-inventory-fleet`, from `comet-system`.
-7. If a site cluster holds a token Secret for the service account
+7. If you applied `config/monitoring/fleet-sync`, check that its `PodMonitor` and
+   `PrometheusRule`, both named `comet-inventory-fleet`, are in `comet-fleet-sync`,
+   then delete the old ones from `comet-system`.
+8. If a site cluster holds a token Secret for the service account
    `comet-inventory-fleet`, give the sync a token from `create token` and restart
    it, then delete the token Secret, which also revokes its token.
 
@@ -358,10 +384,10 @@ admitted by the policy of each workload, as for the core.
 
 **The threshold.** The sync resets that series after each pass that wrote
 everything it needed to, and after each probe of Fleet (every 10 seconds by
-default, `--fleet-probe-interval`) that finds Fleet answering while the last
-pass succeeded. A healthy sync therefore reads under 15 seconds, and a scrape
+default, `--fleet-probe-interval`) that finds Fleet and every site cluster
+answering while the last pass succeeded. A healthy sync therefore reads under 15 seconds, and a scrape
 adds at most 30. While Fleet does not answer, or a site cluster refuses a
-write, nothing resets it and it grows. 300 seconds is 5 minutes of that, and
+write or the sync's credential, nothing resets it and it grows. 300 seconds is 5 minutes of that, and
 leaves a failed pass its first retries. The alert waits one more minute (`for: 1m`), because a standby that becomes leader reads old until its first pass or probe, which takes seconds; the count starts when a replica starts, not when it takes the lease.
 To change it, replace the `300` in the alert's expression with a patch in your
 overlay, and the summary, which names the 5 minutes. Only the leading replica
@@ -399,9 +425,18 @@ it refuses every write to a comet object, because every webhook fails closed.
 
 Remove things in this order:
 
-1. Delete the webhook configuration (`config/webhook-install`).
-2. Delete the controller, the agent and the providers.
-3. Delete the namespace.
+1. In the central cluster, if it runs the central Fleet sync, remove that first.
+   Delete the Flux Kustomizations that apply `config/fleet-sync` and
+   `config/monitoring/fleet-sync`, if there are any, so that nothing brings them
+   back. Then run `kubectl delete namespace comet-fleet-sync`, which stops the sync
+   and deletes its credentials, and wait for it to finish. Revoke the Fleet
+   credential. In each site cluster that stays, take `config/fleet-sync-site` out
+   of the overlay and delete the service account `comet-inventory-fleet`, which
+   ends the sync's tokens. To remove one site and keep the sync, take the site out
+   of `clusters.yaml` and out of the credentials Secret, and restart the sync.
+2. Delete the webhook configuration (`config/webhook-install`).
+3. Delete the controller, the agent and the providers.
+4. Delete the namespace `comet-system`.
 
 If the controller goes first, nothing is left to admit the deletion of comet
 objects, and the namespace stays in `Terminating`. If that happens, delete the

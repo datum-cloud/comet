@@ -7,17 +7,19 @@
 #   hack/kind-install.sh cni        # a network plugin that enforces NetworkPolicy
 #   hack/kind-install.sh install    # cert-manager, the bundle, the element
 #   hack/kind-install.sh verify     # pods Ready, session verified, shadow staged
+#   hack/kind-install.sh fleet-sync # the central Fleet sync, and its element
 #   hack/kind-install.sh uninstall  # the documented order, then the namespace
 #   hack/kind-install.sh diagnose   # pod statuses and logs, for a failed run
 #
 # It expects a kind cluster in the current kubectl context, with the images
-# ghcr.io/datum-cloud/comet-{controller,agent,provider-reference}:ci and
+# ghcr.io/datum-cloud/comet-{controller,agent,inventory-fleet,provider-reference}:ci and
 # comet-gnmitest:ci loaded into it (hack/kind-install.sh load does that for the
 # cluster named in KIND_CLUSTER).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ns=comet-system
+central_ns=comet-fleet-sync
 calico_version="${CALICO_VERSION:-v3.33.1}"
 cert_manager_version="${CERT_MANAGER_VERSION:-v1.22.0}"
 # The username behind the deployment-repo writer label (see config/base).
@@ -46,7 +48,7 @@ cni() {
 }
 
 load() {
-  for image in comet-controller comet-agent comet-provider-reference; do
+  for image in comet-controller comet-agent comet-inventory-fleet comet-provider-reference; do
     kind load docker-image --name "${KIND_CLUSTER:?set KIND_CLUSTER}" "ghcr.io/datum-cloud/${image}:ci"
   done
   kind load docker-image --name "${KIND_CLUSTER}" comet-gnmitest:ci
@@ -239,13 +241,74 @@ verify() {
   endlog
 }
 
+kubeconfig_for() {
+  local token
+  token="$(kubectl -n "$1" create token "$2" --duration=1h)"
+  cat <<KUBECONFIG
+apiVersion: v1
+kind: Config
+clusters:
+- name: kind
+  cluster:
+    server: https://${API_SERVER_IP}:6443
+    certificate-authority-data: ${ca_data}
+users:
+- name: sync
+  user:
+    token: ${token}
+contexts:
+- name: kind
+  context: {cluster: kind, user: sync}
+current-context: kind
+KUBECONFIG
+}
+
+fleet_sync() {
+  log "Create Fleet's API and one device"
+  local ca_data
+  export API_SERVER_IP
+  API_SERVER_IP="$(kubectl get endpointslices -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[0].endpoints[0].addresses[0]}')"
+  ca_data="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')"
+  kubectl create -f "$root/internal/inventoryfleet/testdata/fleet.datumapis.com.yaml"
+  kubectl wait --for=condition=Established --timeout=60s -f "$root/internal/inventoryfleet/testdata/fleet.datumapis.com.yaml"
+  kubectl create namespace fleet-inventory
+  kubectl apply -f "$root/hack/kind/fleet-sync/inventory.yaml"
+  endlog
+
+  log "Install the central Fleet sync"
+  kubectl create namespace "$central_ns"
+  (umask 077
+    kubeconfig_for fleet-inventory fleet-reader > "$work/fleet.kubeconfig"
+    kubeconfig_for "$ns" comet-inventory-fleet > "$work/example-site.kubeconfig")
+  kubectl -n "$central_ns" create secret generic comet-inventory-fleet-credentials \
+    --from-file="$work/fleet.kubeconfig" --from-file="$work/example-site.kubeconfig"
+  rm -f "$work/fleet.kubeconfig" "$work/example-site.kubeconfig"
+  kustomize build --load-restrictor LoadRestrictionsNone "$root/hack/kind/fleet-sync" \
+    | envsubst '${API_SERVER_IP}' | kubectl apply -f -
+  kubectl -n "$central_ns" rollout status deployment/comet-inventory-fleet --timeout=180s
+  endlog
+
+  log "Check the lease, the site and the agent's access"
+  local lease=lease/comet-inventory-fleet.comet.datumapis.com agent="system:serviceaccount:${ns}:comet-agent"
+  wait_for "a sync pod holds the lease in ${central_ns}" true 120 \
+    kubectl -n "$central_ns" get "$lease" -o 'go-template={{if .spec.holderIdentity}}true{{end}}'
+  wait_for "${ns} holds no lease of the sync" "" 5 kubectl -n "$ns" get "$lease" --ignore-not-found -o name
+  wait_for "the device's element is synced through the site API" True 120 \
+    kubectl -n "$ns" get networkelement/fleet-switch -o jsonpath='{.status.conditions[?(@.type=="InventorySynced")].status}'
+  wait_for "the agent reads Secrets in ${ns}" yes 30 kubectl auth can-i list secrets -n "$ns" --as="$agent"
+  wait_for "the agent reads no Secret in ${central_ns}" no 30 kubectl auth can-i list secrets -n "$central_ns" --as="$agent"
+  endlog
+}
+
 uninstall() {
   log "Uninstall in the documented order"
-  # 1. The webhook configuration, so nothing waits on the controller.
+  # 1. The central Fleet sync and its credentials.
+  kubectl delete namespace "$central_ns" --timeout=180s
+  # 2. The webhook configuration, so nothing waits on the controller.
   kustomize build --load-restrictor LoadRestrictionsNone "$root/config/webhook-install" | kubectl delete -f - --timeout=60s
-  # 2. The controller, the agent and the providers.
+  # 3. The controller, the agent and the providers.
   kubectl -n "$ns" delete deployment comet-controller comet-agent "comet-provider-${PROVIDER_NAME}" --timeout=180s
-  # 3. The namespace.
+  # 4. The namespace.
   kubectl delete namespace "$ns" --wait=false
   endlog
   log "Wait for the namespace to be gone"
@@ -270,7 +333,7 @@ diagnose() {
   echo "::endgroup::"
   # A selector reads every replica, and the leader may be either.
   for target in "$ns app.kubernetes.io/component=controller" "$ns app.kubernetes.io/component=agent" \
-    "$ns app.kubernetes.io/component=provider" "fake-element app=fake-element"; do
+    "$ns app.kubernetes.io/component=provider" "$central_ns app.kubernetes.io/component=inventory-fleet" "fake-element app=fake-element"; do
     read -r target_ns selector <<< "$target"
     echo "::group::Logs of ${selector} in ${target_ns}"
     kubectl -n "$target_ns" logs --selector "$selector" --all-containers --tail=500 --prefix
@@ -293,7 +356,8 @@ case "${1:-}" in
   load) load ;;
   install) install ;;
   verify) verify ;;
+  fleet-sync) fleet_sync ;;
   uninstall) uninstall ;;
   diagnose) diagnose ;;
-  *) echo "usage: $0 cni|load|install|verify|uninstall|diagnose" >&2; exit 2 ;;
+  *) echo "usage: $0 cni|load|install|verify|fleet-sync|uninstall|diagnose" >&2; exit 2 ;;
 esac

@@ -329,25 +329,15 @@ stopped.
    account `comet-inventory-fleet`, which ends every token issued for it, apply
    the site part again to recreate it, and create a new token.
 4. Check where the new version will go before you apply it. Build your overlay,
-   and look for a namespace that Flux would set. The first command reads the central
-   objects only, so an overlay that also holds the site part passes. It must print
-   only `comet-fleet-sync`, and the second must print nothing for the central part:
+   and look for a namespace that Flux would set. The first command names each
+   central object outside `comet-fleet-sync`, the credentials Secret and whatever
+   delivers it included, and must print only a line that starts with `ok`. An
+   overlay that also holds the site part passes. The second must print nothing for
+   the central part:
 
    ```sh
    kustomize build --load-restrictor LoadRestrictionsNone <central overlay> \
-     | awk '
-         function flush() {
-           if (name == "comet-inventory-fleet-central" || (name == "comet-inventory-fleet" &&
-               kind ~ /^(Deployment|ConfigMap|NetworkPolicy|PodMonitor|PrometheusRule)$/))
-             print (space == "" ? "none" : space)
-           kind = name = space = ""
-         }
-         /^---/ {flush()}
-         /^[^ ]/ {section = $1}
-         /^kind:/ {kind = $2}
-         section == "metadata:" && /^  name:/ {name = $2}
-         section == "metadata:" && /^  namespace:/ {space = $2}
-         END {flush()}' | sort -u
+     | bash config/fleet-sync/check-namespace.sh
    kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A \
      -o custom-columns=NAME:.metadata.name,TARGET:.spec.targetNamespace --no-headers \
      | awk '$2 != "<none>"'

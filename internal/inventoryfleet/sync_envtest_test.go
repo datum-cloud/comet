@@ -767,3 +767,50 @@ func TestSyncSiteUnreachable(t *testing.T) {
 		t.Errorf("elements of site-b = %v, want none: the sync cannot reach it", got)
 	}
 }
+
+func TestSyncReportsARevokedSiteCredential(t *testing.T) {
+	h := startHarness(t)
+	h.fleet.device("sw-a", "switch-model", "facility-a", "rack-1")
+	h.fleet.device("sw-b", "switch-model", "facility-b", "")
+	synced := func(site, name string) func() error {
+		return func() error {
+			e, err := h.element(site, name)
+			if err != nil {
+				return err
+			}
+			if c := syncedCondition(e); c == nil || c.Status != metav1.ConditionTrue {
+				return fmt.Errorf("condition = %v", c)
+			}
+
+			return nil
+		}
+	}
+	eventually(t, "sw-a is synced", synced("site-a", "sw-a"))
+	eventually(t, "sw-b is synced", synced("site-b", "sw-b"))
+	const series = "comet_inventory_fleet_seconds_since_last_sync"
+	eventually(t, "the sync is up to date", func() error {
+		if got := h.gauge(series); got < 0 || got > 0.5 {
+			return fmt.Errorf("%s = %v", series, got)
+		}
+
+		return nil
+	})
+
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: cometv1alpha1.ManagedByFleetSync}}
+	if err := h.sites["site-b"].Client.Delete(t.Context(), account); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the time since the last sync grows while Fleet is idle", func() error {
+		if got := h.gauge(series); got < 3 {
+			return fmt.Errorf("%s = %v, want at least 3", series, got)
+		}
+
+		return nil
+	})
+
+	h.fleet.device("sw-c", "switch-model", "facility-a", "rack-1")
+	eventually(t, "the other site is still served", synced("site-a", "sw-c"))
+	if got := h.gauge(series); got < 3 {
+		t.Errorf("%s = %v after a pass that wrote to the other site, want it to keep growing", series, got)
+	}
+}

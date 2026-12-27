@@ -113,7 +113,7 @@ func TestProberReportsTransitions(t *testing.T) {
 	)
 	p := &prober{
 		onUp:     func() { ups++ },
-		onResult: func(up bool) { results = append(results, up) },
+		onResult: func(_ context.Context, up bool) { results = append(results, up) },
 	}
 	p.check = func(context.Context) error {
 		next := answers[0]
@@ -135,5 +135,37 @@ func TestProberReportsTransitions(t *testing.T) {
 	}
 	if !p.up.Load() {
 		t.Error("the prober is down after the last answer")
+	}
+}
+
+func TestASiteThatRefusesTheSyncStopsTheClock(t *testing.T) {
+	clk := clocktesting.NewFakePassiveClock(time.Unix(0, 0))
+	refused := errors.New("Unauthorized")
+	var answer error
+	r := &reconciler{metrics: NewMetrics(clk), sites: []*site{
+		{entry: ClusterEntry{Site: "site-a"}, probe: func(context.Context) error { return nil }},
+		{entry: ClusterEntry{Site: "site-b"}, probe: func(context.Context) error { return answer }},
+	}}
+	r.passOK.Store(true)
+	for i, step := range []struct {
+		fleetUp bool
+		site    error
+		want    float64
+	}{
+		{true, nil, 0},
+		{true, refused, 60},
+		{true, refused, 120},
+		{false, nil, 180},
+		{true, nil, 0},
+	} {
+		clk.SetTime(clk.Now().Add(time.Minute))
+		answer = step.site
+		r.probed(t.Context(), step.fleetUp)
+		if got := r.metrics.age(); got != step.want {
+			t.Errorf("step %d: age = %v, want %v", i, got, step.want)
+		}
+		if down := r.sites[1].down; down != (step.site != nil) {
+			t.Errorf("step %d: site-b down = %t", i, down)
+		}
 	}
 }

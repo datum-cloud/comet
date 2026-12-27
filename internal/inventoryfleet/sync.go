@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
@@ -89,6 +90,8 @@ const statusRefreshAfter = time.Minute
 // defaultSiteCacheWait is how long a pass waits for one site's cache before it
 // gives up on that site for the pass and goes on to the next.
 const defaultSiteCacheWait = 10 * time.Second
+
+const probeTimeout = 5 * time.Second
 
 // informerRetryInterval is how often a site's element watch tries again to
 // start while the site's API server does not answer.
@@ -204,6 +207,22 @@ type site struct {
 	// cluster reads elements from its cache and writes them to the API server
 	// with the sync's credential for the cluster.
 	cluster cluster.Cluster
+	probe   func(context.Context) error
+	down    bool
+}
+
+func siteProbe(cfg *rest.Config, c cluster.Cluster, namespace string) (func(context.Context) error, error) {
+	live, err := dynamic.NewForConfigAndClient(cfg, c.GetHTTPClient())
+	if err != nil {
+		return nil, err
+	}
+	elements := live.Resource(cometv1alpha1.GroupVersion.WithResource("networkelements")).Namespace(namespace)
+
+	return func(ctx context.Context) error {
+		_, err := elements.List(ctx, metav1.ListOptions{Limit: 1})
+
+		return err
+	}, nil
 }
 
 // Register adds the sync's clusters, controller and probe to mgr. It watches
@@ -248,7 +267,11 @@ func Register(mgr ctrl.Manager, rt Runtime) error {
 		if err := mgr.Add(c); err != nil {
 			return err
 		}
-		r.sites = append(r.sites, &site{entry: target.ClusterEntry, cluster: c})
+		probe, err := siteProbe(target.Config, c, rt.InstallationNamespace)
+		if err != nil {
+			return fmt.Errorf("probe the cluster of site %s: %w", target.Site, err)
+		}
+		r.sites = append(r.sites, &site{entry: target.ClusterEntry, cluster: c, probe: probe})
 		r.config.Sites = append(r.config.Sites, SiteMapping{Name: target.Site, FleetSite: target.FleetSite})
 	}
 
@@ -375,6 +398,8 @@ type reconciler struct {
 	// passOK is whether the last pass that ran wrote everything it needed to.
 	passOK atomic.Bool
 
+	sitesUp atomic.Bool
+
 	// failing are the failures the last pass counted, by device and reason, so
 	// that a failure that persists is counted once, not once per pass. Only
 	// the controller's one worker uses it.
@@ -442,23 +467,51 @@ func (r *reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		return reconcile.Result{}, err
 	}
 	r.passOK.Store(true)
-	r.metrics.Synced()
+	if r.sitesUp.Load() {
+		r.metrics.Synced()
+	}
 
 	return reconcile.Result{}, nil
 }
 
 // probed runs after each probe of Fleet. While every pass has succeeded, a
-// probe that finds Fleet answering also shows that the sites are up to date,
-// since the watches would have woken the sync otherwise.
-func (r *reconciler) probed(up bool) {
-	if up && r.passOK.Load() {
+// probe that finds Fleet and every site answering also shows that the sites are
+// up to date, since the watches would have woken the sync otherwise.
+func (r *reconciler) probed(ctx context.Context, up bool) {
+	r.sitesUp.Store(r.probeSites(ctx))
+	if up && r.sitesUp.Load() && r.passOK.Load() {
 		r.metrics.Synced()
 	}
 }
 
+func (r *reconciler) probeSites(ctx context.Context) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	errs := make([]error, len(r.sites))
+	var wg sync.WaitGroup
+	for i, s := range r.sites {
+		wg.Go(func() { errs[i] = s.probe(probeCtx) })
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return false
+	}
+	for i, s := range r.sites {
+		switch down := errs[i] != nil; {
+		case down && !s.down:
+			log.FromContext(ctx).Error(errs[i], "a site cluster refuses the sync's credential or does not answer", "site", s.entry.Site)
+		case !down && s.down:
+			log.FromContext(ctx).Info("a site cluster answers again", "site", s.entry.Site)
+		}
+		s.down = errs[i] != nil
+	}
+
+	return errors.Join(errs...) == nil
+}
+
 // probeFleet asks Fleet's API server for one Site, as a live read.
 func (r *reconciler) probeFleet(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(fleetGroupVersion.WithKind(kindSite + "List"))
@@ -903,7 +956,7 @@ type prober struct {
 	interval time.Duration
 	log      logr.Logger
 	onUp     func()
-	onResult func(up bool)
+	onResult func(ctx context.Context, up bool)
 
 	up atomic.Bool
 }
@@ -943,7 +996,7 @@ func (p *prober) probe(ctx context.Context) {
 		p.log.Info("Fleet does not answer; the sync writes nothing until it does", "error", err.Error())
 	}
 	if ctx.Err() == nil {
-		p.onResult(up)
+		p.onResult(ctx, up)
 	}
 }
 

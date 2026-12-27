@@ -9,7 +9,7 @@ apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
   name: comet-inventory-fleet
-  namespace: comet-system
+  namespace: comet-fleet-sync
   labels:
     app.kubernetes.io/name: comet
     app.kubernetes.io/part-of: comet
@@ -47,7 +47,7 @@ spec:
     # rollout or node drain. It reads the container's restart count from
     # kube-state-metrics, which any restart of either replica raises.
     - alert: CometInventorySyncRestarting
-      expr: sum(increase(kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet"}[15m])) >= 3
+      expr: sum(increase(kube_pod_container_status_restarts_total{namespace="comet-fleet-sync", container="inventory-fleet"}[15m])) >= 3
       keep_firing_for: 5m
       labels:
         severity: warning

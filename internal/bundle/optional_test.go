@@ -22,7 +22,8 @@ const (
 	galacticName = "comet-galactic"
 	fleetName    = "comet-inventory-fleet"
 	// centralName is the account and role of the central part, apart from the site part's.
-	centralName = "comet-inventory-fleet-central"
+	centralName      = "comet-inventory-fleet-central"
+	centralNamespace = "comet-fleet-sync"
 
 	galacticIdentity = "--writer-identity=comet-galactic=system:serviceaccount:comet-system:comet-galactic"
 	fleetIdentity    = "--writer-identity=fleet-sync=system:serviceaccount:comet-system:comet-inventory-fleet"
@@ -414,7 +415,7 @@ func TestFleetSyncCentral(t *testing.T) {
 		t.Error("the central part grants Secrets or cluster-wide access")
 	}
 	rb := get[rbacv1.RoleBinding](t, b, "RoleBinding", centralName)
-	if rb.RoleRef.Name != role.Name || !slices.Equal(rb.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: centralName, Namespace: namespace}}) {
+	if rb.RoleRef.Name != role.Name || !slices.Equal(rb.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: centralName, Namespace: centralNamespace}}) {
 		t.Errorf("the RoleBinding is %+v for %+v", rb.RoleRef, rb.Subjects)
 	}
 }
@@ -511,7 +512,7 @@ func TestOptionalComponentImages(t *testing.T) {
 func monitorFor(t *testing.T, monitors rendered, name string, d *appsv1.Deployment, others ...*appsv1.Deployment) {
 	t.Helper()
 	m := monitorOf(t, monitors, name)
-	if m.GetNamespace() != namespace {
+	if m.GetNamespace() != d.Namespace {
 		t.Errorf("%s is in namespace %q", name, m.GetNamespace())
 	}
 	ns, _, _ := unstructured.NestedStringSlice(m.Object, "spec", "namespaceSelector", "matchNames")

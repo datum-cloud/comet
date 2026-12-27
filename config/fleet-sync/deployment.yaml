@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: comet-inventory-fleet
-  namespace: comet-system
+  namespace: comet-fleet-sync
   labels: &labels
     app.kubernetes.io/name: comet
     app.kubernetes.io/component: inventory-fleet

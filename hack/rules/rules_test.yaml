@@ -279,7 +279,7 @@ tests:
 - name: the sync restart alert fires on three restarts in 15 minutes
   interval: 1m
   input_series:
-  - series: kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet", pod="s1"}
+  - series: kube_pod_container_status_restarts_total{namespace="comet-fleet-sync", container="inventory-fleet", pod="s1"}
     values: "0x4 0+1x20"
   alert_rule_test:
   - {eval_time: 6m, alertname: CometInventorySyncRestarting, exp_alerts: []}
@@ -295,7 +295,7 @@ tests:
 - name: a single restart of the sync raises nothing
   interval: 1m
   input_series:
-  - series: kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet", pod="s1"}
+  - series: kube_pod_container_status_restarts_total{namespace="comet-fleet-sync", container="inventory-fleet", pod="s1"}
     values: "0x4 1x20"
   alert_rule_test:
   - {eval_time: 15m, alertname: CometInventorySyncRestarting, exp_alerts: []}

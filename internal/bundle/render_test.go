@@ -91,6 +91,11 @@ func build(t *testing.T, dir, path string) rendered {
 	if i := strings.Index(text, "${"); i >= 0 {
 		t.Fatalf("%s renders an unexpected variable near %q", dir, text[i:min(i+30, len(text))])
 	}
+	return decode(t, dir, text)
+}
+
+func decode(t *testing.T, dir, text string) rendered {
+	t.Helper()
 	var objs rendered
 	dec := yaml.NewYAMLOrJSONDecoder(strings.NewReader(text), 4096)
 	for {

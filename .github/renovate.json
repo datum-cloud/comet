@@ -3,5 +3,16 @@
   "extends": [
     "local>datum-cloud/.github:renovate-config",
     ":semanticCommits"
+  ],
+  "packageRules": [
+    {
+      "description": "kustomize 0.21.3 requires a kube-openapi built on structured-merge-diff v7, and Kubernetes 0.37 still builds on v6, so the two do not compile together. Remove this rule once controller-runtime supports Kubernetes 0.38.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": [
+        "sigs.k8s.io/kustomize/api",
+        "sigs.k8s.io/kustomize/kyaml"
+      ],
+      "allowedVersions": "<=0.21.2"
+    }
   ]
 }

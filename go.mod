@@ -13,7 +13,7 @@ require (
 	github.com/scrapli/scrapligo v1.4.5
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	go.datum.net/galactic v0.13.1
+	go.datum.net/galactic v0.13.2
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1

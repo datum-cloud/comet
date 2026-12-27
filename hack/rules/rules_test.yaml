@@ -251,7 +251,7 @@ tests:
     - exp_labels: {severity: warning}
       exp_annotations:
         summary: The Fleet sync has not brought the sites up to date for over 5 minutes.
-        description: "The Fleet sync last read Fleet and brought every site cluster up to date 6m 30s ago. Fleet may not answer, or a site cluster refused a write. The sites keep the copies they have, and the InventorySynced time of their elements goes stale."
+        description: "The Fleet sync last read Fleet and brought every site cluster up to date 6m 30s ago. Fleet may not answer, or a site cluster refused a write or no longer accepts its credential. The sites keep the copies they have, and the InventorySynced time of their elements goes stale."
 
 # A sync that keeps passing keeps its series near zero, and the standby's
 # missing series does not matter.
@@ -279,7 +279,7 @@ tests:
 - name: the sync restart alert fires on three restarts in 15 minutes
   interval: 1m
   input_series:
-  - series: kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet", pod="s1"}
+  - series: kube_pod_container_status_restarts_total{namespace="comet-fleet-sync", container="inventory-fleet", pod="s1"}
     values: "0x4 0+1x20"
   alert_rule_test:
   - {eval_time: 6m, alertname: CometInventorySyncRestarting, exp_alerts: []}
@@ -295,7 +295,7 @@ tests:
 - name: a single restart of the sync raises nothing
   interval: 1m
   input_series:
-  - series: kube_pod_container_status_restarts_total{namespace="comet-system", container="inventory-fleet", pod="s1"}
+  - series: kube_pod_container_status_restarts_total{namespace="comet-fleet-sync", container="inventory-fleet", pod="s1"}
     values: "0x4 1x20"
   alert_rule_test:
   - {eval_time: 15m, alertname: CometInventorySyncRestarting, exp_alerts: []}

@@ -75,6 +75,11 @@ func renderWith(t *testing.T, components ...string) rendered {
 // build runs kustomize on path and decodes the result; dir names it in messages.
 func build(t *testing.T, dir, path string) rendered {
 	t.Helper()
+	return decode(t, dir, buildText(t, dir, path))
+}
+
+func buildText(t *testing.T, dir, path string) string {
+	t.Helper()
 	opts := krusty.MakeDefaultOptions()
 	opts.LoadRestrictions = 0 // LoadRestrictionsNone
 	m, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), path)
@@ -91,6 +96,11 @@ func build(t *testing.T, dir, path string) rendered {
 	if i := strings.Index(text, "${"); i >= 0 {
 		t.Fatalf("%s renders an unexpected variable near %q", dir, text[i:min(i+30, len(text))])
 	}
+	return text
+}
+
+func decode(t *testing.T, dir, text string) rendered {
+	t.Helper()
 	var objs rendered
 	dec := yaml.NewYAMLOrJSONDecoder(strings.NewReader(text), 4096)
 	for {

@@ -10,7 +10,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: comet-inventory-fleet
-  namespace: comet-system
+  namespace: comet-fleet-sync
 spec:
   podSelector:
     matchLabels:

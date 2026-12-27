@@ -390,15 +390,17 @@ func (h *harness) counter(name string, labels map[string]string) float64 {
 	return 0
 }
 
-// gauge returns the value of the unlabeled gauge, or -1 when it is absent.
-func (h *harness) gauge(name string) float64 {
+const series = "comet_inventory_fleet_seconds_since_last_sync"
+
+// sinceLastSync returns the value of the unlabeled gauge, or -1 when it is absent.
+func (h *harness) sinceLastSync() float64 {
 	h.t.Helper()
 	families, err := h.registry.Gather()
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	for _, family := range families {
-		if family.GetName() == name && len(family.GetMetric()) > 0 {
+		if family.GetName() == series && len(family.GetMetric()) > 0 {
 			return family.GetMetric()[0].GetGauge().GetValue()
 		}
 	}
@@ -757,13 +759,58 @@ func TestSyncSiteUnreachable(t *testing.T) {
 	})
 
 	// Every pass fails for the unreachable site, so nothing resets the series.
-	const series = "comet_inventory_fleet_seconds_since_last_sync"
-	before := h.gauge(series)
+	before := h.sinceLastSync()
 	time.Sleep(2 * time.Second)
-	if after := h.gauge(series); before < 0 || after < before+1.5 {
+	if after := h.sinceLastSync(); before < 0 || after < before+1.5 {
 		t.Errorf("%s went from %v to %v in 2 seconds, want it to keep growing", series, before, after)
 	}
 	if got := slices.Sorted(maps.Keys(h.elements("site-b"))); len(got) != 0 {
 		t.Errorf("elements of site-b = %v, want none: the sync cannot reach it", got)
+	}
+}
+
+func TestSyncReportsARevokedSiteCredential(t *testing.T) {
+	h := startHarness(t)
+	h.fleet.device("sw-a", "switch-model", "facility-a", "rack-1")
+	h.fleet.device("sw-b", "switch-model", "facility-b", "")
+	synced := func(site, name string) func() error {
+		return func() error {
+			e, err := h.element(site, name)
+			if err != nil {
+				return err
+			}
+			if c := syncedCondition(e); c == nil || c.Status != metav1.ConditionTrue {
+				return fmt.Errorf("condition = %v", c)
+			}
+
+			return nil
+		}
+	}
+	eventually(t, "sw-a is synced", synced("site-a", "sw-a"))
+	eventually(t, "sw-b is synced", synced("site-b", "sw-b"))
+	eventually(t, "the sync is up to date", func() error {
+		if got := h.sinceLastSync(); got < 0 || got > 0.5 {
+			return fmt.Errorf("%s = %v", series, got)
+		}
+
+		return nil
+	})
+
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: cometv1alpha1.ManagedByFleetSync}}
+	if err := h.sites["site-b"].Client.Delete(t.Context(), account); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the time since the last sync grows while Fleet is idle", func() error {
+		if got := h.sinceLastSync(); got < 3 {
+			return fmt.Errorf("%s = %v, want at least 3", series, got)
+		}
+
+		return nil
+	})
+
+	h.fleet.device("sw-c", "switch-model", "facility-a", "rack-1")
+	eventually(t, "the other site is still served", synced("site-a", "sw-c"))
+	if got := h.sinceLastSync(); got < 3 {
+		t.Errorf("%s = %v after a pass that wrote to the other site, want it to keep growing", series, got)
 	}
 }

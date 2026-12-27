@@ -7,7 +7,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: comet-inventory-fleet
-  namespace: comet-system
+  namespace: comet-fleet-sync
 data:
   # The Fleet namespace that holds the inventory.
   fleet-namespace: ""

@@ -1,7 +1,8 @@
 # The optional Fleet sync, central part: one Deployment for the whole
 # installation, applied to the central cluster only, which is where Fleet is
 # reachable. It is a plain kustomization, not a component: it patches nothing in
-# ../base and shares nothing with it except the namespace, which must exist.
+# ../base and shares nothing with it. It has a namespace of its own,
+# comet-fleet-sync, because the agent reads every Secret in comet-system.
 # Each site cluster gets its own site part from ../fleet-sync-site.
 #
 # The sync's credentials are files the installer supplies, in the Secret
@@ -11,6 +12,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
+- namespace.yaml
 - serviceaccount.yaml
 - role.yaml
 - configmap.yaml
